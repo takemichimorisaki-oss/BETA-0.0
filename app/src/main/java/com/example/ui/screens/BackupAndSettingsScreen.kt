@@ -259,7 +259,7 @@ fun BackupAndSettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Respaldo completo (incluye PDFs copiados)", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Ideal para cambiar de celular: empaqueta los hasta 50 PDFs internos. Puede ser pesado y tardar más según su tamaño.",
+                                    "Ideal para cambiar de celular: empaqueta los hasta ${storageStats.maxPdfLimit} PDFs internos. Puede ser pesado y tardar más según su tamaño.",
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }
@@ -345,7 +345,7 @@ fun BackupAndSettingsScreen(
                     }
                     Text(
                         "• Selector nativo SAF: solo lee el PDF o respaldo que eliges manualmente (sin acceso global al almacenamiento).\n" +
-                            "• Almacenamiento interno privado: conserva hasta 50 PDFs y tu progreso al actualizar desde Google Play.\n" +
+                            "• Almacenamiento interno privado: conserva hasta ${storageStats.maxPdfLimit} PDFs y tu progreso al actualizar desde Google Play.\n" +
                             "• Audio TTS local y acceso opcional a Internet para funciones IA.",
                         style = MaterialTheme.typography.bodyMedium
                     )

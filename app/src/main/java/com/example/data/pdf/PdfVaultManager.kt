@@ -38,7 +38,7 @@ import java.util.UUID
 
 private const val TAG = "PdfVaultManager"
 private const val PAGES_PER_BATCH = 5
-private const val MAX_PDF_LIMIT = 50
+private const val MAX_PDF_LIMIT = 100
 private const val LOW_SPACE_THRESHOLD_BYTES = 250L * 1024L * 1024L
 private const val INTER_BATCH_PACING_MS = 500L
 

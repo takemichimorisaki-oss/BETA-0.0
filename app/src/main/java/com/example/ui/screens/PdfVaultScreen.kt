@@ -180,7 +180,7 @@ fun PdfVaultScreen(
     if (showLimitWarningDialog) {
         AlertDialog(
             onDismissRequest = { showLimitWarningDialog = false },
-            title = { Text("Límite de 50 PDFs alcanzado") },
+            title = { Text("Límite de 100 PDFs alcanzado") },
             text = {
                 Text(
                     "Ya tienes ${storageStats.pdfCount} de ${storageStats.maxPdfLimit} documentos PDF guardados en el dispositivo. " +
@@ -204,7 +204,7 @@ fun PdfVaultScreen(
                 subtitle = "Hasta ${storageStats.maxPdfLimit} PDFs privados organizados por tema"
             )
         }
-        // Storage & 50-PDF Capacity Card
+        // Storage & 100-PDF Capacity Card
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),

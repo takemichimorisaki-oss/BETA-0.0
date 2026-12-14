@@ -598,7 +598,7 @@ fun DojoHomeScreen(
                                 .clip(MaterialTheme.shapes.medium)
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Sube hasta 50 PDFs locales", style = MaterialTheme.typography.titleMedium)
+                            Text("Sube hasta ${storageStats.maxPdfLimit} PDFs locales", style = MaterialTheme.typography.titleMedium)
                             Text(
                                 "Guarda copias privadas por tema y procésalas por lotes sin saturar la RAM.",
                                 style = MaterialTheme.typography.bodyMedium,

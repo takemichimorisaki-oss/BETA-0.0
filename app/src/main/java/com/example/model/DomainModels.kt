@@ -309,7 +309,7 @@ data class PdfBatchProgress(
 
 data class StorageStats(
     val pdfCount: Int,
-    val maxPdfLimit: Int = 50,
+    val maxPdfLimit: Int = 100,
     val totalBytesUsed: Long,
     val availableDeviceBytes: Long,
     val isLowSpaceWarning: Boolean
@@ -319,31 +319,92 @@ enum class PenguinOutfit(
     val id: String,
     val title: String,
     val description: String,
-    val costFish: Int
+    val costFish: Int,
+    val category: WardrobeCategory = WardrobeCategory.DISFRACES_TEMATICOS
 ) {
+    NATURAL(
+        id = "NATURAL",
+        title = "Apariencia Original",
+        description = "Pingüinito tal cual: azul con barriguita blanca.",
+        costFish = 0,
+        category = WardrobeCategory.CAMISAS
+    ),
     CLASSIC_DOJO(
         id = "CLASSIC_DOJO",
         title = "Kimono Dojo",
         description = "Traje blanco tradicional de entrenamiento.",
-        costFish = 0
+        costFish = 0,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    WHITE_SCHOOL_SHIRT(
+        id = "WHITE_SCHOOL_SHIRT",
+        title = "Camisa Escolar",
+        description = "Camisa blanca impecable con corbatín azul marino.",
+        costFish = 3,
+        category = WardrobeCategory.CAMISAS
+    ),
+    ACADEMIC_POLO(
+        id = "ACADEMIC_POLO",
+        title = "Camisa Polo del Campus",
+        description = "Camisa polo celeste cómoda para estudiar.",
+        costFish = 4,
+        category = WardrobeCategory.CAMISAS
+    ),
+    COZY_STRIPED_SWEATER(
+        id = "COZY_STRIPED_SWEATER",
+        title = "Suéter Acogedor",
+        description = "Suéter tejido calientito con franjas suaves.",
+        costFish = 4,
+        category = WardrobeCategory.SUETERES
+    ),
+    VARSITY_CARDIGAN(
+        id = "VARSITY_CARDIGAN",
+        title = "Cárdigan Universitario",
+        description = "Suéter abotonado azul y crema de biblioteca.",
+        costFish = 6,
+        category = WardrobeCategory.SUETERES
     ),
     SCHOLAR_HOODIE(
         id = "SCHOLAR_HOODIE",
         title = "Sudadera Académica",
         description = "Sudadera azul cobalto para sesiones largas de repaso.",
-        costFish = 5
+        costFish = 5,
+        category = WardrobeCategory.SUETERES
+    ),
+    ASTRONAUT_SUIT(
+        id = "ASTRONAUT_SUIT",
+        title = "Disfraz de Astronauta",
+        description = "Traje espacial blanco con detalles azules y estrella.",
+        costFish = 10,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    DETECTIVE_COAT(
+        id = "DETECTIVE_COAT",
+        title = "Disfraz de Detective",
+        description = "Gabardina beige de investigador de apuntes.",
+        costFish = 9,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    CHEF_COSTUME(
+        id = "CHEF_COSTUME",
+        title = "Disfraz de Chef de Pescado",
+        description = "Filipina blanca con pañuelo rojo culinario.",
+        costFish = 8,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
     ),
     SAMURAI_ARMOR(
         id = "SAMURAI_ARMOR",
         title = "Armadura Bushido",
         description = "Hombreras carmesí y fajín dorado de disciplina.",
-        costFish = 12
+        costFish = 12,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
     ),
     MASTER_HAORI(
         id = "MASTER_HAORI",
         title = "Haori Maestro",
         description = "Túnica ceremonial nocturna con bordes dorados.",
-        costFish = 25
+        costFish = 25,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
     );
 
     companion object {
@@ -355,55 +416,71 @@ enum class PenguinAccessory(
     val id: String,
     val title: String,
     val description: String,
-    val costFish: Int
+    val costFish: Int,
+    val category: WardrobeCategory = WardrobeCategory.ACCESORIOS_ESPECIALES
 ) {
     NONE(
         id = "NONE",
         title = "Sin accesorio",
-        description = "Pingüi sin accesorios adicionales.",
-        costFish = 0
+        description = "Pingüinito sin accesorios adicionales.",
+        costFish = 0,
+        category = WardrobeCategory.ACCESORIOS_ESPECIALES
     ),
     HEADBAND(
         id = "HEADBAND",
         title = "Cinta de Enfoque",
         description = "Cinta frontal para concentración constante.",
-        costFish = 4
+        costFish = 4,
+        category = WardrobeCategory.GORROS
     ),
     RED_SCARF(
         id = "RED_SCARF",
         title = "Bufanda del Dojo",
         description = "Bufanda roja clásica de sensei para el estudio.",
-        costFish = 6
+        costFish = 6,
+        category = WardrobeCategory.BUFANDAS
     ),
     ROUND_GLASSES(
         id = "ROUND_GLASSES",
         title = "Lentes de Estudio",
         description = "Lentes redondos de análisis preciso.",
-        costFish = 8
+        costFish = 8,
+        category = WardrobeCategory.ACCESORIOS_ESPECIALES
+    ),
+    LOFI_HEADPHONES(
+        id = "LOFI_HEADPHONES",
+        title = "Audífonos de Concentración",
+        description = "Audífonos celestes acolchados para estudiar en calma.",
+        costFish = 7,
+        category = WardrobeCategory.ACCESORIOS_ESPECIALES
     ),
     STRAW_KASA(
         id = "STRAW_KASA",
         title = "Sombrero Kasa",
         description = "Sombrero cónico tradicional de maestro peregrino.",
-        costFish = 11
+        costFish = 11,
+        category = WardrobeCategory.SOMBREROS
     ),
     WOODEN_KATANA(
         id = "WOODEN_KATANA",
         title = "Bokken del Dojo",
         description = "Espada de madera clásica de práctica.",
-        costFish = 14
+        costFish = 14,
+        category = WardrobeCategory.ACCESORIOS_ESPECIALES
     ),
     CALLIGRAPHY_BRUSH(
         id = "CALLIGRAPHY_BRUSH",
         title = "Pincel del Saber",
         description = "Gran pincel de tinta mística para dominar el temario.",
-        costFish = 20
+        costFish = 20,
+        category = WardrobeCategory.ACCESORIOS_ESPECIALES
     ),
     GOLDEN_CROWN(
         id = "GOLDEN_CROWN",
         title = "Corona del Saber",
         description = "Símbolo de dominio total y excelencia.",
-        costFish = 30
+        costFish = 30,
+        category = WardrobeCategory.SOMBREROS
     );
 
     companion object {
@@ -417,23 +494,44 @@ enum class PenguinReactionMood {
     CELEBRATING,
     ENCOURAGING,
     STUDY_REMINDER,
-    FED
+    FED,
+    GREETING,
+    SLEEPING,
+    WAKING_UP,
+    SAD_GENTLE,
+    DANCING,
+    CLAPPING,
+    WALKING,
+    JUMPING,
+    LOOKING_AT_USER
 }
 
 data class PenguinMascotState(
-    val petName: String = "Pingüi",
+    val petName: String = "Pingüinito",
     val fishCount: Int = 5,
     val totalFishEarned: Int = 5,
     val hungerLevel: Int = 75,
     val happinessLevel: Int = 80,
     val careInteractionsCount: Int = 0,
     val lastFedTimestamp: Long = 0L,
-    val equippedOutfit: PenguinOutfit = PenguinOutfit.CLASSIC_DOJO,
+    val equippedOutfit: PenguinOutfit = PenguinOutfit.NATURAL,
     val equippedAccessory: PenguinAccessory = PenguinAccessory.NONE,
-    val unlockedOutfits: Set<String> = setOf(PenguinOutfit.CLASSIC_DOJO.id),
+    val equippedHat: PenguinHat = PenguinHat.NONE,
+    val equippedScarf: PenguinScarf = PenguinScarf.NONE,
+    val unlockedOutfits: Set<String> = setOf(PenguinOutfit.NATURAL.id, PenguinOutfit.CLASSIC_DOJO.id),
     val unlockedAccessories: Set<String> = setOf(PenguinAccessory.NONE.id),
+    val unlockedHats: Set<String> = setOf(PenguinHat.NONE.id),
+    val unlockedScarves: Set<String> = setOf(PenguinScarf.NONE.id),
     val studyStreakDays: Int = 0,
+    val bestStreakDays: Int = 0,
     val lastStudyDayKey: String = "",
+    val studyHistoryDays: Set<String> = emptySet(),
+    val celebratedMilestones: Set<Int> = emptySet(),
+    val lastStudyTimestamp: Long = 0L,
+    val lostStreakDaysNotice: Int = 0,
+    val isSleeping: Boolean = false,
+    val animationAction: PenguinAnimationAction = PenguinAnimationAction.SITTING,
+    val floatingMascotVisible: Boolean = true,
     val reactionMood: PenguinReactionMood = PenguinReactionMood.IDLE,
     val reactionMessage: String? = null,
     val reactionNonce: Long = 0L,
@@ -444,6 +542,8 @@ data class PenguinMascotState(
 
     val moodLabel: String
         get() = when {
+            isSleeping -> "Durmiendo tranquilito (Zzz...)"
+            lostStreakDaysNotice > 0 -> "Te extrañó, pero está feliz de verte"
             hungerLevel < 30 -> "Con hambre — ¡alímentalo con 1 pez!"
             happinessLevel >= 85 && hungerLevel >= 70 -> "Muy feliz y con energía"
             happinessLevel >= 55 -> "Tranquilo acompañándote"

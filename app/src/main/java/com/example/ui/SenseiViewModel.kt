@@ -232,7 +232,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun clearDiagnosticLogs() = AppDiagnosticLogger.clear()
 
-    private val _storageStats = MutableStateFlow(StorageStats(0, 50, 0L, 1_000_000_000L, false))
+    private val _storageStats = MutableStateFlow(StorageStats(0, 100, 0L, 1_000_000_000L, false))
     val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
 
     private val _selectedTopicIds = MutableStateFlow<Set<Long>>(emptySet())
@@ -349,7 +349,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // --- 50-PDF Vault & Sequential Batch Queue ---
+    // --- 100-PDF Vault & Sequential Batch Queue ---
     private fun ensureQueueWorkerStarted() {
         if (queueWorkerJob?.isActive == true) return
         queueWorkerJob = viewModelScope.launch {
@@ -2008,7 +2008,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             refreshStorageStats()
             if (res.isSuccess) {
                 val s = res.getOrThrow()
-                val limitNote = if (s.skippedDueToLimit > 0) " (${s.skippedDueToLimit} omitidos por límite de 50 PDFs)." else "."
+                val limitNote = if (s.skippedDueToLimit > 0) " (${s.skippedDueToLimit} omitidos por límite de 100 PDFs)." else "."
                 showBanner(
                     "Respaldo restaurado: ${s.topicsRestored} temas nuevos, ${s.pdfRecordsRestored} registros PDF (${s.pdfFilesRestored} archivos), ${s.questionsRestored} preguntas y ${s.errorsRestored} errores$limitNote"
                 )

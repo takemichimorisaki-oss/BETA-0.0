@@ -540,7 +540,7 @@ fun OfflineCapabilitiesDialog(
                     color = semantics.success
                 )
                 Text(
-                    "• Leer tus hasta 50 PDFs copiados localmente.\n" +
+                    "• Leer tus hasta 100 PDFs copiados localmente.\n" +
                         "• Estudiar tarjetas de repaso y temas ya indexados.\n" +
                         "• Realizar simulacros y consultar tu historial de errores.\n" +
                         "• Escuchar preguntas y esquemas locales con voz TTS.\n" +

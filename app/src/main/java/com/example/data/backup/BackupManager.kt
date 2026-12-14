@@ -32,7 +32,7 @@ import java.util.zip.ZipOutputStream
 
 private const val TAG = "BackupManager"
 private const val BACKUP_JSON_NAME = "sensei_backup.json"
-private const val MAX_PDF_LIMIT = 50
+private const val MAX_PDF_LIMIT = 100
 
 data class BackupExportSummary(
     val includedPdfBinaries: Boolean,
