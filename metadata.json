@@ -1,0 +1,6 @@
+{
+  "name": "Sensei Pingüi",
+  "description": "Aplicación Android de estudio activo con recuerdo activo, corrección estricta a/b/c, hasta 50 PDFs locales, voces TTS y multimedia interactiva.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

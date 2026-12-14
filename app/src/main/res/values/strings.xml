@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Sensei Pingüi</string>
+    <string name="nav_dojo">Dojo</string>
+    <string name="nav_library">Biblioteca</string>
+    <string name="nav_study">Estudiar</string>
+    <string name="nav_backup">Respaldo</string>
+    <string name="action_evaluate_answer">Evaluar respuesta</string>
+    <string name="action_import_pdf">Importar PDFs</string>
+    <string name="action_retry_batch">Reintentar lote</string>
+    <string name="offline_ready_badge">100% Sin conexión</string>
+    <string name="online_feature_badge">Requiere red</string>
+</resources>

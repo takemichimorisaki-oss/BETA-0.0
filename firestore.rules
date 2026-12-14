@@ -1,0 +1,81 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidPalette(paletteId) {
+      return paletteId in ['CYBER_DOJO', 'BUSHIDO_CRIMSON', 'JADE_SCHOLAR', 'SOLAR_AMBER', 'SAKURA_INDIGO'];
+    }
+
+    function isValidPersonality(personalityId) {
+      return personalityId in ['STRICT_DRILL', 'CALM_MENTOR', 'OPTIMISTIC_COACH'];
+    }
+
+    function isValidVoice(voiceId) {
+      return voiceId in ['STRICT_TUTOR', 'ANALYTIC_REVIEWER', 'RAPID_COACH'];
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'userId', 'displayName', 'colorPaletteId', 'personalityId', 'voiceProfileId',
+        'fishCount', 'totalFishEarned', 'mascotOutfitId', 'mascotAccessoryId',
+        'mascotHunger', 'mascotHappiness', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'userId', 'displayName', 'email', 'colorPaletteId', 'personalityId', 'voiceProfileId',
+        'fishCount', 'totalFishEarned', 'mascotOutfitId', 'mascotAccessoryId',
+        'mascotHunger', 'mascotHappiness', 'createdAt', 'updatedAt'
+      ])
+      && data.userId == userId
+      && isValidString(data.displayName, 1, 80)
+      && (!('email' in data) || isValidString(data.email, 0, 140))
+      && isValidPalette(data.colorPaletteId)
+      && isValidPersonality(data.personalityId)
+      && isValidVoice(data.voiceProfileId)
+      && data.fishCount is int && data.fishCount >= 0 && data.fishCount <= 1000000
+      && data.totalFishEarned is int && data.totalFishEarned >= 0 && data.totalFishEarned <= 1000000
+      && isValidString(data.mascotOutfitId, 1, 40)
+      && isValidString(data.mascotAccessoryId, 1, 40)
+      && data.mascotHunger is int && data.mascotHunger >= 0 && data.mascotHunger <= 100
+      && data.mascotHappiness is int && data.mascotHappiness >= 0 && data.mascotHappiness <= 100
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp
+      && data.createdAt <= request.time
+      && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

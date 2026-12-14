@@ -1,0 +1,46 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private cloud profile storing user theme palette, tutor preferences, and independent Pingüi mascot progress.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "colorPaletteId": { "type": "string" },
+        "personalityId": { "type": "string" },
+        "voiceProfileId": { "type": "string" },
+        "fishCount": { "type": "integer" },
+        "totalFishEarned": { "type": "integer" },
+        "mascotOutfitId": { "type": "string" },
+        "mascotAccessoryId": { "type": "string" },
+        "mascotHunger": { "type": "integer" },
+        "mascotHappiness": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "colorPaletteId",
+        "personalityId",
+        "voiceProfileId",
+        "fishCount",
+        "totalFishEarned",
+        "mascotOutfitId",
+        "mascotAccessoryId",
+        "mascotHunger",
+        "mascotHappiness",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private per-user preferences, dynamic color palette selection, and mascot gamification profile."
+    }
+  }
+}

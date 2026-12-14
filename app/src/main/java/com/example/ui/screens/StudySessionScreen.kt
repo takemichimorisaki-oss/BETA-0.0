@@ -1,0 +1,972 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.OndemandVideo
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.ai.LiveOralExamUiState
+import com.example.data.local.TopicEntity
+import com.example.data.local.UserStudyPreferences
+import com.example.model.AiPersonality
+import com.example.model.InteractiveVisualGuide
+import com.example.model.StudyMode
+import com.example.model.TtsVoiceProfile
+import com.example.ui.StudySessionUiState
+import com.example.ui.components.CharacterAvatarBadge
+import com.example.ui.components.ConnectivityStatusPill
+import com.example.ui.components.PenguinFishPill
+import com.example.ui.components.SpeakMessageButton
+import com.example.ui.parseOptionsJson
+import com.example.ui.theme.EmeraldMastery
+import com.example.ui.theme.SenseiGold
+
+@Composable
+fun StudySessionScreen(
+    studyState: StudySessionUiState,
+    liveOralState: LiveOralExamUiState,
+    preferences: UserStudyPreferences,
+    topics: List<TopicEntity>,
+    isOnline: Boolean,
+    ttsActiveMessageId: String?,
+    onUpdateAnswer: (String) -> Unit,
+    onSelectMcOption: (Int, String) -> Unit,
+    onEvaluateAnswer: () -> Unit,
+    onUpdateFollowUp: (String) -> Unit,
+    onSubmitFollowUp: () -> Unit,
+    onFlipFlashcard: () -> Unit,
+    onRecordFlashcard: (Boolean) -> Unit,
+    onNextQuestion: () -> Unit,
+    onToggleMultimedia: () -> Unit,
+    onRequestAiDiagramImage: () -> Unit,
+    onToggleVideoPlay: () -> Unit,
+    onAnswerVideoCheckpoint: (Int) -> Unit,
+    onSelectVideoStep: (Int) -> Unit,
+    onToggleSpeak: (String, String) -> Unit,
+    onSelectVoiceProfile: (TtsVoiceProfile) -> Unit,
+    onStartLiveOral: () -> Unit,
+    onStopLiveOral: () -> Unit,
+    onToggleLiveMicMute: () -> Unit,
+    onSendLiveNudge: (String) -> Unit,
+    onRecordLiveOralTurn: (Boolean) -> Unit,
+    onFinishLiveOralExam: () -> Unit,
+    onOpenPersonalitySheet: () -> Unit,
+    onOpenConnectivityDialog: () -> Unit,
+    onRetryFailedTopics: (Set<Long>) -> Unit,
+    onExitSession: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler(enabled = studyState.isActive) {
+        onExitSession()
+    }
+
+    if (!studyState.isActive) {
+        EmptyStudyLaunchState(
+            topics = topics,
+            onBackToDojo = onExitSession,
+            modifier = modifier
+        )
+        return
+    }
+
+    val summary = studyState.completedSessionSummary
+    if (summary != null) {
+        SessionCompletedSummaryView(
+            scorePercent = summary.scorePercent,
+            correctCount = summary.correctCount,
+            totalQuestions = summary.totalQuestions,
+            failedTopicsSummary = summary.failedTopicsSummary,
+            failedTopicIds = studyState.failedTopicIdsInSession,
+            onRetryFailedTopics = onRetryFailedTopics,
+            onExitSession = onExitSession,
+            modifier = modifier
+        )
+        return
+    }
+
+    if (studyState.mode == StudyMode.LIVE_ORAL_EXAM) {
+        LiveOralExamPanel(
+            liveState = liveOralState,
+            preferences = preferences,
+            isOnline = isOnline,
+            onSelectVoiceProfile = onSelectVoiceProfile,
+            onStartLiveConnection = onStartLiveOral,
+            onStopLiveConnection = onStopLiveOral,
+            onToggleMicMute = onToggleLiveMicMute,
+            onSendNudge = onSendLiveNudge,
+            onRecordOralTurn = onRecordLiveOralTurn,
+            onFinishOralExam = onFinishLiveOralExam,
+            onOpenConnectivityDialog = onOpenConnectivityDialog,
+            onExitSession = onExitSession,
+            modifier = modifier
+        )
+        return
+    }
+
+    val question = studyState.questions.getOrNull(studyState.currentIndex) ?: return
+    val options = remember(question.id, question.optionsJson) { parseOptionsJson(question.optionsJson) }
+    val topicName = topics.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Top Session Bar
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = onExitSession) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir", modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Salir")
+                    }
+                    ConnectivityStatusPill(isOnline = isOnline, onClick = onOpenConnectivityDialog)
+                    OutlinedButton(onClick = onOpenPersonalitySheet) {
+                        CharacterAvatarBadge(personality = preferences.personality, size = 22.dp)
+                        Spacer(Modifier.width(6.dp))
+                        Text(preferences.personality.characterName)
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${studyState.mode.title} • $topicName",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PenguinFishPill()
+                        Text(
+                            "Pregunta ${studyState.currentIndex + 1} / ${studyState.questions.size}",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+                LinearProgressIndicator(
+                    progress = { ((studyState.currentIndex + 1).toFloat() / studyState.questions.size.coerceAtLeast(1)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // Question Card (Strict Active Recall: never reveal answer before user attempt)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("question_card"),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.extraSmall
+                        ) {
+                            Text(
+                                text = question.sourceHint.ifBlank { question.keyConcept },
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (question.errorCount > 0) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = "Prioridad (${question.errorCount} fallos)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = question.questionText,
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SpeakMessageButton(
+                            messageId = "question_${question.id}",
+                            activeMessageId = ttsActiveMessageId,
+                            label = "Escuchar pregunta",
+                            onToggleSpeak = { onToggleSpeak("question_${question.id}", question.questionText) }
+                        )
+                        OutlinedButton(
+                            onClick = onToggleMultimedia,
+                            modifier = Modifier.testTag("toggle_multimedia_button")
+                        ) {
+                            Icon(Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (studyState.multimediaOpen) "Ocultar visual" else "Esquema / Video")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Embedded Multimedia Studio inside the same screen!
+        item {
+            AnimatedVisibility(visible = studyState.multimediaOpen) {
+                MultimediaStudioPanel(
+                    studyState = studyState,
+                    ttsActiveMessageId = ttsActiveMessageId,
+                    onRequestAiDiagramImage = onRequestAiDiagramImage,
+                    onToggleVideoPlay = onToggleVideoPlay,
+                    onAnswerVideoCheckpoint = onAnswerVideoCheckpoint,
+                    onSelectVideoStep = onSelectVideoStep,
+                    onToggleSpeak = onToggleSpeak
+                )
+            }
+        }
+
+        // Mode-specific Interaction Area
+        if (studyState.mode == StudyMode.FLASHCARDS) {
+            item {
+                FlashcardInteractionCard(
+                    correctAnswer = question.correctAnswer,
+                    keyConcept = question.keyConcept,
+                    flipped = studyState.flashcardFlipped,
+                    ttsActiveMessageId = ttsActiveMessageId,
+                    onFlip = onFlipFlashcard,
+                    onRecord = onRecordFlashcard,
+                    onSpeakAnswer = { onToggleSpeak("flash_${question.id}", question.correctAnswer) }
+                )
+            }
+        } else {
+            // Active Study OR Exam Simulation
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (question.questionType == "MULTIPLE_CHOICE" && options.isNotEmpty()) {
+                            Text("Selecciona la respuesta correcta:", style = MaterialTheme.typography.titleMedium)
+                            options.forEachIndexed { idx, opt ->
+                                val selected = studyState.selectedOptionIndex == idx
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = studyState.feedback == null && !studyState.isEvaluating) {
+                                            onSelectMcOption(idx, opt)
+                                        },
+                                    shape = MaterialTheme.shapes.small,
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        RadioButton(
+                                            selected = selected,
+                                            onClick = if (studyState.feedback == null) {
+                                                { onSelectMcOption(idx, opt) }
+                                            } else null
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(opt, style = MaterialTheme.typography.bodyLarge)
+                                    }
+                                }
+                            }
+                        } else {
+                            OutlinedTextField(
+                                value = studyState.userAnswer,
+                                onValueChange = onUpdateAnswer,
+                                label = { Text("Tu respuesta (sin pistas)") },
+                                placeholder = { Text("Explica el concepto con precisión...") },
+                                minLines = 3,
+                                maxLines = 7,
+                                enabled = studyState.feedback == null && !studyState.isEvaluating,
+                                modifier = Modifier.fillMaxWidth().testTag("answer_input_field")
+                            )
+                        }
+
+                        if (studyState.feedback == null) {
+                            Button(
+                                onClick = onEvaluateAnswer,
+                                enabled = !studyState.isEvaluating,
+                                modifier = Modifier.fillMaxWidth().testTag("evaluate_answer_button")
+                            ) {
+                                if (studyState.isEvaluating) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Sensei Pingüi evaluando...")
+                                } else {
+                                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Evaluar respuesta")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Structured (a / b / c) Feedback + Follow-up Challenge
+            studyState.feedback?.let { fb ->
+                item {
+                    StructuredFeedbackCard(
+                        feedback = fb,
+                        personality = preferences.personality,
+                        questionId = question.id,
+                        followUpAnswer = studyState.followUpAnswer,
+                        followUpCheckedMessage = studyState.followUpCheckedMessage,
+                        ttsActiveMessageId = ttsActiveMessageId,
+                        onUpdateFollowUp = onUpdateFollowUp,
+                        onSubmitFollowUp = onSubmitFollowUp,
+                        onNextQuestion = onNextQuestion,
+                        isLastQuestion = studyState.currentIndex >= studyState.questions.size - 1,
+                        onSpeakFeedback = {
+                            val txt = "${fb.senseiComment}. Qué está mal: ${fb.whatIsWrong}. Por qué: ${fb.whyIsWrong}. Cómo corregirlo: ${fb.howToFix}. Pregunta de seguimiento: ${fb.followUpQuestion}"
+                            onToggleSpeak("feedback_${question.id}", txt)
+                        }
+                    )
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(20.dp)) }
+    }
+}
+
+@Composable
+private fun FlashcardInteractionCard(
+    correctAnswer: String,
+    keyConcept: String,
+    flipped: Boolean,
+    ttsActiveMessageId: String?,
+    onFlip: () -> Unit,
+    onRecord: (Boolean) -> Unit,
+    onSpeakAnswer: () -> Unit
+) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!flipped) {
+                Text(
+                    "Intenta recordar la respuesta mentalmente antes de voltear la tarjeta.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onFlip,
+                    modifier = Modifier.fillMaxWidth().testTag("flip_flashcard_button")
+                ) {
+                    Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Mostrar respuesta")
+                }
+            } else {
+                Text("Concepto: $keyConcept", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(correctAnswer, style = MaterialTheme.typography.bodyLarge)
+                SpeakMessageButton(
+                    messageId = "flash_ans",
+                    activeMessageId = ttsActiveMessageId,
+                    label = "Escuchar respuesta",
+                    onToggleSpeak = onSpeakAnswer
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { onRecord(false) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Fallé (priorizar)", color = MaterialTheme.colorScheme.error)
+                    }
+                    Button(
+                        onClick = { onRecord(true) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Lo recordé")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StructuredFeedbackCard(
+    feedback: com.example.model.EvaluationFeedback,
+    personality: AiPersonality,
+    questionId: Long,
+    followUpAnswer: String,
+    followUpCheckedMessage: String?,
+    ttsActiveMessageId: String?,
+    onUpdateFollowUp: (String) -> Unit,
+    onSubmitFollowUp: () -> Unit,
+    onNextQuestion: () -> Unit,
+    isLastQuestion: Boolean,
+    onSpeakFeedback: () -> Unit
+) {
+    val headerColor = when {
+        feedback.isCorrect -> EmeraldMastery
+        feedback.isPartial -> SenseiGold
+        else -> MaterialTheme.colorScheme.error
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("evaluation_feedback_card"),
+        border = BorderStroke(1.5.dp, headerColor)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CharacterAvatarBadge(personality = personality, size = 40.dp)
+                    Column {
+                        Text(
+                            text = when {
+                                feedback.isCorrect -> "Correcto (${feedback.scorePercent}%)"
+                                feedback.isPartial -> "Incompleto (${feedback.scorePercent}%)"
+                                else -> "Incorrecto (${feedback.scorePercent}%)"
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            color = headerColor
+                        )
+                        Text(
+                            text = "${personality.characterName} • ${personality.voiceGenderLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                SpeakMessageButton(
+                    messageId = "feedback_$questionId",
+                    activeMessageId = ttsActiveMessageId,
+                    label = "Voz",
+                    onToggleSpeak = onSpeakFeedback
+                )
+            }
+
+            if (feedback.senseiComment.isNotBlank()) {
+                Text(
+                    feedback.senseiComment,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (feedback.missingMaterialInfo) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = SenseiGold, modifier = Modifier.size(18.dp))
+                        Text(
+                            "Nota de rigor: Los materiales indexados no contienen suficiente detalle para validar un dato adicional; no se inventó información.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+
+            if (feedback.usedOfflineFallback) {
+                Text(
+                    "Modo local sin conexión: evaluación comparativa por conceptos clave guardados.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SenseiGold
+                )
+            }
+
+            HorizontalDivider()
+
+            // (a) Qué está mal
+            Text("(a) Qué está mal / diagnóstico:", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
+            Text(feedback.whatIsWrong, style = MaterialTheme.typography.bodyLarge)
+
+            // (b) Por qué está mal
+            Text("(b) Por qué (explicación conceptual):", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+            Text(feedback.whyIsWrong, style = MaterialTheme.typography.bodyLarge)
+
+            // (c) Cómo corregirlo
+            Text("(c) Formulación correcta:", style = MaterialTheme.typography.labelLarge, color = EmeraldMastery)
+            Text(feedback.howToFix, style = MaterialTheme.typography.bodyLarge)
+
+            HorizontalDivider()
+
+            // Follow-up verification challenge
+            Text("Mini-reto de verificación:", style = MaterialTheme.typography.titleMedium)
+            Text(feedback.followUpQuestion, style = MaterialTheme.typography.bodyMedium)
+            OutlinedTextField(
+                value = followUpAnswer,
+                onValueChange = onUpdateFollowUp,
+                label = { Text("Responde al seguimiento") },
+                minLines = 2,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (followUpCheckedMessage != null) {
+                Text(followUpCheckedMessage, style = MaterialTheme.typography.bodyMedium, color = EmeraldMastery)
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onSubmitFollowUp,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Verificar reto")
+                }
+                Button(
+                    onClick = onNextQuestion,
+                    modifier = Modifier.weight(1f).testTag("next_question_button")
+                ) {
+                    Text(if (isLastQuestion) "Finalizar" else "Siguiente")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MultimediaStudioPanel(
+    studyState: StudySessionUiState,
+    ttsActiveMessageId: String?,
+    onRequestAiDiagramImage: () -> Unit,
+    onToggleVideoPlay: () -> Unit,
+    onAnswerVideoCheckpoint: (Int) -> Unit,
+    onSelectVideoStep: (Int) -> Unit,
+    onToggleSpeak: (String, String) -> Unit
+) {
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Esquema/Diagrama, 1 = Video Interactivo
+
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("multimedia_studio_panel"),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Estudio Visual Interactivo (sin salir de la sesión)", style = MaterialTheme.typography.titleMedium)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = activeTab == 0,
+                    onClick = { activeTab = 0 },
+                    leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Esquema / Diagrama") }
+                )
+                FilterChip(
+                    selected = activeTab == 1,
+                    onClick = { activeTab = 1 },
+                    leadingIcon = { Icon(Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Video Interactivo") }
+                )
+            }
+
+            if (studyState.visualGuideLoading) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Construyendo esquema visual y secuencia guiada...")
+                }
+            } else {
+                val guide = studyState.visualGuide
+                if (guide != null) {
+                    if (activeTab == 0) {
+                        DiagramAndSchemaTab(
+                            guide = guide,
+                            studyState = studyState,
+                            onRequestAiDiagramImage = onRequestAiDiagramImage
+                        )
+                    } else {
+                        InteractiveVideoPlayerTab(
+                            guide = guide,
+                            studyState = studyState,
+                            ttsActiveMessageId = ttsActiveMessageId,
+                            onToggleVideoPlay = onToggleVideoPlay,
+                            onAnswerVideoCheckpoint = onAnswerVideoCheckpoint,
+                            onSelectVideoStep = onSelectVideoStep,
+                            onToggleSpeak = onToggleSpeak
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagramAndSchemaTab(
+    guide: InteractiveVisualGuide,
+    studyState: StudySessionUiState,
+    onRequestAiDiagramImage: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(guide.title, style = MaterialTheme.typography.titleLarge)
+        Text(guide.conceptSummary, style = MaterialTheme.typography.bodyMedium)
+
+        // Optional AI-generated illustration (Nano Banana 2.1) with safe fallback to visual nodes
+        if (studyState.generatedDiagramBitmap != null) {
+            Image(
+                bitmap = studyState.generatedDiagramBitmap.asImageBitmap(),
+                contentDescription = "Diagrama ilustrativo generado",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .clip(MaterialTheme.shapes.medium)
+            )
+        } else {
+            OutlinedButton(
+                onClick = onRequestAiDiagramImage,
+                enabled = !studyState.imageGenLoading,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (studyState.imageGenLoading) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Generando ilustración visual...")
+                } else {
+                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Generar ilustración con Gemini")
+                }
+            }
+            if (studyState.imageGenError != null) {
+                Text(
+                    studyState.imageGenError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SenseiGold
+                )
+            }
+        }
+
+        // Visual flow nodes (always rendered smoothly offline or online)
+        guide.diagramNodes.forEachIndexed { idx, node ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("${idx + 1}", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelLarge)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${node.title} • [${node.role}]", style = MaterialTheme.typography.titleMedium)
+                        Text(node.detail, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        if (guide.comparisonRows.isNotEmpty()) {
+            Text("Comparativa: Error común vs. Regla correcta", style = MaterialTheme.typography.titleMedium)
+            guide.comparisonRows.forEach { row ->
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(row.aspect, style = MaterialTheme.typography.labelLarge)
+                        Text("✗ Error común: ${row.wrongOrCommonMistake}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                        Text("✓ Correcto: ${row.correctConcept}", style = MaterialTheme.typography.bodyMedium, color = EmeraldMastery)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InteractiveVideoPlayerTab(
+    guide: InteractiveVisualGuide,
+    studyState: StudySessionUiState,
+    ttsActiveMessageId: String?,
+    onToggleVideoPlay: () -> Unit,
+    onAnswerVideoCheckpoint: (Int) -> Unit,
+    onSelectVideoStep: (Int) -> Unit,
+    onToggleSpeak: (String, String) -> Unit
+) {
+    val steps = guide.videoSteps
+    val step = steps.getOrNull(studyState.currentVideoStepIdx) ?: return
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Timeline bar
+        LinearProgressIndicator(
+            progress = { ((studyState.currentVideoStepIdx + 1).toFloat() / steps.size.coerceAtLeast(1)) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Secuencia ${step.stepNumber} / ${steps.size}", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                steps.forEachIndexed { idx, _ ->
+                    FilterChip(
+                        selected = idx == studyState.currentVideoStepIdx,
+                        onClick = { onSelectVideoStep(idx) },
+                        label = { Text("${idx + 1}") }
+                    )
+                }
+            }
+        }
+
+        // Animated Visual Stage
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(step.title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onToggleVideoPlay) {
+                        Icon(
+                            imageVector = if (studyState.isVideoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = if (studyState.isVideoPlaying) "Pausar narración" else "Reproducir secuencia"
+                        )
+                    }
+                }
+                Text(step.visualHighlight, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text(step.narration, style = MaterialTheme.typography.bodyMedium)
+                SpeakMessageButton(
+                    messageId = "video_step_${step.stepNumber}",
+                    activeMessageId = ttsActiveMessageId,
+                    label = "Narrar paso",
+                    onToggleSpeak = { onToggleSpeak("video_step_${step.stepNumber}", "${step.title}. ${step.narration}") }
+                )
+            }
+        }
+
+        // Checkpoint Pause & Branching Question
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Punto de pausa interactivo:", style = MaterialTheme.typography.labelLarge, color = SenseiGold)
+                Text(step.checkpointQuestion, style = MaterialTheme.typography.titleMedium)
+
+                step.checkpointOptions.forEachIndexed { idx, opt ->
+                    val chosen = studyState.checkpointSelectedOption == idx
+                    OutlinedButton(
+                        onClick = { onAnswerVideoCheckpoint(idx) },
+                        border = if (chosen) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(opt, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+
+                studyState.checkpointBranchFeedback?.let { branchMsg ->
+                    val ok = studyState.checkpointSelectedOption == step.correctOptionIndex
+                    Text(
+                        text = branchMsg,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (ok) EmeraldMastery else SenseiGold
+                    )
+                    if (studyState.currentVideoStepIdx < steps.size - 1) {
+                        Button(
+                            onClick = { onSelectVideoStep(studyState.currentVideoStepIdx + 1) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Continuar al paso ${studyState.currentVideoStepIdx + 2}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionCompletedSummaryView(
+    scorePercent: Int,
+    correctCount: Int,
+    totalQuestions: Int,
+    failedTopicsSummary: String,
+    failedTopicIds: Set<Long>,
+    onRetryFailedTopics: (Set<Long>) -> Unit,
+    onExitSession: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = null,
+                    tint = if (scorePercent >= 70) EmeraldMastery else SenseiGold,
+                    modifier = Modifier.size(44.dp)
+                )
+                Text("Resultado de la sesión", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    "$scorePercent%",
+                    style = MaterialTheme.typography.displaySmall,
+                    color = if (scorePercent >= 70) EmeraldMastery else MaterialTheme.colorScheme.tertiary
+                )
+                Text("$correctCount de $totalQuestions respuestas correctas", style = MaterialTheme.typography.titleMedium)
+
+                if (failedTopicsSummary.isNotBlank()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Temas fallados para reforzar:", style = MaterialTheme.typography.labelLarge)
+                            Text(failedTopicsSummary, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    Button(
+                        onClick = { onRetryFailedTopics(failedTopicIds) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Repasar temas fallados ahora")
+                    }
+                } else {
+                    Text(
+                        "¡Sin temas fallados en esta ronda! Tu retención va sólida.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = EmeraldMastery
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onExitSession,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Volver al Dojo")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyStudyLaunchState(
+    topics: List<TopicEntity>,
+    onBackToDojo: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.height(12.dp))
+        Text("No hay una sesión activa", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (topics.isEmpty()) "Crea un tema o importa tus PDFs en Biblioteca para generar preguntas de estudio activo."
+            else "Selecciona uno o varios temas en el Dojo y elige Examen Oral en Vivo, Recuerdo Activo, Tarjetas o Simulacro.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(onClick = onBackToDojo) {
+            Text("Ir al Dojo")
+        }
+    }
+}

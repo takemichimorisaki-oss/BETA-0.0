@@ -1,0 +1,618 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.local.ErrorHistoryEntity
+import com.example.data.local.StudySessionEntity
+import com.example.data.local.TopicEntity
+import com.example.data.local.UserStudyPreferences
+import com.example.model.AuthUserState
+import com.example.model.StorageStats
+import com.example.model.StudyMode
+import com.example.ui.components.CharacterAvatarBadge
+import com.example.ui.components.ConnectivityStatusPill
+import com.example.ui.components.LocalPenguinMascotActions
+import com.example.ui.components.LocalPenguinMascotState
+import com.example.ui.components.MultiTopicSelectorRow
+import com.example.ui.components.PenguinFishPill
+import com.example.ui.components.PenguinMascotCanvas
+import com.example.ui.theme.EmeraldMastery
+import com.example.ui.theme.SenseiGold
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun DojoHomeScreen(
+    topics: List<TopicEntity>,
+    selectedTopicIds: Set<Long>,
+    storageStats: StorageStats,
+    preferences: UserStudyPreferences,
+    authState: AuthUserState,
+    errorHistory: List<ErrorHistoryEntity>,
+    recentSessions: List<StudySessionEntity>,
+    isOnline: Boolean,
+    onToggleTopic: (Long) -> Unit,
+    onSelectAllTopics: () -> Unit,
+    onOpenNewTopicDialog: () -> Unit,
+    onStartStudyMode: (StudyMode) -> Unit,
+    onOpenPersonalitySheet: () -> Unit,
+    onOpenPaletteSheet: () -> Unit,
+    onOpenAccountActions: () -> Unit,
+    onOpenConnectivityDialog: () -> Unit,
+    onOpenLibraryTab: () -> Unit,
+    onMarkErrorResolved: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Hero Header Card with Sensei Pingüi Anime Visual
+        item {
+            Card(
+                shape = MaterialTheme.shapes.large,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(190.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_sensei_hero_1796746347796),
+                        contentDescription = "Sensei Pingüi en su dojo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xAA09111F),
+                                        Color(0xDD09111F)
+                                    )
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ConnectivityStatusPill(
+                                isOnline = isOnline,
+                                onClick = onOpenConnectivityDialog
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PenguinFishPill()
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = MaterialTheme.shapes.small
+                                ) {
+                                    Text(
+                                        text = "${storageStats.pdfCount}/${storageStats.maxPdfLimit} PDFs",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Column {
+                            Text(
+                                text = "Sensei Pingüi",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "Recuerdo activo sin atajos • ${preferences.personality.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Account & Dynamic Color Palette Bar
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = onOpenAccountActions,
+                    modifier = Modifier.weight(1f).testTag("home_account_button")
+                ) {
+                    Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (authState.isSignedIn) authState.displayName else "Invitado (Local)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onOpenPaletteSheet,
+                    modifier = Modifier.testTag("open_palette_sheet_button")
+                ) {
+                    Icon(Icons.Default.Palette, contentDescription = "Paleta de colores", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = preferences.colorPalette.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Quick Personality & TTS Voice Switcher Bar
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CharacterAvatarBadge(
+                        personality = preferences.personality,
+                        size = 48.dp
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${preferences.personality.title}",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (preferences.ttsEnabled) {
+                                "${preferences.voiceProfile.title} • ${String.format("%.2fx", preferences.ttsSpeechRate)}"
+                            } else {
+                                "Voz silenciada • Toca para cambiar personaje o voz"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalButton(
+                        onClick = onOpenPersonalitySheet,
+                        modifier = Modifier.testTag("open_personality_sheet_button")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ajustar")
+                    }
+                }
+            }
+        }
+
+        // Penguin Mascot Status, Feeding & Rewards Card (reads Compose Context directly, independent of Toshiro)
+        item {
+            val mascot = LocalPenguinMascotState.current
+            val mascotActions = LocalPenguinMascotActions.current
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PenguinMascotCanvas(
+                            outfit = mascot.equippedOutfit,
+                            accessory = mascot.equippedAccessory,
+                            happinessLevel = mascot.happinessLevel,
+                            size = 62.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "Pingüi • ${mascot.fishCount} peces (${mascot.moodLabel})",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Mascota independiente • ${mascot.equippedOutfit.title} • ${mascot.equippedAccessory.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Saciedad ${mascot.hungerLevel}%", style = MaterialTheme.typography.labelSmall)
+                                LinearProgressIndicator(
+                                    progress = { mascot.hungerLevel / 100f },
+                                    modifier = Modifier.weight(1f).height(5.dp)
+                                )
+                                Text("Ánimo ${mascot.happinessLevel}%", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = mascotActions.onFeedPenguin,
+                            enabled = mascot.fishCount >= 1,
+                            modifier = Modifier.weight(1f).testTag("home_feed_penguin_button")
+                        ) {
+                            Icon(Icons.Default.Restaurant, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Alimentar (-1 🐟)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(
+                            onClick = mascotActions.onCareForPenguin,
+                            modifier = Modifier.testTag("home_care_penguin_button")
+                        ) {
+                            Icon(Icons.Default.Favorite, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Mimar")
+                        }
+                        OutlinedButton(
+                            onClick = mascotActions.onOpenWardrobe,
+                            modifier = Modifier.testTag("open_penguin_wardrobe_button")
+                        ) {
+                            Text("Armario")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multi-Topic Selector
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    MultiTopicSelectorRow(
+                        topics = topics,
+                        selectedTopicIds = selectedTopicIds,
+                        onToggleTopic = onToggleTopic,
+                        onSelectAll = onSelectAllTopics,
+                        onAddNewTopicClick = onOpenNewTopicDialog
+                    )
+                }
+            }
+        }
+
+        // 4 Study Modes (including Live Oral Exam)
+        item {
+            Text("Elige tu entrenamiento", style = MaterialTheme.typography.headlineSmall)
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StudyModeLaunchCard(
+                    title = StudyMode.LIVE_ORAL_EXAM.title,
+                    description = StudyMode.LIVE_ORAL_EXAM.description,
+                    badge = if (isOnline) "En vivo • PCM baja latencia" else "Requiere red",
+                    badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    icon = Icons.Default.RecordVoiceOver,
+                    primary = true,
+                    testTag = "launch_live_oral_exam",
+                    onClick = { onStartStudyMode(StudyMode.LIVE_ORAL_EXAM) }
+                )
+                StudyModeLaunchCard(
+                    title = StudyMode.ACTIVE_STUDY.title,
+                    description = StudyMode.ACTIVE_STUDY.description,
+                    badge = if (isOnline) "IA + Local" else "Fallback Local",
+                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                    icon = Icons.Default.AutoAwesome,
+                    primary = false,
+                    testTag = "launch_active_study",
+                    onClick = { onStartStudyMode(StudyMode.ACTIVE_STUDY) }
+                )
+                StudyModeLaunchCard(
+                    title = StudyMode.FLASHCARDS.title,
+                    description = StudyMode.FLASHCARDS.description,
+                    badge = "100% Sin conexión",
+                    badgeColor = MaterialTheme.colorScheme.secondaryContainer,
+                    icon = Icons.Default.Style,
+                    primary = false,
+                    testTag = "launch_flashcards",
+                    onClick = { onStartStudyMode(StudyMode.FLASHCARDS) }
+                )
+                StudyModeLaunchCard(
+                    title = StudyMode.EXAM_SIMULATION.title,
+                    description = StudyMode.EXAM_SIMULATION.description,
+                    badge = "Nota + temas fallados",
+                    badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    icon = Icons.Default.Quiz,
+                    primary = false,
+                    testTag = "launch_exam_simulation",
+                    onClick = { onStartStudyMode(StudyMode.EXAM_SIMULATION) }
+                )
+            }
+        }
+
+        // Quick Library CTA if user has no PDFs yet
+        if (storageStats.pdfCount == 0) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_sensei_dojo_1796746368801),
+                            contentDescription = "Biblioteca local vacía",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Sube hasta 50 PDFs locales", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Guarda copias privadas por tema y procésalas por lotes sin saturar la RAM.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(onClick = onOpenLibraryTab) {
+                                Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ir a Biblioteca PDF")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Recent Exam / Session Scores
+        if (recentSessions.isNotEmpty()) {
+            item {
+                Text("Últimas sesiones", style = MaterialTheme.typography.titleLarge)
+            }
+            items(recentSessions.take(3), key = { "sess_${it.id}" }) { session ->
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${StudyMode.fromId(session.mode).title} • ${session.topicNamesSummary}",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (session.failedTopicsSummary.isNotBlank()) {
+                                Text(
+                                    "Temas fallados: ${session.failedTopicsSummary}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            } else {
+                                Text(
+                                    "Sin temas fallados • ${session.correctCount}/${session.totalQuestions} aciertos",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = EmeraldMastery
+                                )
+                            }
+                        }
+                        Text(
+                            "${session.scorePercent}%",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = if (session.scorePercent >= 70) EmeraldMastery else SenseiGold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Error History (Offline 100% available)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Historial de errores (${errorHistory.count { !it.resolved }} pendientes)", style = MaterialTheme.typography.titleLarge)
+                Text("Local", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
+            }
+        }
+
+        if (errorHistory.isEmpty()) {
+            item {
+                Text(
+                    "No tienes errores registrados todavía. Cuando falles una pregunta, aquí quedará guardada su corrección (a/b/c).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            items(errorHistory.take(8), key = { "err_${it.id}" }) { entry ->
+                ErrorHistoryCard(entry = entry, onMarkResolved = { onMarkErrorResolved(entry.id) })
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun StudyModeLaunchCard(
+    title: String,
+    description: String,
+    badge: String,
+    badgeColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    primary: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (primary) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(icon, contentDescription = null)
+                    Text(title, style = MaterialTheme.typography.titleLarge)
+                }
+                Surface(color = badgeColor, shape = MaterialTheme.shapes.extraSmall) {
+                    Text(badge, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                }
+            }
+            Text(description, style = MaterialTheme.typography.bodyMedium)
+            Button(
+                onClick = onClick,
+                colors = if (primary) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
+                modifier = Modifier.fillMaxWidth().testTag(testTag)
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Comenzar $title")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ErrorHistoryCard(
+    entry: ErrorHistoryEntity,
+    onMarkResolved: () -> Unit
+) {
+    val dateStr = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(entry.timestamp))
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = if (entry.resolved) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(
+                        imageVector = if (entry.resolved) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (entry.resolved) EmeraldMastery else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text("${entry.topicName} • $dateStr", style = MaterialTheme.typography.labelMedium)
+                }
+                if (!entry.resolved) {
+                    OutlinedButton(onClick = onMarkResolved) {
+                        Text("Dominado", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            Text(entry.questionText, style = MaterialTheme.typography.titleMedium)
+            Text("a) Qué falló: ${entry.whatIsWrong}", style = MaterialTheme.typography.bodyMedium)
+            Text("b) Por qué: ${entry.whyIsWrong}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("c) Correcto: ${entry.howToFix}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}

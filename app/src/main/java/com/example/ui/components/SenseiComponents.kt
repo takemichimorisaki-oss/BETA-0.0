@@ -1,0 +1,622 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Dp
+import com.example.R
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.local.TopicEntity
+import com.example.data.local.UserStudyPreferences
+import com.example.model.AiPersonality
+import com.example.model.TtsVoiceProfile
+import com.example.ui.theme.EmeraldMastery
+import com.example.ui.theme.SenseiGold
+
+fun AiPersonality.avatarDrawableRes(): Int = when (this) {
+    AiPersonality.STRICT_DRILL -> R.drawable.img_avatar_toshi_1796763828229
+    AiPersonality.CALM_MENTOR -> R.drawable.img_avatar_sofi_1796763828010
+    AiPersonality.OPTIMISTIC_COACH -> R.drawable.img_avatar_marco
+}
+
+fun TtsVoiceProfile.avatarDrawableRes(): Int = when (this) {
+    TtsVoiceProfile.STRICT_TUTOR -> R.drawable.img_avatar_toshi_1796763828229
+    TtsVoiceProfile.ANALYTIC_REVIEWER -> R.drawable.img_avatar_sofi_1796763828010
+    TtsVoiceProfile.RAPID_COACH -> R.drawable.img_avatar_marco
+}
+
+@Composable
+fun CharacterAvatarBadge(
+    personality: AiPersonality,
+    size: Dp = 48.dp,
+    modifier: Modifier = Modifier
+) {
+    Image(
+        painter = painterResource(id = personality.avatarDrawableRes()),
+        contentDescription = "Avatar de ${personality.characterName}",
+        contentScale = ContentScale.Crop,
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
+    )
+}
+
+@Composable
+fun ConnectivityStatusPill(
+    isOnline: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (isOnline) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.secondaryContainer
+    }
+    val contentColor = if (isOnline) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        onClick = onClick,
+        color = bgColor,
+        contentColor = contentColor,
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier.testTag("connectivity_status_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = if (isOnline) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                contentDescription = if (isOnline) "Conectado" else "Modo sin conexión",
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = if (isOnline) "Red activa (IA lista)" else "Sin conexión (Modo local)",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+fun SpeakMessageButton(
+    messageId: String,
+    activeMessageId: String?,
+    label: String = "Escuchar",
+    onToggleSpeak: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isSpeaking = activeMessageId == messageId
+    AssistChip(
+        onClick = onToggleSpeak,
+        label = { Text(if (isSpeaking) "Detener voz" else label, style = MaterialTheme.typography.labelSmall) },
+        leadingIcon = {
+            Icon(
+                imageVector = if (isSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = if (isSpeaking) "Detener lectura en voz alta" else "Leer en voz alta",
+                modifier = Modifier.size(16.dp)
+            )
+        },
+        colors = AssistChipDefaults.assistChipColors(
+            containerColor = if (isSpeaking) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant
+        ),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .testTag("tts_button_$messageId")
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MultiTopicSelectorRow(
+    topics: List<TopicEntity>,
+    selectedTopicIds: Set<Long>,
+    onToggleTopic: (Long) -> Unit,
+    onSelectAll: () -> Unit,
+    onAddNewTopicClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Temas activos (${selectedTopicIds.size}/${topics.size})",
+                style = MaterialTheme.typography.titleMedium
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (topics.isNotEmpty()) {
+                    TextButton(onClick = onSelectAll) {
+                        Text("Todos")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onAddNewTopicClick,
+                    modifier = Modifier.testTag("add_topic_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Nuevo tema", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Nuevo tema")
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (topics.isEmpty()) {
+            Text(
+                text = "Aún no tienes temas. Crea uno o importa tus PDFs en Biblioteca para comenzar.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                topics.forEach { topic ->
+                    val selected = topic.id in selectedTopicIds
+                    val errorPct = if (topic.totalAttempts > 0) {
+                        ((topic.errorCount.toFloat() / topic.totalAttempts) * 100).toInt()
+                    } else 0
+                    val label = if (errorPct >= 30 && topic.totalAttempts >= 2) {
+                        "${topic.name} • ${errorPct}% fallos"
+                    } else {
+                        topic.name
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onToggleTopic(topic.id) },
+                        label = { Text(label) },
+                        leadingIcon = if (selected) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier.testTag("topic_chip_${topic.id}")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PersonalityAndVoiceSheet(
+    preferences: UserStudyPreferences,
+    ttsReady: Boolean,
+    ttsError: String?,
+    activeVoiceLabel: String,
+    onSelectPersonality: (AiPersonality) -> Unit,
+    onSetProfanityIntensity: (Int) -> Unit,
+    onSelectVoiceProfile: (TtsVoiceProfile) -> Unit,
+    onSetTtsEnabled: (Boolean) -> Unit,
+    onSetTtsRate: (Float) -> Unit,
+    onSetAutoRead: (Boolean) -> Unit,
+    onSetSyncVoice: (Boolean) -> Unit,
+    onTestVoice: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Tutores y Personalidades", style = MaterialTheme.typography.headlineSmall)
+            }
+            Text(
+                text = "Elige entre Toshiro (Voz Masculina 1), Sofi (Voz Femenina) y Marco (Voz Masculina 2). El rigor conceptual y el formato (a/b/c) se mantienen en los 3 perfiles.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            AiPersonality.entries.forEach { profile ->
+                val selected = preferences.personality == profile
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectPersonality(profile) }
+                        .testTag("personality_card_${profile.id}"),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                    ),
+                    border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = selected, onClick = { onSelectPersonality(profile) })
+                        Spacer(Modifier.width(6.dp))
+                        CharacterAvatarBadge(personality = profile, size = 54.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(profile.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
+                                    Text(
+                                        text = profile.voiceGenderLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(profile.subtitle, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+
+            if (preferences.personality == AiPersonality.STRICT_DRILL) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val intensityLabel = when (preferences.profanityIntensity) {
+                            2 -> "Nivel 2: Implacable sin filtros (lenguaje fuerte y groserías directas sin censura)"
+                            1 -> "Nivel 1: Crítico firme (coloquial moderado)"
+                            else -> "Nivel 0: Estricto limpio (sin groserías)"
+                        }
+                        Text("Intensidad de Toshiro", style = MaterialTheme.typography.titleMedium)
+                        Text(intensityLabel, style = MaterialTheme.typography.bodyMedium)
+                        Slider(
+                            value = preferences.profanityIntensity.toFloat(),
+                            onValueChange = { onSetProfanityIntensity(it.toInt()) },
+                            valueRange = 0f..2f,
+                            steps = 1,
+                            modifier = Modifier.testTag("profanity_intensity_slider")
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                Column {
+                    Text("Voces (2 Masculinas • 1 Femenina)", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "Activa: $activeVoiceLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            if (!ttsReady && ttsError != null) {
+                Text(
+                    text = ttsError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Audio en voz alta activo", style = MaterialTheme.typography.titleMedium)
+                Switch(checked = preferences.ttsEnabled, onCheckedChange = onSetTtsEnabled)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Leer correcciones automáticamente", style = MaterialTheme.typography.bodyLarge)
+                Switch(checked = preferences.autoReadFeedback, onCheckedChange = onSetAutoRead)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Vincular voz al personaje elegido", style = MaterialTheme.typography.bodyLarge)
+                Switch(checked = preferences.syncVoiceWithPersonality, onCheckedChange = onSetSyncVoice)
+            }
+
+            TtsVoiceProfile.entries.forEach { voice ->
+                val selected = preferences.voiceProfile == voice
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectVoiceProfile(voice) },
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                ) {
+                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = selected, onClick = { onSelectVoiceProfile(voice) })
+                        Spacer(Modifier.width(6.dp))
+                        Image(
+                            painter = painterResource(id = voice.avatarDrawableRes()),
+                            contentDescription = "Voz de ${voice.characterName}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(voice.title, style = MaterialTheme.typography.titleMedium)
+                            Text(voice.subtitle, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+
+            Column {
+                Text(
+                    text = "Velocidad de lectura: ${String.format("%.2fx", preferences.ttsSpeechRate)}",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Slider(
+                    value = preferences.ttsSpeechRate,
+                    onValueChange = onSetTtsRate,
+                    valueRange = 0.7f..1.6f
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onTestVoice,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Probar voz")
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Listo")
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+fun CreateTopicDialog(
+    onConfirm: (name: String, description: String, notes: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var description by remember { mutableStateOf("") }
+    var notes by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nuevo tema de estudio") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre del tema") },
+                    placeholder = { Text("Ej. Redes Neuronales, Derecho Penal...") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("topic_name_input")
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Descripción o temario (opcional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Apuntes rápidos (opcional)") },
+                    placeholder = { Text("Pega definiciones clave para generar preguntas locales inmediatas...") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(name, description, notes) },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.testTag("confirm_create_topic")
+            ) {
+                Text("Guardar tema")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+fun OfflineCapabilitiesDialog(
+    isOnline: Boolean,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isOnline) "Estado: Conectado" else "Estado: 100% Sin conexión") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Funciones 100% sin conexión (siempre locales):",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = EmeraldMastery
+                )
+                Text(
+                    "• Leer tus hasta 50 PDFs copiados localmente.\n" +
+                        "• Estudiar tarjetas de repaso y temas ya indexados.\n" +
+                        "• Realizar simulacros y consultar tu historial de errores.\n" +
+                        "• Escuchar preguntas y esquemas locales con voz TTS.\n" +
+                        "• Exportar o restaurar respaldos manuales.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    "Funciones que requieren conexión a red:",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = SenseiGold
+                )
+                Text(
+                    "• Indexación profunda de PDFs nuevos con IA.\n" +
+                        "• Examen Oral en Vivo con streaming de audio bidireccional.\n" +
+                        "• Evaluación abierta estricta con Sensei IA (a/b/c).\n" +
+                        "• Generación de diagramas visuales IA e ilustraciones.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Entendido") }
+        }
+    )
+}
+
+@Composable
+fun DiagnosticLogsDialog(
+    logs: List<com.example.data.util.DiagnosticLogEntry>,
+    onClearLogs: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    val fullText = remember(logs) {
+        if (logs.isEmpty()) "Sin registros todavía. Intenta importar o reintentar un lote PDF para capturar el detalle."
+        else logs.joinToString("\n") { it.formattedLine() }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Registros de diagnóstico (${logs.size})") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Aquí se muestran los errores reales de Firebase AI Logic, App Check, PDFs y voz TTS.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = fullText,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(fullText)) }) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copiar")
+                }
+                TextButton(onClick = onClearLogs) { Text("Limpiar") }
+                TextButton(onClick = onDismiss) { Text("Cerrar") }
+            }
+        }
+    )
+}

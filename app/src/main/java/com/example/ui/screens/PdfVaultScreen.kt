@@ -1,0 +1,718 @@
+package com.example.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Topic
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.R
+import com.example.data.local.PdfDocumentEntity
+import com.example.data.local.PdfWithTopics
+import com.example.data.local.TopicEntity
+import com.example.data.pdf.PdfVaultManager
+import com.example.model.PdfBatchProgress
+import com.example.model.PdfStatus
+import com.example.model.StorageStats
+import com.example.ui.PdfViewerState
+import com.example.ui.components.PenguinFishPill
+import com.example.ui.theme.EmeraldMastery
+import com.example.ui.theme.SenseiGold
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PdfVaultScreen(
+    pdfsWithTopics: List<PdfWithTopics>,
+    topics: List<TopicEntity>,
+    storageStats: StorageStats,
+    activeProgress: Map<Long, PdfBatchProgress>,
+    isOnline: Boolean,
+    pdfViewerState: PdfViewerState,
+    onImportPdfs: (uris: List<Uri>, topicIds: List<Long>, startPage: Int?, endPage: Int?, useAi: Boolean, replacePdfId: Long?) -> Unit,
+    onRetryBatch: (PdfDocumentEntity, Boolean) -> Unit,
+    onUpdatePdfTopics: (Long, List<Long>) -> Unit,
+    onDeletePdf: (PdfDocumentEntity) -> Unit,
+    onOpenPdfViewer: (PdfDocumentEntity) -> Unit,
+    onLoadViewerPage: (Int) -> Unit,
+    onClosePdfViewer: () -> Unit,
+    onOpenNewTopicDialog: () -> Unit,
+    onOpenDiagnosticLogs: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var replaceTargetPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var editTopicsForPdf by remember { mutableStateOf<PdfWithTopics?>(null) }
+    var showLimitWarningDialog by remember { mutableStateOf(false) }
+
+    val multiPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingImportUris = uris
+        }
+    }
+
+    val replacePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && replaceTargetPdf != null) {
+            pendingImportUris = listOf(uri)
+        }
+    }
+
+    if (pdfViewerState.pdf != null) {
+        OfflinePdfViewerDialog(
+            state = pdfViewerState,
+            onPageChange = onLoadViewerPage,
+            onDismiss = onClosePdfViewer
+        )
+    }
+
+    if (pendingImportUris.isNotEmpty()) {
+        ImportPdfOptionsDialog(
+            uriCount = pendingImportUris.size,
+            topics = topics,
+            isOnline = isOnline,
+            replacingPdf = replaceTargetPdf,
+            onOpenNewTopic = onOpenNewTopicDialog,
+            onConfirm = { chosenTopicIds, startP, endP, useAi ->
+                onImportPdfs(
+                    pendingImportUris,
+                    chosenTopicIds,
+                    startP,
+                    endP,
+                    useAi,
+                    replaceTargetPdf?.id
+                )
+                pendingImportUris = emptyList()
+                replaceTargetPdf = null
+            },
+            onDismiss = {
+                pendingImportUris = emptyList()
+                replaceTargetPdf = null
+            }
+        )
+    }
+
+    editTopicsForPdf?.let { item ->
+        AssignTopicsDialog(
+            pdfTitle = item.pdf.title,
+            topics = topics,
+            initialTopicIds = item.topics.map { it.id }.toSet(),
+            onOpenNewTopic = onOpenNewTopicDialog,
+            onConfirm = { newIds ->
+                onUpdatePdfTopics(item.pdf.id, newIds.toList())
+                editTopicsForPdf = null
+            },
+            onDismiss = { editTopicsForPdf = null }
+        )
+    }
+
+    if (showLimitWarningDialog) {
+        AlertDialog(
+            onDismissRequest = { showLimitWarningDialog = false },
+            title = { Text("Límite de 50 PDFs alcanzado") },
+            text = {
+                Text(
+                    "Ya tienes ${storageStats.pdfCount} de ${storageStats.maxPdfLimit} documentos PDF guardados en el dispositivo. " +
+                        "Para agregar uno nuevo sin perder tu orden, usa el botón \"Sustituir\" en cualquier PDF existente o elimina uno que ya dominaste."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showLimitWarningDialog = false }) { Text("Entendido") }
+            }
+        )
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Storage & 50-PDF Capacity Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Bóveda Local de PDFs", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PenguinFishPill()
+                            Text(
+                                "${storageStats.pdfCount} / ${storageStats.maxPdfLimit}",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (storageStats.pdfCount >= storageStats.maxPdfLimit) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { (storageStats.pdfCount.toFloat() / storageStats.maxPdfLimit).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(8.dp)
+                    )
+                    Text(
+                        "Copia interna privada: ${PdfVaultManager.formatSize(storageStats.totalBytesUsed)} usados • " +
+                            "${PdfVaultManager.formatSize(storageStats.availableDeviceBytes)} libres en el teléfono.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (storageStats.isLowSpaceWarning) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = SenseiGold, modifier = Modifier.size(18.dp))
+                            Text(
+                                "Espacio disponible bajo (<250 MB). Considera eliminar PDFs antiguos.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SenseiGold
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (storageStats.pdfCount >= storageStats.maxPdfLimit) {
+                                showLimitWarningDialog = true
+                            } else {
+                                replaceTargetPdf = null
+                                multiPdfLauncher.launch(arrayOf("application/pdf"))
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("import_pdfs_button")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Importar PDFs (hasta 50 locales)")
+                    }
+                    Text(
+                        "Se usa el selector nativo de Android (sin permisos invasivos) y se guarda copia segura interna para que no se pierdan si borras Descargas.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (pdfsWithTopics.isEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(18.dp).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_sensei_dojo_1796746368801),
+                            contentDescription = "Sin PDFs importados",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(160.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                        )
+                        Text("Aún no hay PDFs en tu bóveda local", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "Importa tus apuntes, libros o temarios PDF. Se procesarán por lotes controlados de páginas para cuidar la memoria RAM y batería.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(pdfsWithTopics, key = { it.pdf.id }) { item ->
+                val pdf = item.pdf
+                val liveProgress = activeProgress[pdf.id]
+                val status = PdfStatus.fromId(pdf.status)
+
+                Card(
+                    modifier = Modifier.fillMaxWidth().testTag("pdf_card_${pdf.id}")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                                Column {
+                                    Text(
+                                        pdf.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${pdf.pageCount} págs. (rango ${pdf.rangeStartPage}–${pdf.rangeEndPage}) • ${PdfVaultManager.formatSize(pdf.fileSizeBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = when (status) {
+                                    PdfStatus.INDEXED -> MaterialTheme.colorScheme.primaryContainer
+                                    PdfStatus.PAUSED_RETRY, PdfStatus.ERROR -> MaterialTheme.colorScheme.tertiaryContainer
+                                    else -> MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        // Associated topics chips
+                        if (item.topics.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                item.topics.forEach { t ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = MaterialTheme.shapes.extraSmall
+                                    ) {
+                                        Text(
+                                            t.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Batch progress or resilient status message
+                        if (liveProgress != null) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (liveProgress.currentBatch.toFloat() / liveProgress.totalBatches.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                liveProgress.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (liveProgress.isRetrying) SenseiGold else MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            val ratio = if (pdf.totalBatches > 0) pdf.completedBatches.toFloat() / pdf.totalBatches else 1f
+                            LinearProgressIndicator(
+                                progress = { ratio.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (status == PdfStatus.PAUSED_RETRY) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Actions row
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (pdf.localFilePath.isNotBlank()) {
+                                OutlinedButton(onClick = { onOpenPdfViewer(pdf) }) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Leer local")
+                                }
+                            }
+                            if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR) {
+                                Button(
+                                    onClick = { onRetryBatch(pdf, true) },
+                                    modifier = Modifier.testTag("retry_batch_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reintentar lote")
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenDiagnosticLogs,
+                                    modifier = Modifier.testTag("view_logs_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Ver registros")
+                                }
+                            }
+                            OutlinedButton(onClick = { editTopicsForPdf = item }) {
+                                Icon(Icons.Default.Topic, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Temas")
+                            }
+                            OutlinedButton(onClick = {
+                                replaceTargetPdf = pdf
+                                replacePdfLauncher.launch(arrayOf("application/pdf"))
+                            }) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Sustituir")
+                            }
+                            TextButton(onClick = { onDeletePdf(pdf) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Eliminar PDF", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Eliminar", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun ImportPdfOptionsDialog(
+    uriCount: Int,
+    topics: List<TopicEntity>,
+    isOnline: Boolean,
+    replacingPdf: PdfDocumentEntity?,
+    onOpenNewTopic: () -> Unit,
+    onConfirm: (topicIds: List<Long>, startPage: Int?, endPage: Int?, useAi: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedTopicIds by remember(topics) { mutableStateOf(topics.firstOrNull()?.let { setOf(it.id) } ?: emptySet()) }
+    var useCustomRange by remember { mutableStateOf(false) }
+    var startPageText by remember { mutableStateOf("1") }
+    var endPageText by remember { mutableStateOf("") }
+    var useAi by remember { mutableStateOf(isOnline) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                if (replacingPdf != null) "Sustituir \"${replacingPdf.title}\""
+                else if (uriCount == 1) "Configurar importación PDF"
+                else "Configurar $uriCount PDFs"
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Asociar a uno o varios temas:", style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = onOpenNewTopic) { Text("+ Tema") }
+                }
+                if (topics.isEmpty()) {
+                    Text(
+                        "Se creará automáticamente el tema \"General\" si no eliges uno.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    topics.forEach { topic ->
+                        val checked = topic.id in selectedTopicIds
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    selectedTopicIds = if (it) selectedTopicIds + topic.id else selectedTopicIds - topic.id
+                                }
+                            )
+                            Text(topic.name, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Extraer rango específico de páginas", style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = useCustomRange, onCheckedChange = { useCustomRange = it })
+                }
+                if (useCustomRange) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = startPageText,
+                            onValueChange = { startPageText = it.filter(Char::isDigit) },
+                            label = { Text("Desde pág.") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = endPageText,
+                            onValueChange = { endPageText = it.filter(Char::isDigit) },
+                            label = { Text("Hasta pág.") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Indexar preguntas con IA (por lotes)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (isOnline) "Si falla un lote, se guarda el progreso y se puede reintentar."
+                            else "Sin red: se guardará texto local y preguntas base sin conexión.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = useAi && isOnline, onCheckedChange = { useAi = it }, enabled = isOnline)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val startP = if (useCustomRange) startPageText.toIntOrNull() else null
+                val endP = if (useCustomRange) endPageText.toIntOrNull() else null
+                onConfirm(selectedTopicIds.toList(), startP, endP, useAi && isOnline)
+            }) {
+                Text("Guardar e indexar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+private fun AssignTopicsDialog(
+    pdfTitle: String,
+    topics: List<TopicEntity>,
+    initialTopicIds: Set<Long>,
+    onOpenNewTopic: () -> Unit,
+    onConfirm: (Set<Long>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selected by remember { mutableStateOf(initialTopicIds) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temas de \"$pdfTitle\"") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Selecciona uno o más temas:")
+                    TextButton(onClick = onOpenNewTopic) { Text("+ Tema") }
+                }
+                topics.forEach { t ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = t.id in selected,
+                            onCheckedChange = { checked ->
+                                selected = if (checked) selected + t.id else selected - t.id
+                            }
+                        )
+                        Text(t.name)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(selected) }) { Text("Aplicar") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
+}
+
+@Composable
+private fun OfflinePdfViewerDialog(
+    state: PdfViewerState,
+    onPageChange: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pdf = state.pdf ?: return
+    var showChunksTab by remember { mutableStateOf(false) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(pdf.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Lectura 100% sin conexión • Página ${state.currentPage + 1}/${pdf.pageCount}", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Cerrar lector PDF")
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                    FilterChip(
+                        selected = !showChunksTab,
+                        onClick = { showChunksTab = false },
+                        label = { Text("Vista página PDF") }
+                    )
+                    FilterChip(
+                        selected = showChunksTab,
+                        onClick = { showChunksTab = true },
+                        label = { Text("Índice y texto (${state.extractedChunks.size})") }
+                    )
+                }
+
+                if (!showChunksTab) {
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        when {
+                            state.isLoading -> CircularProgressIndicator()
+                            state.bitmap != null -> {
+                                Image(
+                                    bitmap = state.bitmap.asImageBitmap(),
+                                    contentDescription = "Página ${state.currentPage + 1} del PDF",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            else -> Text("No se pudo renderizar esta página del PDF.")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onPageChange(state.currentPage - 1) },
+                            enabled = state.currentPage > 0
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Anterior")
+                            Spacer(Modifier.width(4.dp))
+                            Text("Anterior")
+                        }
+                        Text("${state.currentPage + 1} / ${pdf.pageCount}", style = MaterialTheme.typography.labelLarge)
+                        OutlinedButton(
+                            onClick = { onPageChange(state.currentPage + 1) },
+                            enabled = state.currentPage < pdf.pageCount - 1
+                        ) {
+                            Text("Siguiente")
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Siguiente")
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(state.extractedChunks, key = { it.id }) { chunk ->
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("${chunk.chapterTitle} (págs. ${chunk.startPage}–${chunk.endPage})", style = MaterialTheme.typography.titleMedium)
+                                    if (chunk.aiSummary.isNotBlank()) {
+                                        Text(chunk.aiSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Text(chunk.contentText.take(600), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

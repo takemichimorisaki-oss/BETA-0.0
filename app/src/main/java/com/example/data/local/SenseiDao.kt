@@ -1,0 +1,147 @@
+package com.example.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SenseiDao {
+    // --- Topics ---
+    @Query("SELECT * FROM topics ORDER BY (CASE WHEN totalAttempts = 0 THEN 0 ELSE CAST(errorCount AS REAL) / totalAttempts END) DESC, name ASC")
+    fun observeTopics(): Flow<List<TopicEntity>>
+
+    @Query("SELECT * FROM topics ORDER BY name ASC")
+    suspend fun getAllTopicsOnce(): List<TopicEntity>
+
+    @Query("SELECT * FROM topics WHERE name = :name LIMIT 1")
+    suspend fun getTopicByName(name: String): TopicEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTopic(topic: TopicEntity): Long
+
+    @Update
+    suspend fun updateTopic(topic: TopicEntity)
+
+    @Query("UPDATE topics SET totalAttempts = totalAttempts + 1, errorCount = errorCount + :errorDelta WHERE id = :topicId")
+    suspend fun recordTopicAttempt(topicId: Long, errorDelta: Int)
+
+    @Query("DELETE FROM topics WHERE id = :topicId")
+    suspend fun deleteTopic(topicId: Long)
+
+    // --- PDF Documents ---
+    @Transaction
+    @Query("SELECT * FROM pdf_documents ORDER BY lastUpdatedAt DESC")
+    fun observePdfsWithTopics(): Flow<List<PdfWithTopics>>
+
+    @Transaction
+    @Query("SELECT * FROM pdf_documents ORDER BY lastUpdatedAt DESC")
+    suspend fun getPdfsWithTopicsOnce(): List<PdfWithTopics>
+
+    @Query("SELECT * FROM pdf_documents WHERE id = :pdfId LIMIT 1")
+    suspend fun getPdfById(pdfId: Long): PdfDocumentEntity?
+
+    @Query("SELECT COUNT(*) FROM pdf_documents")
+    suspend fun getPdfCount(): Int
+
+    @Query("SELECT COALESCE(SUM(fileSizeBytes), 0) FROM pdf_documents")
+    suspend fun getTotalPdfBytes(): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPdf(pdf: PdfDocumentEntity): Long
+
+    @Update
+    suspend fun updatePdf(pdf: PdfDocumentEntity)
+
+    @Query("DELETE FROM pdf_documents WHERE id = :pdfId")
+    suspend fun deletePdf(pdfId: Long)
+
+    // --- PDF <-> Topic CrossRefs ---
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertPdfTopicCrossRef(ref: PdfTopicCrossRef)
+
+    @Query("DELETE FROM pdf_topic_cross_ref WHERE pdfId = :pdfId")
+    suspend fun clearTopicsForPdf(pdfId: Long)
+
+    @Query("SELECT topicId FROM pdf_topic_cross_ref WHERE pdfId = :pdfId")
+    suspend fun getTopicIdsForPdf(pdfId: Long): List<Long>
+
+    @Query("SELECT * FROM pdf_topic_cross_ref")
+    suspend fun getAllCrossRefsOnce(): List<PdfTopicCrossRef>
+
+    // --- PDF Chunks ---
+    @Query("SELECT * FROM pdf_chunks WHERE pdfId = :pdfId ORDER BY batchIndex ASC, startPage ASC")
+    fun observeChunksForPdf(pdfId: Long): Flow<List<PdfChunkEntity>>
+
+    @Query("SELECT * FROM pdf_chunks WHERE pdfId = :pdfId ORDER BY batchIndex ASC, startPage ASC")
+    suspend fun getChunksForPdfOnce(pdfId: Long): List<PdfChunkEntity>
+
+    @Query("SELECT * FROM pdf_chunks ORDER BY pdfId ASC, batchIndex ASC")
+    suspend fun getAllChunksOnce(): List<PdfChunkEntity>
+
+    @Query("""
+        SELECT c.* FROM pdf_chunks c
+        INNER JOIN pdf_topic_cross_ref r ON c.pdfId = r.pdfId
+        WHERE r.topicId IN (:topicIds)
+        ORDER BY c.pdfId ASC, c.batchIndex ASC
+    """)
+    suspend fun getChunksForTopics(topicIds: List<Long>): List<PdfChunkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChunk(chunk: PdfChunkEntity): Long
+
+    @Query("DELETE FROM pdf_chunks WHERE pdfId = :pdfId AND batchIndex = :batchIndex")
+    suspend fun deleteChunksForBatch(pdfId: Long, batchIndex: Int)
+
+    // --- Study Questions (Spaced Repetition + Error Rate Priority) ---
+    @Query("SELECT * FROM study_questions ORDER BY id DESC")
+    fun observeAllQuestions(): Flow<List<StudyQuestionEntity>>
+
+    @Query("SELECT * FROM study_questions ORDER BY id ASC")
+    suspend fun getAllQuestionsOnce(): List<StudyQuestionEntity>
+
+    @Query("""
+        SELECT * FROM study_questions
+        WHERE topicId IN (:topicIds)
+        ORDER BY
+            (CASE WHEN lastResult = 'WRONG' THEN 3 WHEN lastResult = 'PARTIAL' THEN 2 WHEN lastResult = 'UNSEEN' THEN 1 ELSE 0 END) DESC,
+            (errorCount * 10 - attemptCount) DESC,
+            nextReviewAt ASC
+    """)
+    suspend fun getPrioritizedQuestionsForTopics(topicIds: List<Long>): List<StudyQuestionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuestions(questions: List<StudyQuestionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuestion(question: StudyQuestionEntity): Long
+
+    @Update
+    suspend fun updateQuestion(question: StudyQuestionEntity)
+
+    // --- Error History ---
+    @Query("SELECT * FROM error_history ORDER BY timestamp DESC")
+    fun observeErrorHistory(): Flow<List<ErrorHistoryEntity>>
+
+    @Query("SELECT * FROM error_history ORDER BY timestamp DESC")
+    suspend fun getAllErrorHistoryOnce(): List<ErrorHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertErrorHistory(entry: ErrorHistoryEntity): Long
+
+    @Query("UPDATE error_history SET resolved = 1 WHERE id = :id")
+    suspend fun markErrorResolved(id: Long)
+
+    // --- Sessions ---
+    @Query("SELECT * FROM study_sessions ORDER BY completedAt DESC LIMIT 30")
+    fun observeRecentSessions(): Flow<List<StudySessionEntity>>
+
+    @Query("SELECT * FROM study_sessions ORDER BY completedAt DESC")
+    suspend fun getAllSessionsOnce(): List<StudySessionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSession(session: StudySessionEntity): Long
+}
