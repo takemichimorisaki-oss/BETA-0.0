@@ -23,6 +23,7 @@ import com.example.data.pdf.PdfVaultManager
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
 import com.example.model.EvaluationFeedback
+import com.example.model.FlashcardRating
 import com.example.model.InteractiveVisualGuide
 import com.example.model.PdfBatchProgress
 import com.example.model.PdfQueueStatus
@@ -30,8 +31,10 @@ import com.example.model.PdfStatus
 import com.example.model.PenguinAccessory
 import com.example.model.PenguinMascotState
 import com.example.model.PenguinOutfit
+import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StorageStats
 import com.example.model.StudyMode
+import com.example.model.StudyPlanOverview
 import com.example.model.TtsVoiceProfile
 import com.example.model.TutorChatMessage
 import kotlinx.coroutines.CancellationException
@@ -64,6 +67,7 @@ data class StudySessionUiState(
     val followUpAnswer: String = "",
     val followUpCheckedMessage: String? = null,
     val flashcardFlipped: Boolean = false,
+    val flashcardRetryCounts: Map<Long, Int> = emptyMap(),
     val examAnswersCorrect: Map<Long, Boolean> = emptyMap(),
     val completedSessionSummary: StudySessionEntity? = null,
     val failedTopicIdsInSession: Set<Long> = emptySet(),
@@ -145,8 +149,26 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     val recentSessions: StateFlow<List<StudySessionEntity>> = dao.observeRecentSessions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val allQuestions: StateFlow<List<StudyQuestionEntity>> = dao.observeAllQuestions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val preferences: StateFlow<UserStudyPreferences> = prefs.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserStudyPreferences())
+
+    val studyPlanOverview: StateFlow<StudyPlanOverview> = combine(
+        topics,
+        allQuestions,
+        preferences
+    ) { topicList, questionList, userPrefs ->
+        SpacedRepetitionPlanner.buildStudyPlanOverview(
+            topics = topicList,
+            questions = questionList,
+            examDateMillis = userPrefs.examDateMillis,
+            examTitle = userPrefs.examTitle,
+            dailyTargetMinutes = userPrefs.dailyStudyMinutes,
+            completedDayKeys = userPrefs.completedPlanDays
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudyPlanOverview())
 
     private val _lastPenguinRewardNotice = MutableStateFlow<String?>(null)
     val penguinState: StateFlow<PenguinMascotState> = combine(
@@ -763,16 +785,21 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
             val prioritized = if (chosenIds.isNotEmpty()) {
-                dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
+                if (mode == StudyMode.FLASHCARDS) {
+                    dao.getSpacedFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis())
+                } else {
+                    dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
+                }
             } else {
                 emptyList()
             }
             if (prioritized.isEmpty() && !allowsEmptyBank) {
-                showBanner("Aún no hay preguntas generadas en los temas seleccionados. Espera a que termine un lote o agrega apuntes.")
+                showBanner("Aún no hay tarjetas o preguntas en los temas seleccionados. Importa un PDF o crea una tarjeta manual.")
                 return@launch
             }
             val sessionQuestions = when (mode) {
                 StudyMode.EXAM_SIMULATION -> prioritized.take(12)
+                StudyMode.FLASHCARDS -> prioritized.take(20)
                 else -> prioritized.take(15)
             }
 
@@ -1285,31 +1312,126 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun recordFlashcardResult(remembered: Boolean) {
+        recordFlashcardRating(if (remembered) FlashcardRating.KNEW_IT else FlashcardRating.DID_NOT_KNOW)
+    }
+
+    fun recordFlashcardRating(rating: FlashcardRating) {
         val st = _studyState.value
         val question = st.questions.getOrNull(st.currentIndex) ?: return
         viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val schedule = SpacedRepetitionPlanner.computeFlashcardSchedule(
+                question = question,
+                rating = rating,
+                nowMillis = now
+            )
             val updated = question.copy(
                 attemptCount = question.attemptCount + 1,
-                errorCount = question.errorCount + if (remembered) 0 else 1,
-                lastResult = if (remembered) "CORRECT" else "WRONG",
-                nextReviewAt = System.currentTimeMillis() + (if (remembered) 24 else 1) * 3600_000L
+                errorCount = question.errorCount + schedule.errorIncrement,
+                easeFactor = schedule.nextEaseFactor,
+                intervalHours = schedule.nextIntervalHours,
+                lastResult = schedule.nextLastResult,
+                nextReviewAt = schedule.nextReviewAtMillis
             )
             dao.updateQuestion(updated)
-            dao.recordTopicAttempt(question.topicId, if (remembered) 0 else 1)
-            val nextFailed = if (remembered) st.failedTopicIdsInSession else st.failedTopicIdsInSession + question.topicId
-            val nextExamMap = st.examAnswersCorrect + (question.id to remembered)
-            val earnedFlashcard = remembered && question.id !in st.rewardedQuestionIds
+            dao.recordTopicAttempt(question.topicId, schedule.errorIncrement)
+
+            val mutableQuestions = st.questions.toMutableList()
+            if (st.currentIndex in mutableQuestions.indices) {
+                mutableQuestions[st.currentIndex] = updated
+            }
+
+            val currentRetryCount = st.flashcardRetryCounts[question.id] ?: 0
+            val nextRetryMap = st.flashcardRetryCounts.toMutableMap()
+
+            // Anything failed returns soon inside this same round ("lo que falle debe volver antes")
+            when (rating) {
+                FlashcardRating.DID_NOT_KNOW -> {
+                    if (currentRetryCount < 2) {
+                        val insertIndex = (st.currentIndex + 3).coerceAtMost(mutableQuestions.size)
+                        mutableQuestions.add(insertIndex, updated)
+                        nextRetryMap[question.id] = currentRetryCount + 1
+                    }
+                }
+                FlashcardRating.HESITATED -> {
+                    if (currentRetryCount < 1 && mutableQuestions.size - st.currentIndex > 2) {
+                        val insertIndex = (st.currentIndex + 5).coerceAtMost(mutableQuestions.size)
+                        mutableQuestions.add(insertIndex, updated)
+                        nextRetryMap[question.id] = currentRetryCount + 1
+                    }
+                }
+                FlashcardRating.KNEW_IT -> Unit
+            }
+
+            val isPass = rating == FlashcardRating.KNEW_IT
+            val nextFailed = if (isPass) st.failedTopicIdsInSession else st.failedTopicIdsInSession + question.topicId
+            val nextExamMap = st.examAnswersCorrect + (question.id to isPass)
+            val earnedFlashcard = isPass && question.id !in st.rewardedQuestionIds
             if (earnedFlashcard) {
                 awardFish(1, "Tarjeta dominada")
             }
             _studyState.update {
                 it.copy(
+                    questions = mutableQuestions,
+                    flashcardRetryCounts = nextRetryMap,
                     examAnswersCorrect = nextExamMap,
                     failedTopicIdsInSession = nextFailed,
                     rewardedQuestionIds = if (earnedFlashcard) it.rewardedQuestionIds + question.id else it.rewardedQuestionIds
                 )
             }
             nextQuestion()
+        }
+    }
+
+    fun setExamSchedule(examDateMillis: Long?, examTitle: String? = null) {
+        viewModelScope.launch {
+            prefs.setExamSchedule(examDateMillis, examTitle)
+            if (examDateMillis != null) {
+                showBanner("Fecha de examen guardada. Plan diario actualizado.")
+            } else {
+                showBanner("Fecha de examen limpiada.")
+            }
+        }
+    }
+
+    fun setDailyStudyMinutes(minutes: Int) {
+        viewModelScope.launch {
+            prefs.setDailyStudyMinutes(minutes)
+        }
+    }
+
+    fun togglePlanDayCompleted(dateKey: String) {
+        viewModelScope.launch {
+            prefs.togglePlanDayCompleted(dateKey)
+        }
+    }
+
+    fun createManualFlashcard(
+        topicId: Long,
+        questionText: String,
+        answerText: String,
+        keyConcept: String
+    ) {
+        val cleanQuestion = questionText.trim()
+        val cleanAnswer = answerText.trim()
+        if (cleanQuestion.isBlank() || cleanAnswer.isBlank()) {
+            showBanner("Escribe la pregunta y la respuesta para guardar la tarjeta.")
+            return
+        }
+        viewModelScope.launch {
+            dao.insertQuestion(
+                StudyQuestionEntity(
+                    topicId = topicId,
+                    pdfId = null,
+                    chunkId = null,
+                    questionText = cleanQuestion,
+                    questionType = "OPEN",
+                    correctAnswer = cleanAnswer,
+                    keyConcept = keyConcept.trim().ifBlank { cleanQuestion.take(36) },
+                    sourceHint = "Tarjeta propia"
+                )
+            )
+            showBanner("Tarjeta guardada en el mazo del tema.")
         }
     }
 
@@ -1344,7 +1466,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun finishSession() {
         val st = _studyState.value
-        val total = st.questions.size.coerceAtLeast(1)
+        val total = st.examAnswersCorrect.size.coerceAtLeast(st.questions.size).coerceAtLeast(1)
         val correct = st.examAnswersCorrect.values.count { it }
         val score = ((correct.toFloat() / total.toFloat()) * 100f).roundToInt()
         val topicMap = topics.value.associateBy { it.id }
@@ -1361,6 +1483,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         )
         viewModelScope.launch {
             dao.insertSession(sessionEntity)
+            prefs.markPlanDayCompleted(SpacedRepetitionPlanner.todayDateKey())
             // +5 fish bonus for high performance (>= 80%) or successful completed exam
             if (score >= 80 || (st.mode == StudyMode.EXAM_SIMULATION && score >= 70)) {
                 awardFish(5, "Bono de alto rendimiento (${score}%)")

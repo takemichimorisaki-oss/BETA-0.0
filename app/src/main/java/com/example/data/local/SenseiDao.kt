@@ -113,6 +113,22 @@ interface SenseiDao {
     """)
     suspend fun getPrioritizedQuestionsForTopics(topicIds: List<Long>): List<StudyQuestionEntity>
 
+    @Query("""
+        SELECT * FROM study_questions
+        WHERE topicId IN (:topicIds)
+        ORDER BY
+            (CASE
+                WHEN lastResult = 'WRONG' THEN 5
+                WHEN lastResult = 'PARTIAL' THEN 4
+                WHEN nextReviewAt > 0 AND nextReviewAt <= :nowMillis THEN 3
+                WHEN lastResult = 'UNSEEN' THEN 2
+                ELSE 1
+            END) DESC,
+            nextReviewAt ASC,
+            errorCount DESC
+    """)
+    suspend fun getSpacedFlashcardsForTopics(topicIds: List<Long>, nowMillis: Long): List<StudyQuestionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertQuestions(questions: List<StudyQuestionEntity>)
 

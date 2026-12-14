@@ -31,7 +31,11 @@ data class UserStudyPreferences(
     val autoReadFeedback: Boolean = false,
     val syncVoiceWithPersonality: Boolean = true,
     val lastBackupTimestamp: Long = 0L,
-    val colorPalette: AppColorPalette = AppColorPalette.CYBER_DOJO
+    val colorPalette: AppColorPalette = AppColorPalette.CYBER_DOJO,
+    val examDateMillis: Long? = null,
+    val examTitle: String = "Próximo examen",
+    val dailyStudyMinutes: Int = 45,
+    val completedPlanDays: Set<String> = emptySet()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -57,6 +61,12 @@ class PreferencesRepository(private val context: Context) {
         val PENGUIN_ACCESSORY = stringPreferencesKey("penguin_accessory")
         val PENGUIN_UNLOCKED_OUTFITS = stringSetPreferencesKey("penguin_unlocked_outfits")
         val PENGUIN_UNLOCKED_ACCESSORIES = stringSetPreferencesKey("penguin_unlocked_accessories")
+
+        // Exam Date & Daily Study Plan
+        val EXAM_DATE_MILLIS = longPreferencesKey("exam_date_millis")
+        val EXAM_TITLE = stringPreferencesKey("exam_title")
+        val DAILY_STUDY_MINUTES = intPreferencesKey("daily_study_minutes")
+        val COMPLETED_PLAN_DAYS = stringSetPreferencesKey("completed_plan_days")
     }
 
     val preferencesFlow: Flow<UserStudyPreferences> = context.senseiDataStore.data.map { prefs ->
@@ -69,7 +79,11 @@ class PreferencesRepository(private val context: Context) {
             autoReadFeedback = prefs[Keys.AUTO_READ_FEEDBACK] ?: false,
             syncVoiceWithPersonality = prefs[Keys.SYNC_VOICE] ?: true,
             lastBackupTimestamp = prefs[Keys.LAST_BACKUP] ?: 0L,
-            colorPalette = AppColorPalette.fromId(prefs[Keys.COLOR_PALETTE] ?: AppColorPalette.CYBER_DOJO.id)
+            colorPalette = AppColorPalette.fromId(prefs[Keys.COLOR_PALETTE] ?: AppColorPalette.CYBER_DOJO.id),
+            examDateMillis = prefs[Keys.EXAM_DATE_MILLIS]?.takeIf { it > 0L },
+            examTitle = prefs[Keys.EXAM_TITLE] ?: "Próximo examen",
+            dailyStudyMinutes = (prefs[Keys.DAILY_STUDY_MINUTES] ?: 45).coerceIn(15, 180),
+            completedPlanDays = prefs[Keys.COMPLETED_PLAN_DAYS] ?: emptySet()
         )
     }
 
@@ -133,6 +147,43 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun recordBackupTimestamp(timestamp: Long = System.currentTimeMillis()) {
         context.senseiDataStore.edit { it[Keys.LAST_BACKUP] = timestamp }
+    }
+
+    suspend fun setExamSchedule(examDateMillis: Long?, examTitle: String? = null) {
+        context.senseiDataStore.edit { prefs ->
+            if (examDateMillis == null || examDateMillis <= 0L) {
+                prefs.remove(Keys.EXAM_DATE_MILLIS)
+            } else {
+                prefs[Keys.EXAM_DATE_MILLIS] = examDateMillis
+            }
+            if (examTitle != null) {
+                prefs[Keys.EXAM_TITLE] = examTitle.trim().ifBlank { "Próximo examen" }
+            }
+        }
+    }
+
+    suspend fun setDailyStudyMinutes(minutes: Int) {
+        context.senseiDataStore.edit {
+            it[Keys.DAILY_STUDY_MINUTES] = minutes.coerceIn(15, 180)
+        }
+    }
+
+    suspend fun togglePlanDayCompleted(dateKey: String) {
+        context.senseiDataStore.edit { prefs ->
+            val current = prefs[Keys.COMPLETED_PLAN_DAYS] ?: emptySet()
+            prefs[Keys.COMPLETED_PLAN_DAYS] = if (dateKey in current) {
+                current - dateKey
+            } else {
+                (current + dateKey).toList().takeLast(60).toSet()
+            }
+        }
+    }
+
+    suspend fun markPlanDayCompleted(dateKey: String) {
+        context.senseiDataStore.edit { prefs ->
+            val current = prefs[Keys.COMPLETED_PLAN_DAYS] ?: emptySet()
+            prefs[Keys.COMPLETED_PLAN_DAYS] = (current + dateKey).toList().takeLast(60).toSet()
+        }
     }
 
     suspend fun addFish(amount: Int): Int {

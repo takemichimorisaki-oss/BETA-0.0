@@ -13,6 +13,7 @@ import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.StudySessionEntity
 import com.example.data.local.TopicEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -88,12 +89,21 @@ class BackupManager(
                 val questions = dao.getAllQuestionsOnce()
                 val errors = dao.getAllErrorHistoryOnce()
                 val sessions = dao.getAllSessionsOnce()
+                val studyPrefs = prefs.preferencesFlow.first()
 
                 val root = JSONObject().apply {
                     put("schemaVersion", 1)
                     put("appName", "Sensei Pingüi")
                     put("exportedAt", System.currentTimeMillis())
                     put("includesPdfFiles", includePdfFiles)
+                    put("studyPlan", JSONObject().apply {
+                        put("examTitle", studyPrefs.examTitle)
+                        put("examDateMillis", studyPrefs.examDateMillis ?: 0L)
+                        put("dailyStudyMinutes", studyPrefs.dailyStudyMinutes)
+                        put("completedPlanDays", JSONArray().apply {
+                            studyPrefs.completedPlanDays.forEach { put(it) }
+                        })
+                    })
 
                     put("topics", JSONArray().apply {
                         topics.forEach { t ->
@@ -507,6 +517,22 @@ class BackupManager(
                             completedAt = s.optLong("completedAt", System.currentTimeMillis())
                         )
                     )
+                }
+
+                root.optJSONObject("studyPlan")?.let { planObj ->
+                    val examDate = planObj.optLong("examDateMillis", 0L).takeIf { it > 0L }
+                    val examTitle = planObj.optString("examTitle", "").takeIf { it.isNotBlank() }
+                    prefs.setExamSchedule(examDate, examTitle)
+                    if (planObj.has("dailyStudyMinutes")) {
+                        prefs.setDailyStudyMinutes(planObj.optInt("dailyStudyMinutes", 45))
+                    }
+                    val completedArr = planObj.optJSONArray("completedPlanDays")
+                    if (completedArr != null) {
+                        for (i in 0 until completedArr.length()) {
+                            val dayKey = completedArr.optString(i).trim()
+                            if (dayKey.isNotEmpty()) prefs.markPlanDayCompleted(dayKey)
+                        }
+                    }
                 }
 
                 Result.success(

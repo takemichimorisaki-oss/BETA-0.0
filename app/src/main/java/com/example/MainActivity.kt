@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.School
@@ -57,12 +58,14 @@ import com.example.ui.components.PersonalityAndVoiceSheet
 import com.example.ui.screens.BackupAndSettingsScreen
 import com.example.ui.screens.DojoHomeScreen
 import com.example.ui.screens.PdfVaultScreen
+import com.example.ui.screens.StudyPlanScreen
 import com.example.ui.screens.StudySessionScreen
 import com.example.ui.theme.SenseiPinguiTheme
 
 private enum class AppTab(val route: String, val label: String, val icon: ImageVector) {
     DOJO("dojo", "Dojo", Icons.Default.Home),
     LIBRARY("library", "Biblioteca", Icons.Default.MenuBook),
+    PLAN("plan", "Plan", Icons.Default.EventNote),
     STUDY("study", "Estudiar", Icons.Default.School),
     BACKUP("backup", "Respaldo", Icons.Default.Backup)
 }
@@ -116,6 +119,7 @@ private fun SenseiPinguiApp(
     val pdfsWithTopics by viewModel.pdfsWithTopics.collectAsStateWithLifecycle()
     val errorHistory by viewModel.errorHistory.collectAsStateWithLifecycle()
     val recentSessions by viewModel.recentSessions.collectAsStateWithLifecycle()
+    val studyPlanOverview by viewModel.studyPlanOverview.collectAsStateWithLifecycle()
     val penguinState by viewModel.penguinState.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val activeProgress by viewModel.activeBatchProgress.collectAsStateWithLifecycle()
@@ -279,6 +283,7 @@ private fun SenseiPinguiApp(
                                 preferences = preferences,
                                 errorHistory = errorHistory,
                                 recentSessions = recentSessions,
+                                studyPlanOverview = studyPlanOverview,
                                 isOnline = isOnline,
                                 onToggleTopic = viewModel::toggleTopicSelection,
                                 onSelectAllTopics = viewModel::selectAllTopics,
@@ -291,6 +296,7 @@ private fun SenseiPinguiApp(
                                 onOpenPaletteSheet = { showColorPaletteSheet = true },
                                 onOpenConnectivityDialog = { showConnectivityDialog = true },
                                 onOpenLibraryTab = { currentTab = AppTab.LIBRARY },
+                                onOpenPlanTab = { currentTab = AppTab.PLAN },
                                 onMarkErrorResolved = viewModel::markErrorResolved,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -318,6 +324,21 @@ private fun SenseiPinguiApp(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
+                            AppTab.PLAN -> StudyPlanScreen(
+                                overview = studyPlanOverview,
+                                topics = topics,
+                                onSetExamSchedule = viewModel::setExamSchedule,
+                                onSetDailyMinutes = viewModel::setDailyStudyMinutes,
+                                onToggleDayCompleted = viewModel::togglePlanDayCompleted,
+                                onStartPlannedSession = { mode, topicIds ->
+                                    viewModel.startStudySession(mode, overrideTopicIds = topicIds)
+                                    currentTab = AppTab.STUDY
+                                },
+                                onCreateManualFlashcard = viewModel::createManualFlashcard,
+                                onOpenNewTopicDialog = { showNewTopicDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
                             AppTab.STUDY -> StudySessionScreen(
                                 studyState = studyState,
                                 liveOralState = liveOralState,
@@ -331,7 +352,7 @@ private fun SenseiPinguiApp(
                                 onUpdateFollowUp = viewModel::updateFollowUpAnswer,
                                 onSubmitFollowUp = viewModel::submitFollowUpChallenge,
                                 onFlipFlashcard = viewModel::flipFlashcard,
-                                onRecordFlashcard = viewModel::recordFlashcardResult,
+                                onRateFlashcard = viewModel::recordFlashcardRating,
                                 onNextQuestion = viewModel::nextQuestion,
                                 onToggleMultimedia = viewModel::toggleMultimediaPanel,
                                 onRequestAiDiagramImage = viewModel::requestAiDiagramImage,

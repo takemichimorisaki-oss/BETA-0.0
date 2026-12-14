@@ -74,10 +74,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.LiveOralExamUiState
+import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
+import com.example.model.FlashcardRating
 import com.example.model.InteractiveVisualGuide
+import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StudyMode
 import com.example.model.TtsVoiceProfile
 import com.example.ui.StudySessionUiState
@@ -103,7 +106,7 @@ fun StudySessionScreen(
     onUpdateFollowUp: (String) -> Unit,
     onSubmitFollowUp: () -> Unit,
     onFlipFlashcard: () -> Unit,
-    onRecordFlashcard: (Boolean) -> Unit,
+    onRateFlashcard: (FlashcardRating) -> Unit,
     onNextQuestion: () -> Unit,
     onToggleMultimedia: () -> Unit,
     onRequestAiDiagramImage: () -> Unit,
@@ -336,12 +339,13 @@ fun StudySessionScreen(
         if (studyState.mode == StudyMode.FLASHCARDS) {
             item {
                 FlashcardInteractionCard(
-                    correctAnswer = question.correctAnswer,
-                    keyConcept = question.keyConcept,
+                    question = question,
+                    topicName = topicName,
+                    retryCountInSession = studyState.flashcardRetryCounts[question.id] ?: 0,
                     flipped = studyState.flashcardFlipped,
                     ttsActiveMessageId = ttsActiveMessageId,
                     onFlip = onFlipFlashcard,
-                    onRecord = onRecordFlashcard,
+                    onRate = onRateFlashcard,
                     onSpeakAnswer = { onToggleSpeak("flash_${question.id}", question.correctAnswer) }
                 )
             }
@@ -452,16 +456,61 @@ fun StudySessionScreen(
 
 @Composable
 private fun FlashcardInteractionCard(
-    correctAnswer: String,
-    keyConcept: String,
+    question: StudyQuestionEntity,
+    topicName: String,
+    retryCountInSession: Int,
     flipped: Boolean,
     ttsActiveMessageId: String?,
     onFlip: () -> Unit,
-    onRecord: (Boolean) -> Unit,
+    onRate: (FlashcardRating) -> Unit,
     onSpeakAnswer: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    val statusBadge = when {
+        retryCountInSession > 0 -> "Refuerzo en curso (reintento #$retryCountInSession)"
+        question.lastResult == "WRONG" -> "Fallada anteriormente • Prioridad alta"
+        question.lastResult == "PARTIAL" -> "Dudosa • Repaso cercano"
+        question.lastResult == "UNSEEN" -> "Tarjeta nueva"
+        else -> "Repaso espaciado • ${SpacedRepetitionPlanner.formatIntervalLabel(question.intervalHours)}"
+    }
+    val forgotPreview = remember(question.id, question.easeFactor, question.intervalHours) {
+        SpacedRepetitionPlanner.computeFlashcardSchedule(question, FlashcardRating.DID_NOT_KNOW).previewIntervalLabel
+    }
+    val hesitatedPreview = remember(question.id, question.easeFactor, question.intervalHours) {
+        SpacedRepetitionPlanner.computeFlashcardSchedule(question, FlashcardRating.HESITATED).previewIntervalLabel
+    }
+    val knewPreview = remember(question.id, question.easeFactor, question.intervalHours) {
+        SpacedRepetitionPlanner.computeFlashcardSchedule(question, FlashcardRating.KNEW_IT).previewIntervalLabel
+    }
+
+    Card(modifier = Modifier.fillMaxWidth().testTag("flashcard_card")) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.extraSmall
+                ) {
+                    Text(
+                        text = topicName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Text(
+                    text = statusBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        retryCountInSession > 0 || question.lastResult == "WRONG" -> MaterialTheme.colorScheme.error
+                        question.lastResult == "PARTIAL" -> SenseiGold
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+
             if (!flipped) {
                 Text(
                     "Intenta recordar la respuesta mentalmente antes de voltear la tarjeta.",
@@ -477,26 +526,128 @@ private fun FlashcardInteractionCard(
                     Text("Mostrar respuesta")
                 }
             } else {
-                Text("Concepto: $keyConcept", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(correctAnswer, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Concepto: ${question.keyConcept}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(question.correctAnswer, style = MaterialTheme.typography.bodyLarge)
                 SpeakMessageButton(
-                    messageId = "flash_ans",
+                    messageId = "flash_${question.id}",
                     activeMessageId = ttsActiveMessageId,
                     label = "Escuchar respuesta",
                     onToggleSpeak = onSpeakAnswer
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = { onRecord(false) },
-                        modifier = Modifier.weight(1f)
+
+                HorizontalDivider()
+
+                Text(
+                    "¿Qué tan bien la recordaste? Lo que falles volverá antes:",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // 1. No la sabía (Red)
+                    Surface(
+                        onClick = { onRate(FlashcardRating.DID_NOT_KNOW) },
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.error),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flashcard_rate_forgot")
                     ) {
-                        Text("Fallé (priorizar)", color = MaterialTheme.colorScheme.error)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = FlashcardRating.DID_NOT_KNOW.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = forgotPreview,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
-                    Button(
-                        onClick = { onRecord(true) },
-                        modifier = Modifier.weight(1f)
+
+                    // 2. Dudé (Gold/Amber)
+                    Surface(
+                        onClick = { onRate(FlashcardRating.HESITATED) },
+                        color = SenseiGold.copy(alpha = 0.14f),
+                        border = BorderStroke(1.2.dp, SenseiGold),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flashcard_rate_hesitated")
                     ) {
-                        Text("Lo recordé")
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = FlashcardRating.HESITATED.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = SenseiGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = hesitatedPreview,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SenseiGold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // 3. La sabía (Emerald +1 Fish)
+                    Surface(
+                        onClick = { onRate(FlashcardRating.KNEW_IT) },
+                        color = EmeraldMastery.copy(alpha = 0.14f),
+                        border = BorderStroke(1.2.dp, EmeraldMastery),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flashcard_rate_knew")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = FlashcardRating.KNEW_IT.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = EmeraldMastery,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "$knewPreview • +1 🐟",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EmeraldMastery,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

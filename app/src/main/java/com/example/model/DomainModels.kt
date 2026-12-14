@@ -93,13 +93,61 @@ enum class StudyMode(val id: String, val title: String, val description: String)
     ACTIVE_STUDY("ACTIVE_STUDY", "Recuerdo Activo", "Una pregunta a la vez con corrección estricta (a/b/c) y seguimiento."),
     TUTOR_CHAT("TUTOR_CHAT", "Chat con Tutor", "Conversa sobre tus PDFs con Toshiro, Sofi o Marco; explican según tu material y con voz."),
     LIVE_ORAL_EXAM("LIVE_ORAL_EXAM", "Examen Oral en Vivo", "Habla continuamente por micrófono con respuesta hablada en tiempo real (Gemini Live)."),
-    FLASHCARDS("FLASHCARDS", "Tarjetas de Repaso", "Repaso rápido 100% sin conexión priorizando conceptos fallados."),
+    FLASHCARDS("FLASHCARDS", "Tarjetas de Repaso", "Repaso espaciado por tema con 3 niveles (No la sabía, Dudé, La sabía)."),
     EXAM_SIMULATION("EXAM_SIMULATION", "Simulacro de Examen", "Evaluación sin pistas con nota final y lista de temas fallados.");
 
     companion object {
         fun fromId(id: String): StudyMode = entries.firstOrNull { it.id == id } ?: ACTIVE_STUDY
     }
 }
+
+enum class FlashcardRating(
+    val id: String,
+    val label: String,
+    val shortHint: String
+) {
+    DID_NOT_KNOW("DID_NOT_KNOW", "No la sabía", "Vuelve pronto"),
+    HESITATED("HESITATED", "Dudé", "Reforzar antes"),
+    KNEW_IT("KNEW_IT", "La sabía", "Espaciar más")
+}
+
+data class TopicFlashcardDeckSummary(
+    val topicId: Long,
+    val topicName: String,
+    val totalCards: Int,
+    val dueNowCount: Int,
+    val failedCount: Int,
+    val hesitatedCount: Int,
+    val masteredCount: Int,
+    val errorRatePercent: Int
+)
+
+data class StudyPlanDay(
+    val dateKey: String,
+    val dayMillis: Long,
+    val dayTitle: String,
+    val subtitle: String,
+    val focusTopicIds: List<Long>,
+    val focusTopicNames: List<String>,
+    val recommendedFlashcards: Int,
+    val recommendedQuestions: Int,
+    val estimatedMinutes: Int,
+    val recommendedMode: StudyMode,
+    val reasonSummary: String,
+    val isCompleted: Boolean,
+    val isExamDay: Boolean = false
+)
+
+data class StudyPlanOverview(
+    val examTitle: String = "Próximo examen",
+    val examDateMillis: Long? = null,
+    val daysRemaining: Int? = null,
+    val dailyTargetMinutes: Int = 45,
+    val totalDueCards: Int = 0,
+    val totalFailedCards: Int = 0,
+    val deckSummaries: List<TopicFlashcardDeckSummary> = emptyList(),
+    val scheduleDays: List<StudyPlanDay> = emptyList()
+)
 
 enum class PdfStatus(val id: String, val label: String) {
     INDEXED("INDEXED", "Indexado completo"),

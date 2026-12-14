@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.MenuBook
@@ -60,6 +61,7 @@ import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.StorageStats
 import com.example.model.StudyMode
+import com.example.model.StudyPlanOverview
 import com.example.ui.components.CharacterAvatarBadge
 import com.example.ui.components.ConnectivityStatusPill
 import com.example.ui.components.LocalPenguinMascotActions
@@ -81,6 +83,7 @@ fun DojoHomeScreen(
     preferences: UserStudyPreferences,
     errorHistory: List<ErrorHistoryEntity>,
     recentSessions: List<StudySessionEntity>,
+    studyPlanOverview: StudyPlanOverview,
     isOnline: Boolean,
     onToggleTopic: (Long) -> Unit,
     onSelectAllTopics: () -> Unit,
@@ -90,6 +93,7 @@ fun DojoHomeScreen(
     onOpenPaletteSheet: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onOpenLibraryTab: () -> Unit,
+    onOpenPlanTab: () -> Unit,
     onMarkErrorResolved: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -344,6 +348,64 @@ fun DojoHomeScreen(
                         onSelectAll = onSelectAllTopics,
                         onAddNewTopicClick = onOpenNewTopicDialog
                     )
+                }
+            }
+        }
+
+        // Quick Study Plan & Spaced Repetition Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.EventAvailable,
+                            contentDescription = "Plan de estudio",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column {
+                            val daysTxt = when (val d = studyPlanOverview.daysRemaining) {
+                                null -> "Sin fecha de examen"
+                                0 -> "¡Examen hoy!"
+                                1 -> "Falta 1 día para el examen"
+                                else -> "Faltan $d días • ${studyPlanOverview.examTitle}"
+                            }
+                            Text(
+                                text = daysTxt,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${studyPlanOverview.totalDueCards} tarjetas pendientes (${studyPlanOverview.totalFailedCards} prioritarias)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = onOpenPlanTab,
+                        modifier = Modifier.testTag("home_open_plan_button")
+                    ) {
+                        Text("Ver Plan")
+                    }
                 }
             }
         }
