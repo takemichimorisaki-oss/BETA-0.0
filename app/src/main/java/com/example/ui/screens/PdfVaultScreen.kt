@@ -80,6 +80,8 @@ import com.example.ui.PdfImportQueueItem
 import com.example.ui.PdfViewerState
 import com.example.ui.components.JapaneseDojoBannerStrip
 import com.example.ui.components.PenguinFishPill
+import com.example.ui.components.libraryPenguinDrawableRes
+import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.theme.LocalSenseiSemanticColors
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -294,9 +296,10 @@ fun PdfVaultScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val countryTheme = LocalCountryTheme.current
                         Image(
-                            painter = painterResource(id = R.drawable.img_sensei_dojo_1796746368801),
-                            contentDescription = "Sin PDFs importados",
+                            painter = painterResource(id = countryTheme.libraryPenguinDrawableRes()),
+                            contentDescription = "Pingüino meditando en biblioteca (${countryTheme.countryName})",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()

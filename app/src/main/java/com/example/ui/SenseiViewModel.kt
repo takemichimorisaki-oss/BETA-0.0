@@ -205,7 +205,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val _penguinReaction = MutableStateFlow(PenguinTransientReaction())
     private val _wokenUpThisSession = MutableStateFlow(false)
     private var liveOralAttemptId: String = UUID.randomUUID().toString()
-    private var tapPhraseIndex: Int = 0
+    private var lastPenguinPhrase: String? = null
+
+    private fun pickNonRepeatingPhrase(candidates: List<String>): String {
+        val chosen = PenguinPhraseBank.pickNonRepeating(candidates, lastPenguinPhrase)
+        lastPenguinPhrase = chosen
+        return chosen
+    }
 
     val penguinState: StateFlow<PenguinMascotState> = combine(
         prefs.penguinMascotFlow,
@@ -327,16 +333,22 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 mascotSnapshot.isSleeping -> {
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.SLEEPING,
-                        message = PenguinPhraseBank.sleepPhrases.random(),
+                        message = pickNonRepeatingPhrase(PenguinPhraseBank.sleepPhrases),
                         soundOverride = PenguinSoundEffect.SLEEP,
                         playSound = playOnLaunch
                     )
                 }
                 else -> {
+                    val launchCandidates = PenguinPhraseBank.contextualPhrases(
+                        hungerLevel = mascotSnapshot.hungerLevel,
+                        happinessLevel = mascotSnapshot.happinessLevel,
+                        streakDays = mascotSnapshot.studyStreakDays,
+                        isSleeping = false
+                    )
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.GREETING,
-                        message = PenguinPhraseBank.launchGreetings.random(),
-                        soundOverride = PenguinSoundEffect.GREETING,
+                        message = pickNonRepeatingPhrase(launchCandidates),
+                        soundOverride = PenguinSoundEffect.BABY_CALL,
                         playSound = playOnLaunch
                     )
                 }
@@ -1270,8 +1282,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
                         gradeOutOf10 >= 7.0f ->
                             "¡Gran examen oral (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados 🐟"
+                        gradeOutOf10 >= 1.0f ->
+                            "Completaste el examen oral (${formatGrade10(gradeOutOf10)}/10) y sumaste +$grantedFish pescado(s). ¡Vamos a reforzar!"
                         else ->
-                            "Completaste el examen oral (${formatGrade10(gradeOutOf10)}/10) y sumaste +$grantedFish pescados. ¡Vamos a reforzar!"
+                            "Examen oral completado (${formatGrade10(gradeOutOf10)}/10). Nota 1 a 6 = +1 🐟 y nota 7 a 10 = +5 🐟."
                     },
                     soundOverride = if (milestoneHit != null) PenguinSoundEffect.STREAK_CELEBRATION else null
                 )
@@ -1750,10 +1764,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
                     gradeOutOf10 >= 7.0f ->
                         "¡Lección completada con ${formatGrade10(gradeOutOf10)}/10! +$grantedFish pescados y racha de $streak días 🐟"
-                    gradeOutOf10 > 5.0f ->
-                        "¡Bien hecho (${formatGrade10(gradeOutOf10)}/10)! Sumaste +$grantedFish pescados. Un repaso más y subes de nivel."
+                    gradeOutOf10 >= 1.0f ->
+                        "¡Buen esfuerzo (${formatGrade10(gradeOutOf10)}/10)! Sumaste +$grantedFish pescado(s). ¡Un repaso más y llegas al +5!"
                     else ->
-                        "¡Gran esfuerzo por terminar (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados para seguir practicando."
+                        "Lección terminada (${formatGrade10(gradeOutOf10)}/10). Saca nota 1 a 6 (+1 🐟) o 7 a 10 (+5 🐟) para sumar peces."
                 },
                 soundOverride = if (milestoneHit != null) PenguinSoundEffect.STREAK_CELEBRATION else null
             )
@@ -2069,13 +2083,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         PenguinReactionMood.WALKING,
         PenguinReactionMood.LOOKING_AT_USER -> null
         PenguinReactionMood.GREETING,
-        PenguinReactionMood.TAPPED -> PenguinSoundEffect.GREETING
+        PenguinReactionMood.TAPPED,
+        PenguinReactionMood.ENCOURAGING,
+        PenguinReactionMood.STUDY_REMINDER -> PenguinSoundEffect.BABY_CALL
         PenguinReactionMood.CELEBRATING,
         PenguinReactionMood.DANCING,
         PenguinReactionMood.CLAPPING,
         PenguinReactionMood.JUMPING -> PenguinSoundEffect.STREAK_CELEBRATION
-        PenguinReactionMood.ENCOURAGING,
-        PenguinReactionMood.STUDY_REMINDER -> PenguinSoundEffect.HAPPY
         PenguinReactionMood.FED -> PenguinSoundEffect.EAT_FISH
         PenguinReactionMood.SLEEPING -> PenguinSoundEffect.SLEEP
         PenguinReactionMood.WAKING_UP -> PenguinSoundEffect.WAKE_UP
@@ -2088,6 +2102,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         soundOverride: PenguinSoundEffect? = null,
         playSound: Boolean = true
     ) {
+        lastPenguinPhrase = message
         _penguinReaction.update { prev ->
             PenguinTransientReaction(
                 mood = mood,
@@ -2217,31 +2232,32 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             _wokenUpThisSession.value = true
             triggerPenguinReaction(
                 mood = PenguinReactionMood.WAKING_UP,
-                message = PenguinPhraseBank.wakeUpPhrases.random(),
+                message = pickNonRepeatingPhrase(PenguinPhraseBank.wakeUpPhrases),
                 soundOverride = PenguinSoundEffect.WAKE_UP
             )
             viewModelScope.launch { prefs.petTapCare() }
             return
         }
         val lines = buildList {
-            if (current.isHungry) {
-                add("¡Pío! Tengo hambre... dame 1 pescadito 🐟")
-            }
+            addAll(
+                PenguinPhraseBank.contextualPhrases(
+                    hungerLevel = current.hungerLevel,
+                    happinessLevel = current.happinessLevel,
+                    streakDays = current.studyStreakDays,
+                    isSleeping = false
+                )
+            )
             if (plan.totalDueCards > 0) {
                 add("¡Oye! Tenemos ${plan.totalDueCards} tarjetas pendientes hoy. ¿Hacemos una ronda?")
             }
-            if (current.studyStreakDays > 0) {
-                add("¡Llevas ${current.studyStreakDays} días de racha! No la dejemos caer 🔥")
-            }
-            addAll(PenguinPhraseBank.launchGreetings)
             add("Con mi ${current.equippedOutfit.title} me siento invencible.")
-            add("Nota 7 o más en una lección = +5 pescados 🐟")
+            add("Nota 7 a 10 = +5 pescados • Nota 1 a 6 = +1 pescado 🐟")
         }
-        val line = lines[(tapPhraseIndex++) % lines.size]
+        val line = pickNonRepeatingPhrase(lines)
         triggerPenguinReaction(
             mood = PenguinReactionMood.GREETING,
             message = line,
-            soundOverride = PenguinSoundEffect.GREETING
+            soundOverride = PenguinSoundEffect.BABY_CALL
         )
         viewModelScope.launch {
             prefs.petTapCare()
@@ -2256,7 +2272,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             triggerPenguinReaction(
                 mood = PenguinReactionMood.TAPPED,
                 message = "¡Ahora me llamo $clean! ♥",
-                soundOverride = PenguinSoundEffect.HAPPY
+                soundOverride = PenguinSoundEffect.BABY_CALL
             )
         }
     }
@@ -2267,9 +2283,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val res = prefs.feedPenguin(fishCost = 1)
             if (res.isSuccess) {
                 val st = res.getOrThrow()
+                val basePhrase = pickNonRepeatingPhrase(PenguinPhraseBank.feedPhrases)
                 triggerPenguinReaction(
                     mood = PenguinReactionMood.FED,
-                    message = "¡Ñam! Qué rico pescadito. Saciedad ${st.hungerLevel}% 🐟",
+                    message = "$basePhrase Saciedad ${st.hungerLevel}% 🐟",
                     soundOverride = PenguinSoundEffect.EAT_FISH
                 )
                 _lastPenguinRewardNotice.value = "¡${st.petName} comió 1 pez! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
@@ -2285,9 +2302,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val res = prefs.feedPenguin(fishCost = 3)
             if (res.isSuccess) {
                 val st = res.getOrThrow()
+                val basePhrase = pickNonRepeatingPhrase(PenguinPhraseBank.feedPhrases)
                 triggerPenguinReaction(
                     mood = PenguinReactionMood.FED,
-                    message = "¡Banquete completo! Tengo energía de sobra para estudiar 💪🐟",
+                    message = "$basePhrase ¡Banquete completo! Saciedad ${st.hungerLevel}% 💪🐟",
                     soundOverride = PenguinSoundEffect.EAT_FISH
                 )
                 _lastPenguinRewardNotice.value = "¡Banquete servido a ${st.petName}! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
@@ -2301,9 +2319,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         _wokenUpThisSession.value = true
         viewModelScope.launch {
             val happiness = prefs.careForPenguin()
+            val basePhrase = pickNonRepeatingPhrase(PenguinPhraseBank.petPhrases)
             triggerPenguinReaction(
                 mood = PenguinReactionMood.TAPPED,
-                message = "${PenguinPhraseBank.petPhrases.random()} Felicidad al $happiness%",
+                message = "$basePhrase Felicidad al $happiness%",
                 soundOverride = PenguinSoundEffect.PET
             )
             _lastPenguinRewardNotice.value = "Cuidaste a ${penguinState.value.petName} ♥ Felicidad al $happiness%"

@@ -164,6 +164,7 @@ enum class PenguinFoodItem(
 
 enum class PenguinSoundEffect {
     GREETING,
+    BABY_CALL,
     HAPPY,
     PET,
     EAT_FISH,
@@ -251,47 +252,157 @@ object PenguinPhraseBank {
     val streakMilestones = listOf(3, 7, 15, 30, 100)
 
     val launchGreetings = listOf(
-        "¡Holaaa! ¡Qué bueno verte! 🐧",
-        "¿Estudiamos juntos hoy?",
-        "¡Listo para acompañarte con tus apuntes!",
-        "¡Vamos! ¡Tú puedes con todo lo que te propongas!",
-        "¡Me encanta cuando aprendemos juntos!"
+        "¡Holaaa! ¡Pío! ¡Qué alegría verte por aquí! 🐧",
+        "¡Pío pío! ¿Estudiamos un ratito juntos hoy?",
+        "¡Aquí estoy! Listo para acompañarte con tus apuntes ✨",
+        "¡Vamos, tú puedes con todo lo que te propongas hoy!",
+        "¡Me hace súper feliz aprender contigo!"
     )
 
     val petPhrases = listOf(
-        "¡Pío pío! Qué caricia tan suavecita ♥",
-        "¡Jeje, eso se siente muy bonito! ♥",
-        "¡Gracias por mimarme! Ahora tengo más ánimo ♥",
-        "¡Me encanta pasar tiempo contigo! ♥"
+        "¡Pío pío! Qué caricia tan calentita ♥",
+        "¡Jeje, me haces cosquillitas en las alitas! ♥",
+        "¡Qué mimos tan ricos! Ya tengo más energía ♥",
+        "¡Abrazos de pingüinito para ti! ♥",
+        "¡Me derrito de ternura cuando me mimas así! ♥"
     )
 
     val feedPhrases = listOf(
-        "¡Ñam ñam! ¡Qué delicioso pescadito naranja! 🐟",
-        "¡Un pescadito para mí, qué rico! ¡Gracias! 🐟",
-        "¡Mmm, riquísimo! Ya tengo energía para estudiar ✨"
+        "¡Ñam ñam! ¡Qué delicioso pescadito! 🐟",
+        "¡Pío! Gracias por alimentarme tan rico 🐟",
+        "¡Mmm, pancita feliz y lista para estudiar! ✨",
+        "¡Qué banquete tan sabroso! ¡Eres lo mejor! 🐟",
+        "¡Ñam! Con este pescadito aprendo el doble 💙"
     )
 
     val hungryPhrases = listOf(
-        "¡Un pescadito para mí, por favor! 🐟",
-        "¡Pío! Mi pancita pide un pescadito naranja..."
+        "¡Pío! Mi pancita ruge... ¿me das 1 pescadito? 🐟",
+        "¡Tengo un poquitín de hambre! Un pez me daría fuerzas 🐟",
+        "¡Pío pío! Con un pescadito vuelvo a estar al 100% 🐟",
+        "¿Habrá un pescadito naranja por ahí para mí? 🥺",
+        "Completa una lección y ganamos pescaditos juntos 🐟",
+        "Mis alitas piden energía... ¡un snack de pez, porfa! 🐟"
+    )
+
+    val fullBelliesPhrases = listOf(
+        "¡Mi pancita está llenita y contenta! ✨",
+        "¡Qué bien comí! Estoy listo para repasar sin parar 🐧",
+        "¡Con tanta energía me siento invencible hoy! 💪",
+        "¡Pancita llena, pingüinito feliz! ¿Qué tema vemos?",
+        "Estoy súper satisfecho y atento a tu estudio 📚"
+    )
+
+    val highMoodPhrases = listOf(
+        "¡Hoy brillo de alegría estudiando contigo! ✨",
+        "¡Estoy tan feliz que quiero dar brinquitos! 🐧",
+        "¡Qué buen equipo hacemos tú y yo!",
+        "¡Ánimo al máximo! Nada nos detiene hoy 💙",
+        "¡Pío! Contigo hasta lo difícil se siente fácil ✨"
+    )
+
+    val lowMoodPhrases = listOf(
+        "¿Me das un mimo rápido en la cabecita? ♥",
+        "Un ratito juntos y un mimo me suben el ánimo 🥺",
+        "Hoy estoy un poquito bajito de ánimo... ¡acompáñame!",
+        "¿Jugamos y repasamos un par de tarjetas juntos? 💙",
+        "Con una caricia tuya vuelvo a sonreír enseguida ♥"
+    )
+
+    val morningPhrases = listOf(
+        "¡Buenos días! Empecemos la mañana aprendiendo bonito ☀️",
+        "¡Desperté tempranito para estudiar contigo! 🌅",
+        "Un repasito mañanero y el día ya es nuestro ✨",
+        "¡Pío! Café o tecito para ti, y pescadito para mí ☀️",
+        "La mañana es perfecta para sumar a la racha 🔥"
+    )
+
+    val afternoonPhrases = listOf(
+        "¡Buenas tardes! ¿Hacemos una ronda corta de repaso? 🌤️",
+        "¡A mitad del día un estudio contigo sabe mejor! 🐧",
+        "¿Cómo va tu tarde? Yo aquí cuidando tus apuntes 📚",
+        "Diez minutitos esta tarde hacen una gran diferencia ✨",
+        "¡Pío! Vamos con buen ritmo esta tarde 💪"
+    )
+
+    val nightPhrases = listOf(
+        "¡Buenas noches! Estudiamos tranquilos bajo la luna 🌙",
+        "Un último repaso suavecito antes de descansar ✨",
+        "¡Pío! No te desveles mucho, pero aquí sigo contigo 🌙",
+        "En la calma de la noche todo se queda mejor grabado 🦉",
+        "Luego de repasar un poquito, toca descansar bonito 💙"
     )
 
     val sleepPhrases = listOf(
-        "Zzz... creo que hoy no hemos estudiado mucho",
-        "Zzz... descansando las alitas hasta que volvamos a repasar"
+        "Zzz... hace tiempito no repasamos, aquí sigo esperándote",
+        "Zzz... soñando con pescaditos hasta que volvamos a estudiar",
+        "Zzz... mis alitas descansan mientras regresas al dojo 🌙",
+        "Zzz... ¡pío dormidito! Tócame para despertar ✨",
+        "Zzz... guardo tus apuntes calentitos hasta que vuelvas 🐧"
     )
 
     val wakeUpPhrases = listOf(
-        "¡Despierta! ¡Tenemos conocimientos que conquistar!",
-        "¡Ya desperté! Qué alegría verte de vuelta para estudiar 🐧✨"
+        "¡Desperté! ¡Pío! Qué alegría verte de vuelta 🐧✨",
+        "¡Ya abrí los ojitos! ¿Conquistamos un tema juntos?",
+        "¡Yupi, volviste! Me estiró las alitas y arrancamos 💪"
     )
 
     val studyEncouragements = listOf(
         "¡Estoy muy orgulloso de ti!",
-        "¡Me encanta cuando aprendemos!",
+        "¡Me encanta cuando aprendemos juntos!",
         "¡Paso a paso lo estás logrando!",
         "¡Nuestra racha sigue creciendo!"
     )
+
+    fun streakContextPhrases(days: Int): List<String> = when {
+        days <= 0 -> listOf(
+            "¡Hoy es un día genial para iniciar una nueva racha! 🔥",
+            "Con una lección hoy arrancamos nuestra racha juntos ✨",
+            "¡Primer pasito del día = primer día de racha! 🐧"
+        )
+        days in 1..2 -> listOf(
+            "¡Ya llevamos $days día(s) de racha! Vamos por los 3 🔥",
+            "¡Qué buen inicio de racha ($days d)! No la soltemos ✨",
+            "Paso a paso sumamos: ya son $days día(s) seguidos 💙"
+        )
+        else -> listOf(
+            "¡Llevas $days días seguidos estudiando! ¡Eres increíble! 🔥",
+            "¡Racha de $days días! Me haces el pingüino más orgulloso 🏆",
+            "¡$days días sin rendirte! Vamos por más juntos 🔥🐧"
+        )
+    }
+
+    fun contextualPhrases(
+        hungerLevel: Int,
+        happinessLevel: Int,
+        streakDays: Int,
+        isSleeping: Boolean,
+        hourOfDay: Int = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    ): List<String> = buildList {
+        if (isSleeping) {
+            addAll(sleepPhrases)
+            return@buildList
+        }
+        if (hungerLevel < 35) addAll(hungryPhrases) else if (hungerLevel >= 75) addAll(fullBelliesPhrases)
+        if (happinessLevel < 55) addAll(lowMoodPhrases) else if (happinessLevel >= 80) addAll(highMoodPhrases)
+        addAll(streakContextPhrases(streakDays))
+        when (hourOfDay) {
+            in 5..11 -> addAll(morningPhrases)
+            in 12..18 -> addAll(afternoonPhrases)
+            else -> addAll(nightPhrases)
+        }
+        addAll(launchGreetings)
+    }
+
+    fun pickNonRepeating(candidates: List<String>, lastPhrase: String?): String {
+        val clean = candidates.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return "¡Pío! Aquí estoy contigo 🐧"
+        val filtered = if (lastPhrase != null && clean.size > 1) {
+            clean.filterNot { it == lastPhrase }
+        } else {
+            clean
+        }
+        return filtered.random()
+    }
 
     fun streakMilestonePhrase(days: Int): String = when (days) {
         3 -> "¡3 días seguidos estudiando! ¡Gran comienzo de racha! 🔥"

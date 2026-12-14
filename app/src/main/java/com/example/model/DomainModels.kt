@@ -696,8 +696,8 @@ data class PenguinMascotState(
     companion object {
         fun calculateLessonFishReward(gradeOutOf10: Float): Int = when {
             gradeOutOf10 >= 7.0f -> 5
-            gradeOutOf10 > 5.0f -> 3
-            else -> 2
+            gradeOutOf10 >= 1.0f -> 1
+            else -> 0
         }
     }
 }

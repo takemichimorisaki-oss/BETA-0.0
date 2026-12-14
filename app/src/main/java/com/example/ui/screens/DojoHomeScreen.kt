@@ -83,6 +83,9 @@ import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.MultiTopicSelectorRow
 import com.example.ui.components.PaperLanternMotifIcon
 import com.example.ui.components.PenguinFishPill
+import com.example.ui.components.dojoBannerDrawableRes
+import com.example.ui.components.libraryPenguinDrawableRes
+import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SakuraBlossomMotifIcon
 import com.example.ui.components.SeigaihaWaveDivider
@@ -180,8 +183,9 @@ fun DojoHomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Header Card with Sensei Pingüi Anime Visual
+        // Hero Header Card with Cultural Dojo Penguin Visual
         item {
+            val countryTheme = LocalCountryTheme.current
             Card(
                 shape = MaterialTheme.shapes.large,
                 modifier = Modifier.fillMaxWidth()
@@ -192,8 +196,8 @@ fun DojoHomeScreen(
                         .height(190.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_sensei_hero_1796746347796),
-                        contentDescription = "Sensei Pingüi en su dojo",
+                        painter = painterResource(id = countryTheme.dojoBannerDrawableRes()),
+                        contentDescription = "Sensei Pingüi en su dojo de ${countryTheme.countryName}",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -691,9 +695,10 @@ fun DojoHomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        val countryTheme = LocalCountryTheme.current
                         Image(
-                            painter = painterResource(id = R.drawable.img_sensei_dojo_1796746368801),
-                            contentDescription = "Biblioteca local vacía",
+                            painter = painterResource(id = countryTheme.libraryPenguinDrawableRes()),
+                            contentDescription = "Biblioteca local vacía de ${countryTheme.countryName}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(72.dp)

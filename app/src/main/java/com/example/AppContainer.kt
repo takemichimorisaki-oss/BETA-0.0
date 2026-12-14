@@ -23,6 +23,6 @@ class AppContainer(context: Context) {
     val liveOralExamManager: LiveOralExamManager by lazy { LiveOralExamManager(appContext, aiService) }
     val pdfVault: PdfVaultManager by lazy { PdfVaultManager(appContext, dao, aiService) }
     val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext) }
-    val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager() }
+    val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager(appContext) }
     val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }
 }

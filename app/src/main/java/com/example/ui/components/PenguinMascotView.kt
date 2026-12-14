@@ -994,6 +994,36 @@ fun PenguinCompanionReactionBanner(
     }
 }
 
+private sealed interface PendingWardrobePurchase {
+    val title: String
+    val description: String
+    val costFish: Int
+
+    data class Hat(val item: PenguinHat) : PendingWardrobePurchase {
+        override val title: String get() = item.title
+        override val description: String get() = item.description
+        override val costFish: Int get() = item.costFish
+    }
+
+    data class Scarf(val item: PenguinScarf) : PendingWardrobePurchase {
+        override val title: String get() = item.title
+        override val description: String get() = item.description
+        override val costFish: Int get() = item.costFish
+    }
+
+    data class Outfit(val item: PenguinOutfit) : PendingWardrobePurchase {
+        override val title: String get() = item.title
+        override val description: String get() = item.description
+        override val costFish: Int get() = item.costFish
+    }
+
+    data class Accessory(val item: PenguinAccessory) : PendingWardrobePurchase {
+        override val title: String get() = item.title
+        override val description: String get() = item.description
+        override val costFish: Int get() = item.costFish
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PenguinWardrobeSheet(
@@ -1009,12 +1039,161 @@ fun PenguinWardrobeSheet(
     var previewScarf by remember(mascot.equippedScarf) { mutableStateOf(mascot.equippedScarf) }
     var previewTapNonce by remember { mutableLongStateOf(0L) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var pendingPurchase by remember { mutableStateOf<PendingWardrobePurchase?>(null) }
+    var purchaseWarningMessage by remember { mutableStateOf<String?>(null) }
 
     val isPreviewingDifferent =
         previewOutfit != mascot.equippedOutfit ||
             previewAccessory != mascot.equippedAccessory ||
             previewHat != mascot.equippedHat ||
             previewScarf != mascot.equippedScarf
+
+    pendingPurchase?.let { pending ->
+        val hasEnoughFish = mascot.fishCount >= pending.costFish
+        val previewDialogOutfit = (pending as? PendingWardrobePurchase.Outfit)?.item ?: previewOutfit
+        val previewDialogAccessory = (pending as? PendingWardrobePurchase.Accessory)?.item ?: previewAccessory
+        val previewDialogHat = (pending as? PendingWardrobePurchase.Hat)?.item ?: previewHat
+        val previewDialogScarf = (pending as? PendingWardrobePurchase.Scarf)?.item ?: previewScarf
+
+        AlertDialog(
+            onDismissRequest = {
+                pendingPurchase = null
+                purchaseWarningMessage = null
+            },
+            title = { Text(pending.title) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    PenguinMascotCanvas(
+                        outfit = previewDialogOutfit,
+                        accessory = previewDialogAccessory,
+                        hat = previewDialogHat,
+                        scarf = previewDialogScarf,
+                        happinessLevel = mascot.happinessLevel,
+                        hungerLevel = mascot.hungerLevel,
+                        mood = PenguinReactionMood.TAPPED,
+                        reactionNonce = mascot.reactionNonce + previewTapNonce,
+                        size = 112.dp,
+                        modifier = Modifier.testTag("wardrobe_confirm_preview_canvas")
+                    )
+                    Text(
+                        text = pending.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Precio: ${pending.costFish} pescados 🐟",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = semantics.gold
+                            )
+                            Text(
+                                text = "Tus pescados actuales: ${mascot.fishCount} 🐟",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    val warningToShow = purchaseWarningMessage ?: if (!hasEnoughFish) {
+                        "No te alcanzan los pescados. Te faltan ${pending.costFish - mascot.fishCount} 🐟; completa una lección para ganar más."
+                    } else null
+                    if (warningToShow != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().testTag("insufficient_fish_notice")
+                        ) {
+                            Text(
+                                text = warningToShow,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            if (hasEnoughFish) {
+                                when (pending) {
+                                    is PendingWardrobePurchase.Hat -> {
+                                        previewHat = pending.item
+                                        actions.onSelectHat(pending.item)
+                                    }
+                                    is PendingWardrobePurchase.Scarf -> {
+                                        previewScarf = pending.item
+                                        actions.onSelectScarf(pending.item)
+                                    }
+                                    is PendingWardrobePurchase.Outfit -> {
+                                        previewOutfit = pending.item
+                                        actions.onSelectOutfit(pending.item)
+                                    }
+                                    is PendingWardrobePurchase.Accessory -> {
+                                        previewAccessory = pending.item
+                                        actions.onSelectAccessory(pending.item)
+                                    }
+                                }
+                                pendingPurchase = null
+                                purchaseWarningMessage = null
+                            } else {
+                                purchaseWarningMessage =
+                                    "No alcanzan tus pescados (tienes ${mascot.fishCount} 🐟 y cuesta ${pending.costFish} 🐟). No se realizó ninguna compra."
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("confirm_buy_item_button")
+                    ) {
+                        Text("Sí, comprar")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                when (pending) {
+                                    is PendingWardrobePurchase.Hat -> previewHat = pending.item
+                                    is PendingWardrobePurchase.Scarf -> previewScarf = pending.item
+                                    is PendingWardrobePurchase.Outfit -> previewOutfit = pending.item
+                                    is PendingWardrobePurchase.Accessory -> previewAccessory = pending.item
+                                }
+                                previewTapNonce++
+                                pendingPurchase = null
+                                purchaseWarningMessage = null
+                            },
+                            modifier = Modifier.weight(1f).testTag("preview_only_item_button")
+                        ) {
+                            Text("Solo verla", maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = {
+                                pendingPurchase = null
+                                purchaseWarningMessage = null
+                            },
+                            modifier = Modifier.weight(1f).testTag("cancel_buy_item_button")
+                        ) {
+                            Text("No", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        )
+    }
 
     if (showRenameDialog) {
         var nameInput by remember(mascot.petName) { mutableStateOf(mascot.petName) }
@@ -1300,7 +1479,7 @@ fun PenguinWardrobeSheet(
                 ) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null)
                     Text(
-                        "Recompensas por lección (nota de 0 a 10): 7 o más = +5 pescados; entre 5.1 y 6.9 = +3 pescados; 5 o menos = +2 pescados (más +1 por acierto nuevo). Lo que desbloqueas se guarda para siempre.",
+                        "Recompensas por lección (nota de 1 a 10): Nota de 7 a 10 = +5 pescados; Nota de 1 a 6 = +1 pescado (más +1 por acierto nuevo). Lo que desbloqueas se guarda para siempre.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
@@ -1324,8 +1503,13 @@ fun PenguinWardrobeSheet(
                         previewTapNonce++
                     },
                     onClick = {
-                        previewHat = hat
-                        actions.onSelectHat(hat)
+                        if (unlocked) {
+                            previewHat = hat
+                            actions.onSelectHat(hat)
+                        } else {
+                            purchaseWarningMessage = null
+                            pendingPurchase = PendingWardrobePurchase.Hat(hat)
+                        }
                     },
                     testTag = "hat_card_${hat.id}"
                 )
@@ -1351,8 +1535,13 @@ fun PenguinWardrobeSheet(
                         previewTapNonce++
                     },
                     onClick = {
-                        previewScarf = scarf
-                        actions.onSelectScarf(scarf)
+                        if (unlocked) {
+                            previewScarf = scarf
+                            actions.onSelectScarf(scarf)
+                        } else {
+                            purchaseWarningMessage = null
+                            pendingPurchase = PendingWardrobePurchase.Scarf(scarf)
+                        }
                     },
                     testTag = "scarf_card_${scarf.id}"
                 )
@@ -1378,8 +1567,13 @@ fun PenguinWardrobeSheet(
                         previewTapNonce++
                     },
                     onClick = {
-                        previewOutfit = outfit
-                        actions.onSelectOutfit(outfit)
+                        if (unlocked) {
+                            previewOutfit = outfit
+                            actions.onSelectOutfit(outfit)
+                        } else {
+                            purchaseWarningMessage = null
+                            pendingPurchase = PendingWardrobePurchase.Outfit(outfit)
+                        }
                     },
                     testTag = "outfit_card_${outfit.id}"
                 )
@@ -1405,8 +1599,13 @@ fun PenguinWardrobeSheet(
                         previewTapNonce++
                     },
                     onClick = {
-                        previewAccessory = accessory
-                        actions.onSelectAccessory(accessory)
+                        if (unlocked) {
+                            previewAccessory = accessory
+                            actions.onSelectAccessory(accessory)
+                        } else {
+                            purchaseWarningMessage = null
+                            pendingPurchase = PendingWardrobePurchase.Accessory(accessory)
+                        }
                     },
                     testTag = "accessory_card_${accessory.id}"
                 )

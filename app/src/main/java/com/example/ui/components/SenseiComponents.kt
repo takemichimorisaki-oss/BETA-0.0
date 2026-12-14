@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -66,14 +67,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
+import com.example.model.CountryTheme
 import com.example.model.TtsVoiceProfile
 import com.example.ui.theme.LocalSenseiSemanticColors
+
+fun CountryTheme.dojoBannerDrawableRes(): Int = when (this) {
+    CountryTheme.JAPAN -> R.drawable.img_dojo_banner_japan
+    CountryTheme.EL_SALVADOR -> R.drawable.img_dojo_banner_japan
+    CountryTheme.MEXICO -> R.drawable.img_dojo_banner_japan
+    CountryTheme.KOREA -> R.drawable.img_dojo_banner_japan
+    CountryTheme.CHINA -> R.drawable.img_dojo_banner_japan
+}
+
+fun CountryTheme.libraryPenguinDrawableRes(): Int = when (this) {
+    CountryTheme.JAPAN -> R.drawable.img_library_penguin_japan
+    CountryTheme.EL_SALVADOR -> R.drawable.img_library_penguin_japan
+    CountryTheme.MEXICO -> R.drawable.img_library_penguin_japan
+    CountryTheme.KOREA -> R.drawable.img_library_penguin_japan
+    CountryTheme.CHINA -> R.drawable.img_library_penguin_japan
+}
 
 fun AiPersonality.avatarDrawableRes(): Int = when (this) {
     AiPersonality.STRICT_DRILL -> R.drawable.img_avatar_toshi_1796763828229
@@ -88,19 +108,54 @@ fun TtsVoiceProfile.avatarDrawableRes(): Int = when (this) {
 }
 
 @Composable
+private fun TutorAvatarCircle(
+    drawableRes: Int,
+    contentDescription: String,
+    isToshiro: Boolean,
+    size: Dp,
+    borderColor: Color? = null,
+    modifier: Modifier = Modifier
+) {
+    val clippedModifier = modifier
+        .size(size)
+        .clip(CircleShape)
+        .let { base ->
+            if (borderColor != null) base.border(1.5.dp, borderColor, CircleShape) else base
+        }
+    Box(modifier = clippedModifier) {
+        Image(
+            painter = painterResource(id = drawableRes),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            alignment = if (isToshiro) Alignment.TopCenter else Alignment.Center,
+            modifier = if (isToshiro) {
+                Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        scaleX = 1.55f
+                        scaleY = 1.55f
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    }
+            } else {
+                Modifier.matchParentSize()
+            }
+        )
+    }
+}
+
+@Composable
 fun CharacterAvatarBadge(
     personality: AiPersonality,
     size: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
-    Image(
-        painter = painterResource(id = personality.avatarDrawableRes()),
+    TutorAvatarCircle(
+        drawableRes = personality.avatarDrawableRes(),
         contentDescription = "Avatar de ${personality.characterName}",
-        contentScale = ContentScale.Crop,
+        isToshiro = personality == AiPersonality.STRICT_DRILL,
+        size = size,
+        borderColor = MaterialTheme.colorScheme.primary,
         modifier = modifier
-            .size(size)
-            .clip(CircleShape)
-            .border(1.5.dp, MaterialTheme.colorScheme.primary, CircleShape)
     )
 }
 
@@ -413,13 +468,11 @@ fun PersonalityAndVoiceSheet(
                     Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(selected = selected, onClick = { onSelectVoiceProfile(voice) })
                         Spacer(Modifier.width(6.dp))
-                        Image(
-                            painter = painterResource(id = voice.avatarDrawableRes()),
+                        TutorAvatarCircle(
+                            drawableRes = voice.avatarDrawableRes(),
                             contentDescription = "Voz de ${voice.characterName}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
+                            isToshiro = voice == TtsVoiceProfile.STRICT_TUTOR,
+                            size = 38.dp
                         )
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
