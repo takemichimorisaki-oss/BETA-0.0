@@ -12,6 +12,9 @@ import com.example.data.local.SenseiDao
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.StudySessionEntity
 import com.example.data.local.TopicEntity
+import com.example.model.PenguinAccessory
+import com.example.model.PenguinMascotState
+import com.example.model.PenguinOutfit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -90,6 +93,7 @@ class BackupManager(
                 val errors = dao.getAllErrorHistoryOnce()
                 val sessions = dao.getAllSessionsOnce()
                 val studyPrefs = prefs.preferencesFlow.first()
+                val mascotState = prefs.penguinMascotFlow.first()
 
                 val root = JSONObject().apply {
                     put("schemaVersion", 1)
@@ -103,6 +107,21 @@ class BackupManager(
                         put("completedPlanDays", JSONArray().apply {
                             studyPrefs.completedPlanDays.forEach { put(it) }
                         })
+                    })
+                    put("mascot", JSONObject().apply {
+                        put("petName", mascotState.petName)
+                        put("fishCount", mascotState.fishCount)
+                        put("totalFishEarned", mascotState.totalFishEarned)
+                        put("hungerLevel", mascotState.hungerLevel)
+                        put("happinessLevel", mascotState.happinessLevel)
+                        put("careInteractionsCount", mascotState.careInteractionsCount)
+                        put("lastFedTimestamp", mascotState.lastFedTimestamp)
+                        put("equippedOutfit", mascotState.equippedOutfit.id)
+                        put("equippedAccessory", mascotState.equippedAccessory.id)
+                        put("unlockedOutfits", JSONArray().apply { mascotState.unlockedOutfits.forEach { put(it) } })
+                        put("unlockedAccessories", JSONArray().apply { mascotState.unlockedAccessories.forEach { put(it) } })
+                        put("studyStreakDays", mascotState.studyStreakDays)
+                        put("lastStudyDayKey", mascotState.lastStudyDayKey)
                     })
 
                     put("topics", JSONArray().apply {
@@ -533,6 +552,40 @@ class BackupManager(
                             if (dayKey.isNotEmpty()) prefs.markPlanDayCompleted(dayKey)
                         }
                     }
+                }
+
+                root.optJSONObject("mascot")?.let { mObj ->
+                    val outfits = buildSet {
+                        add(PenguinOutfit.CLASSIC_DOJO.id)
+                        val arr = mObj.optJSONArray("unlockedOutfits")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) add(arr.optString(i))
+                        }
+                    }
+                    val accessories = buildSet {
+                        add(PenguinAccessory.NONE.id)
+                        val arr = mObj.optJSONArray("unlockedAccessories")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) add(arr.optString(i))
+                        }
+                    }
+                    prefs.restoreMascotState(
+                        PenguinMascotState(
+                            petName = mObj.optString("petName", "Pingüi"),
+                            fishCount = mObj.optInt("fishCount", 5),
+                            totalFishEarned = mObj.optInt("totalFishEarned", 5),
+                            hungerLevel = mObj.optInt("hungerLevel", 75),
+                            happinessLevel = mObj.optInt("happinessLevel", 80),
+                            careInteractionsCount = mObj.optInt("careInteractionsCount", 0),
+                            lastFedTimestamp = mObj.optLong("lastFedTimestamp", 0L),
+                            equippedOutfit = PenguinOutfit.fromId(mObj.optString("equippedOutfit", PenguinOutfit.CLASSIC_DOJO.id)),
+                            equippedAccessory = PenguinAccessory.fromId(mObj.optString("equippedAccessory", PenguinAccessory.NONE.id)),
+                            unlockedOutfits = outfits,
+                            unlockedAccessories = accessories,
+                            studyStreakDays = mObj.optInt("studyStreakDays", 0),
+                            lastStudyDayKey = mObj.optString("lastStudyDayKey", "")
+                        )
+                    )
                 }
 
                 Result.success(

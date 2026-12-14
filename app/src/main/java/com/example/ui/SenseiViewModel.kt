@@ -31,6 +31,7 @@ import com.example.model.PdfStatus
 import com.example.model.PenguinAccessory
 import com.example.model.PenguinMascotState
 import com.example.model.PenguinOutfit
+import com.example.model.PenguinReactionMood
 import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StorageStats
 import com.example.model.StudyMode
@@ -82,7 +83,11 @@ data class StudySessionUiState(
     val isVideoPlaying: Boolean = false,
     val checkpointSelectedOption: Int? = null,
     val checkpointBranchFeedback: String? = null,
-    // Reward deduplication inside session
+    // Reward deduplication inside session + lesson 0..10 grading
+    val attemptId: String = UUID.randomUUID().toString(),
+    val lessonGradeOutOf10: Float? = null,
+    val lessonFishEarned: Int = 0,
+    val completionRewardGranted: Boolean = false,
     val rewardedQuestionIds: Set<Long> = emptySet(),
     val rewardedFollowUpIds: Set<Long> = emptySet(),
     val rewardedCheckpointKeys: Set<String> = emptySet(),
@@ -91,6 +96,12 @@ data class StudySessionUiState(
     val chatInput: String = "",
     val isChatReplying: Boolean = false,
     val activePdfContextSummary: String = ""
+)
+
+private data class PenguinTransientReaction(
+    val mood: PenguinReactionMood = PenguinReactionMood.IDLE,
+    val message: String? = null,
+    val nonce: Long = 0L
 )
 
 data class PdfViewerState(
@@ -171,11 +182,43 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StudyPlanOverview())
 
     private val _lastPenguinRewardNotice = MutableStateFlow<String?>(null)
+    private val _penguinReaction = MutableStateFlow(PenguinTransientReaction())
+    private var liveOralAttemptId: String = UUID.randomUUID().toString()
+    private var tapPhraseIndex: Int = 0
+
     val penguinState: StateFlow<PenguinMascotState> = combine(
         prefs.penguinMascotFlow,
-        _lastPenguinRewardNotice
-    ) { mascot, notice ->
-        mascot.copy(lastRewardNotice = notice)
+        _lastPenguinRewardNotice,
+        _penguinReaction,
+        studyPlanOverview
+    ) { mascot, notice, reaction, plan ->
+        val todayKey = SpacedRepetitionPlanner.todayDateKey()
+        val effectiveMood: PenguinReactionMood
+        val effectiveMessage: String?
+        if (reaction.mood != PenguinReactionMood.IDLE && !reaction.message.isNullOrBlank()) {
+            effectiveMood = reaction.mood
+            effectiveMessage = reaction.message
+        } else {
+            effectiveMood = when {
+                mascot.isHungry -> PenguinReactionMood.STUDY_REMINDER
+                plan.totalDueCards > 0 -> PenguinReactionMood.STUDY_REMINDER
+                else -> PenguinReactionMood.IDLE
+            }
+            effectiveMessage = when {
+                mascot.isHungry -> "¡Tengo hambre! Completa una lección para darme pescaditos 🐟"
+                plan.totalDueCards > 0 && mascot.lastStudyDayKey != todayKey ->
+                    "Recordatorio de estudio: tienes ${plan.totalDueCards} tarjetas pendientes hoy. ¡Mantén tu racha!"
+                plan.totalDueCards > 0 ->
+                    "Quedan ${plan.totalDueCards} tarjetas por repasar hoy. ¡Tú puedes!"
+                else -> "¡Vas al día con tu plan! Tócame para saludar o prueba el Examen Oral."
+            }
+        }
+        mascot.copy(
+            reactionMood = effectiveMood,
+            reactionMessage = effectiveMessage,
+            reactionNonce = reaction.nonce,
+            lastRewardNotice = notice
+        )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, PenguinMascotState())
 
     val liveOralState: StateFlow<LiveOralExamUiState> = liveOral.uiState
@@ -816,6 +859,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val welcomeMsg = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
                 _studyState.value = StudySessionUiState(
                     isActive = true,
+                    attemptId = UUID.randomUUID().toString(),
                     mode = StudyMode.TUTOR_CHAT,
                     selectedTopicIds = chosenIds,
                     questions = sessionQuestions,
@@ -825,8 +869,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
 
+            _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
             _studyState.value = StudySessionUiState(
                 isActive = true,
+                attemptId = UUID.randomUUID().toString(),
                 mode = mode,
                 selectedTopicIds = chosenIds,
                 questions = sessionQuestions,
@@ -1028,6 +1074,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             showBanner("El Examen Oral en Vivo requiere conexión a internet para streaming de audio bidireccional.")
             return
         }
+        liveOralAttemptId = UUID.randomUUID().toString()
         val st = _studyState.value
         val p = preferences.value
         val topicMap = topics.value.associateBy { it.id }
@@ -1062,17 +1109,24 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         liveOral.recordOralTurnResult(isCorrect)
         if (isCorrect) {
             awardFish(1, "Respuesta oral correcta")
+            triggerPenguinReaction(PenguinReactionMood.CELEBRATING, "¡Buena respuesta oral! +1 pez 🐟")
+        } else {
+            triggerPenguinReaction(PenguinReactionMood.ENCOURAGING, "¡Ánimo! Toma nota de la corrección y sigue con la siguiente.")
         }
     }
 
     fun finishLiveOralExamSession() {
+        val st = _studyState.value
+        if (st.completionRewardGranted) return
         val oral = liveOral.uiState.value
         liveOral.stopLiveExam()
         val asked = oral.questionsAskedCount.coerceAtLeast(1)
         val correct = oral.correctOralCount
         val score = ((correct.toFloat() / asked.toFloat()) * 100f).roundToInt()
+        val gradeOutOf10 = (((correct.toFloat() / asked.toFloat()) * 100f).roundToInt() / 10f).coerceIn(0f, 10f)
+        val lessonFish = PenguinMascotState.calculateLessonFishReward(gradeOutOf10)
         val topicMap = topics.value.associateBy { it.id }
-        val topicSummary = _studyState.value.selectedTopicIds.mapNotNull { topicMap[it]?.name }.joinToString(", ")
+        val topicSummary = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }.joinToString(", ")
 
         val sessionEntity = StudySessionEntity(
             mode = StudyMode.LIVE_ORAL_EXAM.id,
@@ -1083,13 +1137,36 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             failedTopicsSummary = ""
         )
         viewModelScope.launch {
+            var grantedFish = 0
             if (oral.questionsAskedCount > 0) {
                 dao.insertSession(sessionEntity)
-                if (score >= 80 && oral.questionsAskedCount >= 3) {
-                    awardFish(5, "Bono por alto rendimiento en Examen Oral (${score}%)")
+                val todayKey = SpacedRepetitionPlanner.todayDateKey()
+                val yesterdayKey = SpacedRepetitionPlanner.todayDateKey(System.currentTimeMillis() - 86_400_000L)
+                prefs.markPlanDayCompleted(todayKey)
+                prefs.recordDailyStudyStreak(todayKey, yesterdayKey)
+                val (granted, newBalance) = prefs.awardLessonCompletionFish(liveOralAttemptId, lessonFish)
+                if (granted) {
+                    grantedFish = lessonFish
+                    _lastPenguinRewardNotice.value =
+                        "Nota ${formatGrade10(gradeOutOf10)}/10: +$lessonFish pescados para ${penguinState.value.petName} (Saldo: $newBalance)"
                 }
+                triggerPenguinReaction(
+                    mood = if (gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                    message = if (gradeOutOf10 >= 7.0f) {
+                        "¡Gran examen oral (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados 🐟"
+                    } else {
+                        "Completaste el examen oral (${formatGrade10(gradeOutOf10)}/10) y sumaste +$grantedFish pescados. ¡Vamos a reforzar!"
+                    }
+                )
             }
-            _studyState.update { it.copy(completedSessionSummary = sessionEntity) }
+            _studyState.update {
+                it.copy(
+                    completedSessionSummary = sessionEntity,
+                    lessonGradeOutOf10 = gradeOutOf10,
+                    lessonFishEarned = grantedFish,
+                    completionRewardGranted = true
+                )
+            }
         }
     }
 
@@ -1237,10 +1314,21 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val updatedExamMap = st.examAnswersCorrect + (question.id to feedback.isCorrect)
                 val updatedFailedTopics = if (feedback.isCorrect) st.failedTopicIdsInSession else st.failedTopicIdsInSession + question.topicId
 
-                // Exact Fish Economy: +1 fish per correct answer
+                // Exact Fish Economy: +1 fish per first-time correct answer
                 val earnedFish = if (question.id !in st.rewardedQuestionIds && feedback.isCorrect) 1 else 0
                 if (earnedFish > 0) {
                     awardFish(earnedFish, "Respuesta correcta")
+                }
+                if (feedback.isCorrect) {
+                    triggerPenguinReaction(
+                        PenguinReactionMood.CELEBRATING,
+                        "¡Excelente acierto! Cada respuesta firme acerca la meta 🐟"
+                    )
+                } else {
+                    triggerPenguinReaction(
+                        PenguinReactionMood.ENCOURAGING,
+                        "¡Ánimo! Fallar mientras practicas te hace más fuerte en el examen."
+                    )
                 }
 
                 _studyState.update {
@@ -1370,6 +1458,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (earnedFlashcard) {
                 awardFish(1, "Tarjeta dominada")
             }
+            when (rating) {
+                FlashcardRating.KNEW_IT -> triggerPenguinReaction(
+                    PenguinReactionMood.CELEBRATING,
+                    "¡Bien recordada! Tu memoria se está consolidando 🐟"
+                )
+                FlashcardRating.HESITATED -> triggerPenguinReaction(
+                    PenguinReactionMood.ENCOURAGING,
+                    "Buen ojo por marcar duda: la volveremos a ver antes para fijarla."
+                )
+                FlashcardRating.DID_NOT_KNOW -> triggerPenguinReaction(
+                    PenguinReactionMood.ENCOURAGING,
+                    "¡Sin problema! Volverá muy pronto en esta ronda para que la domines."
+                )
+            }
             _studyState.update {
                 it.copy(
                     questions = mutableQuestions,
@@ -1466,9 +1568,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun finishSession() {
         val st = _studyState.value
+        if (st.completionRewardGranted) return
         val total = st.examAnswersCorrect.size.coerceAtLeast(st.questions.size).coerceAtLeast(1)
         val correct = st.examAnswersCorrect.values.count { it }
         val score = ((correct.toFloat() / total.toFloat()) * 100f).roundToInt()
+        val gradeOutOf10 = (((correct.toFloat() / total.toFloat()) * 100f).roundToInt() / 10f).coerceIn(0f, 10f)
+        val lessonFish = PenguinMascotState.calculateLessonFishReward(gradeOutOf10)
         val topicMap = topics.value.associateBy { it.id }
         val topicSummary = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }.joinToString(", ")
         val failedSummary = st.failedTopicIdsInSession.mapNotNull { topicMap[it]?.name }.distinct().joinToString(", ")
@@ -1483,12 +1588,38 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         )
         viewModelScope.launch {
             dao.insertSession(sessionEntity)
-            prefs.markPlanDayCompleted(SpacedRepetitionPlanner.todayDateKey())
-            // +5 fish bonus for high performance (>= 80%) or successful completed exam
-            if (score >= 80 || (st.mode == StudyMode.EXAM_SIMULATION && score >= 70)) {
-                awardFish(5, "Bono de alto rendimiento (${score}%)")
+            val todayKey = SpacedRepetitionPlanner.todayDateKey()
+            val yesterdayKey = SpacedRepetitionPlanner.todayDateKey(System.currentTimeMillis() - 86_400_000L)
+            prefs.markPlanDayCompleted(todayKey)
+            val streak = prefs.recordDailyStudyStreak(todayKey, yesterdayKey)
+            var grantedFish = 0
+            if (st.examAnswersCorrect.isNotEmpty()) {
+                val (granted, newBalance) = prefs.awardLessonCompletionFish(st.attemptId, lessonFish)
+                if (granted) {
+                    grantedFish = lessonFish
+                    _lastPenguinRewardNotice.value =
+                        "Lección ${formatGrade10(gradeOutOf10)}/10: +$lessonFish pescados para ${penguinState.value.petName} (Saldo: $newBalance)"
+                }
             }
-            _studyState.update { it.copy(completedSessionSummary = sessionEntity) }
+            triggerPenguinReaction(
+                mood = if (gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                message = when {
+                    gradeOutOf10 >= 7.0f ->
+                        "¡Lección completada con ${formatGrade10(gradeOutOf10)}/10! +$grantedFish pescados y racha de $streak días 🐟"
+                    gradeOutOf10 > 5.0f ->
+                        "¡Bien hecho (${formatGrade10(gradeOutOf10)}/10)! Sumaste +$grantedFish pescados. Un repaso más y subes de nivel."
+                    else ->
+                        "¡Gran esfuerzo por terminar (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados para seguir practicando."
+                }
+            )
+            _studyState.update {
+                it.copy(
+                    completedSessionSummary = sessionEntity,
+                    lessonGradeOutOf10 = gradeOutOf10,
+                    lessonFishEarned = grantedFish,
+                    completionRewardGranted = true
+                )
+            }
         }
     }
 
@@ -1705,12 +1836,60 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     // --- Independent Penguin Mascot, Feeding & Care Actions ---
+    private fun triggerPenguinReaction(mood: PenguinReactionMood, message: String) {
+        _penguinReaction.update { prev ->
+            PenguinTransientReaction(
+                mood = mood,
+                message = message,
+                nonce = prev.nonce + 1L
+            )
+        }
+    }
+
+    private fun formatGrade10(grade: Float): String {
+        val rounded = (grade * 10f).roundToInt() / 10f
+        return if (rounded % 1f == 0f) rounded.toInt().toString() else String.format(java.util.Locale.US, "%.1f", rounded)
+    }
+
     private fun awardFish(amount: Int, reason: String) {
         if (amount <= 0) return
         viewModelScope.launch {
             val balance = prefs.addFish(amount)
             val label = if (amount == 1) "pez" else "peces"
-            _lastPenguinRewardNotice.value = "+$amount $label para Pingüi por $reason (Total: $balance)"
+            _lastPenguinRewardNotice.value = "+$amount $label para ${penguinState.value.petName} por $reason (Total: $balance)"
+        }
+    }
+
+    fun tapPenguin() {
+        val current = penguinState.value
+        val plan = studyPlanOverview.value
+        val lines = buildList {
+            if (current.isHungry) {
+                add("¡Pío! Tengo hambre... dame 1 pescadito 🐟")
+            }
+            if (plan.totalDueCards > 0) {
+                add("¡Oye! Tenemos ${plan.totalDueCards} tarjetas pendientes hoy. ¿Hacemos una ronda?")
+            }
+            if (current.studyStreakDays > 0) {
+                add("¡Llevas ${current.studyStreakDays} días de racha! No la dejemos caer 🔥")
+            }
+            add("¡Pío pío! Estoy listo para acompañarte en el estudio.")
+            add("Con mi ${current.equippedOutfit.title} me siento invencible.")
+            add("Nota 7 o más en una lección = +5 pescados 🐟")
+        }
+        val line = lines[(tapPhraseIndex++) % lines.size]
+        triggerPenguinReaction(PenguinReactionMood.TAPPED, line)
+        viewModelScope.launch {
+            prefs.petTapCare()
+        }
+    }
+
+    fun renamePenguin(name: String) {
+        val clean = name.trim().take(24)
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            prefs.renamePenguin(clean)
+            triggerPenguinReaction(PenguinReactionMood.TAPPED, "¡Ahora me llamo $clean! ♥")
         }
     }
 
@@ -1719,9 +1898,29 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val res = prefs.feedPenguin(fishCost = 1)
             if (res.isSuccess) {
                 val st = res.getOrThrow()
-                _lastPenguinRewardNotice.value = "¡Pingüi comió 1 pez! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
+                triggerPenguinReaction(
+                    PenguinReactionMood.FED,
+                    "¡Ñam! Qué rico pescadito. Saciedad ${st.hungerLevel}% 🐟"
+                )
+                _lastPenguinRewardNotice.value = "¡${st.petName} comió 1 pez! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
             } else {
-                showBanner(res.exceptionOrNull()?.message ?: "No se pudo alimentar a Pingüi.")
+                showBanner(res.exceptionOrNull()?.message ?: "No se pudo alimentar a tu mascota.")
+            }
+        }
+    }
+
+    fun feedPenguinFeast() {
+        viewModelScope.launch {
+            val res = prefs.feedPenguin(fishCost = 3)
+            if (res.isSuccess) {
+                val st = res.getOrThrow()
+                triggerPenguinReaction(
+                    PenguinReactionMood.FED,
+                    "¡Banquete completo! Tengo energía de sobra para estudiar 💪🐟"
+                )
+                _lastPenguinRewardNotice.value = "¡Banquete servido a ${st.petName}! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
+            } else {
+                showBanner(res.exceptionOrNull()?.message ?: "No tienes 3 pescados para el banquete.")
             }
         }
     }
@@ -1729,7 +1928,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun careForPenguin() {
         viewModelScope.launch {
             val happiness = prefs.careForPenguin()
-            _lastPenguinRewardNotice.value = "Cuidaste a Pingüi ♥ Felicidad al $happiness%"
+            triggerPenguinReaction(
+                PenguinReactionMood.TAPPED,
+                "¡Gracias por el mimo! Felicidad al $happiness% ♥"
+            )
+            _lastPenguinRewardNotice.value = "Cuidaste a ${penguinState.value.petName} ♥ Felicidad al $happiness%"
         }
     }
 
@@ -1742,9 +1945,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val res = prefs.buyOrEquipOutfit(outfit)
             if (res.isSuccess) {
                 val bought = res.getOrDefault(false)
+                triggerPenguinReaction(
+                    PenguinReactionMood.CELEBRATING,
+                    if (bought) "¡Estrenando '${outfit.title}'! Me queda genial ✨" else "¡Me puse '${outfit.title}'!"
+                )
                 showBanner(
-                    if (bought) "¡Desbloqueaste y equipaste '${outfit.title}' para Pingüi!"
-                    else "Pingüi ahora viste '${outfit.title}'."
+                    if (bought) "¡Desbloqueaste y equipaste '${outfit.title}'!"
+                    else "Ahora viste '${outfit.title}'."
                 )
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar la ropa.")
@@ -1757,9 +1964,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val res = prefs.buyOrEquipAccessory(accessory)
             if (res.isSuccess) {
                 val bought = res.getOrDefault(false)
+                triggerPenguinReaction(
+                    PenguinReactionMood.CELEBRATING,
+                    if (bought) "¡Nuevo accesorio '${accessory.title}' desbloqueado! ✨" else "¡Equipado '${accessory.title}'!"
+                )
                 showBanner(
-                    if (bought) "¡Desbloqueaste y equipaste '${accessory.title}' para Pingüi!"
-                    else "Pingüi ahora usa '${accessory.title}'."
+                    if (bought) "¡Desbloqueaste y equipaste '${accessory.title}'!"
+                    else "Ahora usa '${accessory.title}'."
                 )
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar el accesorio.")

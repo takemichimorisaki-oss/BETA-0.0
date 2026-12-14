@@ -159,7 +159,10 @@ private fun SenseiPinguiApp(
             onSelectOutfit = viewModel::buyOrEquipOutfit,
             onSelectAccessory = viewModel::buyOrEquipAccessory,
             onFeedPenguin = viewModel::feedPenguin,
-            onCareForPenguin = viewModel::careForPenguin
+            onFeedFeast = viewModel::feedPenguinFeast,
+            onCareForPenguin = viewModel::careForPenguin,
+            onTapPenguin = viewModel::tapPenguin,
+            onRenamePenguin = viewModel::renamePenguin
         )
     }
 

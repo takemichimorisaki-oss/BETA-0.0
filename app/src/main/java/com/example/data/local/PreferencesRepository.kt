@@ -52,15 +52,20 @@ class PreferencesRepository(private val context: Context) {
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
 
         // Independent Penguin Mascot & Fish Rewards
+        val PENGUIN_NAME = stringPreferencesKey("penguin_name")
         val PENGUIN_FISH_COUNT = intPreferencesKey("penguin_fish_count")
         val PENGUIN_TOTAL_FISH = intPreferencesKey("penguin_total_fish")
         val PENGUIN_HUNGER = intPreferencesKey("penguin_hunger")
         val PENGUIN_HAPPINESS = intPreferencesKey("penguin_happiness")
+        val PENGUIN_CARE_COUNT = intPreferencesKey("penguin_care_count")
         val PENGUIN_LAST_FED = longPreferencesKey("penguin_last_fed")
         val PENGUIN_OUTFIT = stringPreferencesKey("penguin_outfit")
         val PENGUIN_ACCESSORY = stringPreferencesKey("penguin_accessory")
         val PENGUIN_UNLOCKED_OUTFITS = stringSetPreferencesKey("penguin_unlocked_outfits")
         val PENGUIN_UNLOCKED_ACCESSORIES = stringSetPreferencesKey("penguin_unlocked_accessories")
+        val PENGUIN_REWARDED_ATTEMPTS = stringSetPreferencesKey("penguin_rewarded_attempts")
+        val PENGUIN_STUDY_STREAK = intPreferencesKey("penguin_study_streak")
+        val PENGUIN_LAST_STUDY_DAY = stringPreferencesKey("penguin_last_study_day")
 
         // Exam Date & Daily Study Plan
         val EXAM_DATE_MILLIS = longPreferencesKey("exam_date_millis")
@@ -87,19 +92,33 @@ class PreferencesRepository(private val context: Context) {
         )
     }
 
+    private fun computeEffectiveHunger(storedHunger: Int, lastFedTs: Long, now: Long): Int {
+        if (lastFedTs <= 0L || now <= lastFedTs) return storedHunger.coerceIn(0, 100)
+        val hoursElapsed = ((now - lastFedTs) / 3_600_000L).toInt()
+        val decay = (hoursElapsed / 2) * 3
+        return (storedHunger - decay).coerceIn(15, 100)
+    }
+
     val penguinMascotFlow: Flow<PenguinMascotState> = context.senseiDataStore.data.map { prefs ->
         val unlockedOutfits = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) + PenguinOutfit.CLASSIC_DOJO.id
         val unlockedAccessories = (prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] ?: emptySet()) + PenguinAccessory.NONE.id
+        val lastFed = prefs[Keys.PENGUIN_LAST_FED] ?: 0L
+        val storedHunger = (prefs[Keys.PENGUIN_HUNGER] ?: 75).coerceIn(0, 100)
+        val effectiveHunger = computeEffectiveHunger(storedHunger, lastFed, System.currentTimeMillis())
         PenguinMascotState(
+            petName = prefs[Keys.PENGUIN_NAME]?.takeIf { it.isNotBlank() } ?: "Pingüi",
             fishCount = (prefs[Keys.PENGUIN_FISH_COUNT] ?: 5).coerceAtLeast(0),
             totalFishEarned = (prefs[Keys.PENGUIN_TOTAL_FISH] ?: 5).coerceAtLeast(0),
-            hungerLevel = (prefs[Keys.PENGUIN_HUNGER] ?: 75).coerceIn(0, 100),
+            hungerLevel = effectiveHunger,
             happinessLevel = (prefs[Keys.PENGUIN_HAPPINESS] ?: 80).coerceIn(0, 100),
-            lastFedTimestamp = prefs[Keys.PENGUIN_LAST_FED] ?: 0L,
+            careInteractionsCount = (prefs[Keys.PENGUIN_CARE_COUNT] ?: 0).coerceAtLeast(0),
+            lastFedTimestamp = lastFed,
             equippedOutfit = PenguinOutfit.fromId(prefs[Keys.PENGUIN_OUTFIT] ?: PenguinOutfit.CLASSIC_DOJO.id),
             equippedAccessory = PenguinAccessory.fromId(prefs[Keys.PENGUIN_ACCESSORY] ?: PenguinAccessory.NONE.id),
             unlockedOutfits = unlockedOutfits,
-            unlockedAccessories = unlockedAccessories
+            unlockedAccessories = unlockedAccessories,
+            studyStreakDays = (prefs[Keys.PENGUIN_STUDY_STREAK] ?: 0).coerceAtLeast(0),
+            lastStudyDayKey = prefs[Keys.PENGUIN_LAST_STUDY_DAY] ?: ""
         )
     }
 
@@ -199,33 +218,92 @@ class PreferencesRepository(private val context: Context) {
         return updatedBalance
     }
 
+    /**
+     * Awards lesson-completion fish atomically at most once per attemptId.
+     * Returns Pair(wasGranted, updatedFishBalance).
+     */
+    suspend fun awardLessonCompletionFish(attemptId: String, amount: Int): Pair<Boolean, Int> {
+        if (amount <= 0 || attemptId.isBlank()) return false to 0
+        var granted = false
+        var updatedBalance = 0
+        context.senseiDataStore.edit { prefs ->
+            val current = (prefs[Keys.PENGUIN_FISH_COUNT] ?: 5).coerceAtLeast(0)
+            val total = (prefs[Keys.PENGUIN_TOTAL_FISH] ?: 5).coerceAtLeast(0)
+            val rewarded = prefs[Keys.PENGUIN_REWARDED_ATTEMPTS] ?: emptySet()
+            if (attemptId in rewarded) {
+                updatedBalance = current
+                granted = false
+                return@edit
+            }
+            updatedBalance = current + amount
+            prefs[Keys.PENGUIN_FISH_COUNT] = updatedBalance
+            prefs[Keys.PENGUIN_TOTAL_FISH] = total + amount
+            prefs[Keys.PENGUIN_REWARDED_ATTEMPTS] = (rewarded + attemptId).toList().takeLast(250).toSet()
+            granted = true
+        }
+        return granted to updatedBalance
+    }
+
+    suspend fun recordDailyStudyStreak(todayKey: String, yesterdayKey: String): Int {
+        var newStreak = 1
+        context.senseiDataStore.edit { prefs ->
+            val lastDay = prefs[Keys.PENGUIN_LAST_STUDY_DAY] ?: ""
+            val currentStreak = (prefs[Keys.PENGUIN_STUDY_STREAK] ?: 0).coerceAtLeast(0)
+            newStreak = when (lastDay) {
+                todayKey -> currentStreak.coerceAtLeast(1)
+                yesterdayKey -> currentStreak + 1
+                else -> 1
+            }
+            prefs[Keys.PENGUIN_STUDY_STREAK] = newStreak
+            prefs[Keys.PENGUIN_LAST_STUDY_DAY] = todayKey
+        }
+        return newStreak
+    }
+
+    suspend fun renamePenguin(name: String) {
+        val clean = name.trim().take(24).ifBlank { "Pingüi" }
+        context.senseiDataStore.edit { it[Keys.PENGUIN_NAME] = clean }
+    }
+
     suspend fun feedPenguin(fishCost: Int = 1): Result<PenguinMascotState> {
         var errorMsg: String? = null
         var updatedState: PenguinMascotState? = null
         context.senseiDataStore.edit { prefs ->
+            val now = System.currentTimeMillis()
             val currentFish = (prefs[Keys.PENGUIN_FISH_COUNT] ?: 5).coerceAtLeast(0)
-            val currentHunger = (prefs[Keys.PENGUIN_HUNGER] ?: 75).coerceIn(0, 100)
+            val currentHunger = computeEffectiveHunger(
+                storedHunger = (prefs[Keys.PENGUIN_HUNGER] ?: 75).coerceIn(0, 100),
+                lastFedTs = prefs[Keys.PENGUIN_LAST_FED] ?: 0L,
+                now = now
+            )
             val currentHappiness = (prefs[Keys.PENGUIN_HAPPINESS] ?: 80).coerceIn(0, 100)
             if (currentFish < fishCost) {
                 errorMsg = "No tienes pescaditos suficientes. Responde bien en tus sesiones o exámenes para ganar +1 pez."
                 return@edit
             }
+            val hungerGain = if (fishCost >= 3) 65 else 25
+            val happyGain = if (fishCost >= 3) 25 else 15
             val nextFish = currentFish - fishCost
-            val nextHunger = (currentHunger + 25).coerceAtMost(100)
-            val nextHappiness = (currentHappiness + 15).coerceAtMost(100)
-            val now = System.currentTimeMillis()
+            val nextHunger = (currentHunger + hungerGain).coerceAtMost(100)
+            val nextHappiness = (currentHappiness + happyGain).coerceAtMost(100)
+            val nextCareCount = (prefs[Keys.PENGUIN_CARE_COUNT] ?: 0) + 1
             prefs[Keys.PENGUIN_FISH_COUNT] = nextFish
             prefs[Keys.PENGUIN_HUNGER] = nextHunger
             prefs[Keys.PENGUIN_HAPPINESS] = nextHappiness
+            prefs[Keys.PENGUIN_CARE_COUNT] = nextCareCount
             prefs[Keys.PENGUIN_LAST_FED] = now
             updatedState = PenguinMascotState(
+                petName = prefs[Keys.PENGUIN_NAME]?.takeIf { it.isNotBlank() } ?: "Pingüi",
                 fishCount = nextFish,
                 totalFishEarned = (prefs[Keys.PENGUIN_TOTAL_FISH] ?: 5).coerceAtLeast(0),
                 hungerLevel = nextHunger,
                 happinessLevel = nextHappiness,
+                careInteractionsCount = nextCareCount,
                 lastFedTimestamp = now,
                 equippedOutfit = PenguinOutfit.fromId(prefs[Keys.PENGUIN_OUTFIT] ?: PenguinOutfit.CLASSIC_DOJO.id),
-                equippedAccessory = PenguinAccessory.fromId(prefs[Keys.PENGUIN_ACCESSORY] ?: PenguinAccessory.NONE.id)
+                equippedAccessory = PenguinAccessory.fromId(prefs[Keys.PENGUIN_ACCESSORY] ?: PenguinAccessory.NONE.id),
+                unlockedOutfits = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) + PenguinOutfit.CLASSIC_DOJO.id,
+                unlockedAccessories = (prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] ?: emptySet()) + PenguinAccessory.NONE.id
             )
         }
         return errorMsg?.let { Result.failure(IllegalStateException(it)) }
@@ -238,8 +316,40 @@ class PreferencesRepository(private val context: Context) {
             val current = (prefs[Keys.PENGUIN_HAPPINESS] ?: 80).coerceIn(0, 100)
             newHappiness = (current + 10).coerceAtMost(100)
             prefs[Keys.PENGUIN_HAPPINESS] = newHappiness
+            prefs[Keys.PENGUIN_CARE_COUNT] = (prefs[Keys.PENGUIN_CARE_COUNT] ?: 0) + 1
         }
         return newHappiness
+    }
+
+    suspend fun petTapCare(): Int {
+        var newHappiness = 80
+        context.senseiDataStore.edit { prefs ->
+            val current = (prefs[Keys.PENGUIN_HAPPINESS] ?: 80).coerceIn(0, 100)
+            newHappiness = (current + 3).coerceAtMost(100)
+            prefs[Keys.PENGUIN_HAPPINESS] = newHappiness
+            prefs[Keys.PENGUIN_CARE_COUNT] = (prefs[Keys.PENGUIN_CARE_COUNT] ?: 0) + 1
+        }
+        return newHappiness
+    }
+
+    suspend fun restoreMascotState(state: PenguinMascotState) {
+        context.senseiDataStore.edit { prefs ->
+            prefs[Keys.PENGUIN_NAME] = state.petName.ifBlank { "Pingüi" }
+            prefs[Keys.PENGUIN_FISH_COUNT] = state.fishCount.coerceAtLeast(0)
+            prefs[Keys.PENGUIN_TOTAL_FISH] = state.totalFishEarned.coerceAtLeast(state.fishCount)
+            prefs[Keys.PENGUIN_HUNGER] = state.hungerLevel.coerceIn(0, 100)
+            prefs[Keys.PENGUIN_HAPPINESS] = state.happinessLevel.coerceIn(0, 100)
+            prefs[Keys.PENGUIN_CARE_COUNT] = state.careInteractionsCount.coerceAtLeast(0)
+            prefs[Keys.PENGUIN_LAST_FED] = state.lastFedTimestamp
+            prefs[Keys.PENGUIN_OUTFIT] = state.equippedOutfit.id
+            prefs[Keys.PENGUIN_ACCESSORY] = state.equippedAccessory.id
+            prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] = state.unlockedOutfits + PenguinOutfit.CLASSIC_DOJO.id
+            prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] = state.unlockedAccessories + PenguinAccessory.NONE.id
+            prefs[Keys.PENGUIN_STUDY_STREAK] = state.studyStreakDays.coerceAtLeast(0)
+            if (state.lastStudyDayKey.isNotBlank()) {
+                prefs[Keys.PENGUIN_LAST_STUDY_DAY] = state.lastStudyDayKey
+            }
+        }
     }
 
     suspend fun buyOrEquipOutfit(outfit: PenguinOutfit): Result<Boolean> {

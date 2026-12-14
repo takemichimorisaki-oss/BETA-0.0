@@ -344,17 +344,35 @@ enum class PenguinAccessory(
         description = "Cinta frontal para concentración constante.",
         costFish = 4
     ),
+    RED_SCARF(
+        id = "RED_SCARF",
+        title = "Bufanda del Dojo",
+        description = "Bufanda roja clásica de sensei para el estudio.",
+        costFish = 6
+    ),
     ROUND_GLASSES(
         id = "ROUND_GLASSES",
         title = "Lentes de Estudio",
         description = "Lentes redondos de análisis preciso.",
         costFish = 8
     ),
+    STRAW_KASA(
+        id = "STRAW_KASA",
+        title = "Sombrero Kasa",
+        description = "Sombrero cónico tradicional de maestro peregrino.",
+        costFish = 11
+    ),
     WOODEN_KATANA(
         id = "WOODEN_KATANA",
         title = "Bokken del Dojo",
         description = "Espada de madera clásica de práctica.",
         costFish = 14
+    ),
+    CALLIGRAPHY_BRUSH(
+        id = "CALLIGRAPHY_BRUSH",
+        title = "Pincel del Saber",
+        description = "Gran pincel de tinta mística para dominar el temario.",
+        costFish = 20
     ),
     GOLDEN_CROWN(
         id = "GOLDEN_CROWN",
@@ -368,18 +386,37 @@ enum class PenguinAccessory(
     }
 }
 
+enum class PenguinReactionMood {
+    IDLE,
+    TAPPED,
+    CELEBRATING,
+    ENCOURAGING,
+    STUDY_REMINDER,
+    FED
+}
+
 data class PenguinMascotState(
+    val petName: String = "Pingüi",
     val fishCount: Int = 5,
     val totalFishEarned: Int = 5,
     val hungerLevel: Int = 75,
     val happinessLevel: Int = 80,
+    val careInteractionsCount: Int = 0,
     val lastFedTimestamp: Long = 0L,
     val equippedOutfit: PenguinOutfit = PenguinOutfit.CLASSIC_DOJO,
     val equippedAccessory: PenguinAccessory = PenguinAccessory.NONE,
     val unlockedOutfits: Set<String> = setOf(PenguinOutfit.CLASSIC_DOJO.id),
     val unlockedAccessories: Set<String> = setOf(PenguinAccessory.NONE.id),
+    val studyStreakDays: Int = 0,
+    val lastStudyDayKey: String = "",
+    val reactionMood: PenguinReactionMood = PenguinReactionMood.IDLE,
+    val reactionMessage: String? = null,
+    val reactionNonce: Long = 0L,
     val lastRewardNotice: String? = null
 ) {
+    val isHungry: Boolean
+        get() = hungerLevel < 35
+
     val moodLabel: String
         get() = when {
             hungerLevel < 30 -> "Con hambre — ¡alímentalo con 1 pez!"
@@ -387,6 +424,14 @@ data class PenguinMascotState(
             happinessLevel >= 55 -> "Tranquilo acompañándote"
             else -> "Necesita un poco de cariño"
         }
+
+    companion object {
+        fun calculateLessonFishReward(gradeOutOf10: Float): Int = when {
+            gradeOutOf10 >= 7.0f -> 5
+            gradeOutOf10 > 5.0f -> 3
+            else -> 2
+        }
+    }
 }
 
 data class TutorChatMessage(

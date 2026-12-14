@@ -80,17 +80,23 @@ import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
 import com.example.model.FlashcardRating
 import com.example.model.InteractiveVisualGuide
+import com.example.model.PenguinReactionMood
 import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StudyMode
 import com.example.model.TtsVoiceProfile
 import com.example.ui.StudySessionUiState
 import com.example.ui.components.CharacterAvatarBadge
 import com.example.ui.components.ConnectivityStatusPill
+import com.example.ui.components.LocalPenguinMascotActions
+import com.example.ui.components.LocalPenguinMascotState
+import com.example.ui.components.PenguinCompanionReactionBanner
 import com.example.ui.components.PenguinFishPill
+import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SpeakMessageButton
 import com.example.ui.parseOptionsJson
 import com.example.ui.theme.EmeraldMastery
 import com.example.ui.theme.SenseiGold
+import kotlin.math.roundToInt
 
 @Composable
 fun StudySessionScreen(
@@ -151,6 +157,8 @@ fun StudySessionScreen(
             scorePercent = summary.scorePercent,
             correctCount = summary.correctCount,
             totalQuestions = summary.totalQuestions,
+            lessonGradeOutOf10 = studyState.lessonGradeOutOf10,
+            lessonFishEarned = studyState.lessonFishEarned,
             failedTopicsSummary = summary.failedTopicsSummary,
             failedTopicIds = studyState.failedTopicIdsInSession,
             onRetryFailedTopics = onRetryFailedTopics,
@@ -349,6 +357,14 @@ fun StudySessionScreen(
                     onSpeakAnswer = { onToggleSpeak("flash_${question.id}", question.correctAnswer) }
                 )
             }
+            item {
+                val mascot = LocalPenguinMascotState.current
+                PenguinCompanionReactionBanner(
+                    visible = mascot.reactionMood == PenguinReactionMood.CELEBRATING ||
+                        mascot.reactionMood == PenguinReactionMood.ENCOURAGING ||
+                        mascot.reactionMood == PenguinReactionMood.TAPPED
+                )
+            }
         } else {
             // Active Study OR Exam Simulation
             item {
@@ -422,8 +438,11 @@ fun StudySessionScreen(
                 }
             }
 
-            // Structured (a / b / c) Feedback + Follow-up Challenge
+            // Structured (a / b / c) Feedback + Follow-up Challenge + Pingüi companion reaction
             studyState.feedback?.let { fb ->
+                item {
+                    PenguinCompanionReactionBanner(visible = true)
+                }
                 item {
                     StructuredFeedbackCard(
                         feedback = fb,
@@ -1070,12 +1089,24 @@ private fun SessionCompletedSummaryView(
     scorePercent: Int,
     correctCount: Int,
     totalQuestions: Int,
+    lessonGradeOutOf10: Float?,
+    lessonFishEarned: Int,
     failedTopicsSummary: String,
     failedTopicIds: Set<Long>,
     onRetryFailedTopics: (Set<Long>) -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val mascot = LocalPenguinMascotState.current
+    val mascotActions = LocalPenguinMascotActions.current
+    val gradeValue = lessonGradeOutOf10 ?: ((scorePercent / 10f).coerceIn(0f, 10f))
+    val gradeRounded = (gradeValue * 10f).roundToInt() / 10f
+    val gradeText = if (gradeRounded % 1f == 0f) {
+        "${gradeRounded.toInt()} / 10"
+    } else {
+        String.format(java.util.Locale.US, "%.1f / 10", gradeRounded)
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -1083,25 +1114,56 @@ private fun SessionCompletedSummaryView(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(modifier = Modifier.fillMaxWidth().testTag("session_completed_card")) {
             Column(
                 modifier = Modifier.padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = if (scorePercent >= 70) EmeraldMastery else SenseiGold,
-                    modifier = Modifier.size(44.dp)
+                PenguinMascotCanvas(
+                    outfit = mascot.equippedOutfit,
+                    accessory = mascot.equippedAccessory,
+                    happinessLevel = mascot.happinessLevel,
+                    hungerLevel = mascot.hungerLevel,
+                    mood = if (gradeValue >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                    reactionNonce = mascot.reactionNonce + 1L,
+                    size = 90.dp,
+                    onTap = mascotActions.onTapPenguin,
+                    modifier = Modifier.testTag("completed_penguin_canvas")
                 )
-                Text("Resultado de la sesión", style = MaterialTheme.typography.headlineMedium)
+                Text("Lección completada", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "$scorePercent%",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = if (scorePercent >= 70) EmeraldMastery else MaterialTheme.colorScheme.tertiary
+                    text = "Nota: $gradeText ($scorePercent%)",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (gradeValue >= 7.0f) EmeraldMastery else SenseiGold
                 )
                 Text("$correctCount de $totalQuestions respuestas correctas", style = MaterialTheme.typography.titleMedium)
+
+                if (lessonFishEarned > 0) {
+                    Surface(
+                        color = SenseiGold.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, SenseiGold),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag("lesson_fish_reward_badge")
+                    ) {
+                        Text(
+                            text = "+$lessonFishEarned pescados ganados en esta lección 🐟 (Saldo: ${mascot.fishCount})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SenseiGold,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                if (!mascot.reactionMessage.isNullOrBlank()) {
+                    Text(
+                        text = "${mascot.petName}: “${mascot.reactionMessage}”",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 if (failedTopicsSummary.isNotBlank()) {
                     Card(
@@ -1129,11 +1191,22 @@ private fun SessionCompletedSummaryView(
                     )
                 }
 
-                OutlinedButton(
-                    onClick = onExitSession,
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Volver al Dojo")
+                    OutlinedButton(
+                        onClick = mascotActions.onOpenWardrobe,
+                        modifier = Modifier.weight(1f).testTag("summary_open_wardrobe_button")
+                    ) {
+                        Text("Armario (${mascot.fishCount} 🐟)")
+                    }
+                    Button(
+                        onClick = onExitSession,
+                        modifier = Modifier.weight(1f).testTag("summary_back_to_dojo_button")
+                    ) {
+                        Text("Volver al Dojo")
+                    }
                 }
             }
         }

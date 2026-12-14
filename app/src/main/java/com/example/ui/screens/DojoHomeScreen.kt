@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -250,7 +251,7 @@ fun DojoHomeScreen(
             }
         }
 
-        // Penguin Mascot Status, Feeding & Rewards Card (reads Compose Context directly, independent of Toshiro)
+        // Penguin Mascot Status, Interactive Reaction, Reminder & Rewards Card (independent of Toshiro)
         item {
             val mascot = LocalPenguinMascotState.current
             val mascotActions = LocalPenguinMascotActions.current
@@ -273,19 +274,55 @@ fun DojoHomeScreen(
                             outfit = mascot.equippedOutfit,
                             accessory = mascot.equippedAccessory,
                             happinessLevel = mascot.happinessLevel,
-                            size = 62.dp
+                            hungerLevel = mascot.hungerLevel,
+                            mood = mascot.reactionMood,
+                            reactionNonce = mascot.reactionNonce,
+                            size = 74.dp,
+                            onTap = mascotActions.onTapPenguin,
+                            modifier = Modifier.testTag("home_penguin_canvas")
                         )
                         Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${mascot.petName} • ${mascot.fishCount} 🐟",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = SenseiGold.copy(alpha = 0.16f),
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.LocalFireDepartment,
+                                            contentDescription = "Racha de estudio",
+                                            tint = SenseiGold,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "${mascot.studyStreakDays}d",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SenseiGold
+                                        )
+                                    }
+                                }
+                            }
                             Text(
-                                text = "Pingüi • ${mascot.fishCount} peces (${mascot.moodLabel})",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Mascota independiente • ${mascot.equippedOutfit.title} • ${mascot.equippedAccessory.title}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "${mascot.moodLabel} • ${mascot.equippedOutfit.title}",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -303,6 +340,22 @@ fun DojoHomeScreen(
                                 Text("Ánimo ${mascot.happinessLevel}%", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
                             }
                         }
+                    }
+
+                    // Playful companion speech bubble (tap greeting, study reminder, or hunger cue)
+                    val bubbleText = mascot.reactionMessage
+                        ?: "¡Toca a ${mascot.petName} para interactuar!"
+                    Surface(
+                        onClick = mascotActions.onTapPenguin,
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth().testTag("home_penguin_bubble")
+                    ) {
+                        Text(
+                            text = "“$bubbleText”",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
                     }
 
                     Row(

@@ -60,6 +60,7 @@ import com.example.model.StudyMode
 import com.example.model.StudyPlanDay
 import com.example.model.StudyPlanOverview
 import com.example.model.TopicFlashcardDeckSummary
+import com.example.ui.components.PenguinFishPill
 import com.example.ui.theme.EmeraldMastery
 import com.example.ui.theme.SenseiGold
 import java.text.SimpleDateFormat
@@ -163,6 +164,21 @@ fun StudyPlanScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Plan de repaso y examen",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                PenguinFishPill()
+            }
+        }
+
         // Exam Countdown & Date Config Card
         item {
             Card(
