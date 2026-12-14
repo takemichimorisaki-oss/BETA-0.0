@@ -73,8 +73,7 @@ import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
 import com.example.model.TtsVoiceProfile
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.theme.LocalSenseiSemanticColors
 
 fun AiPersonality.avatarDrawableRes(): Int = when (this) {
     AiPersonality.STRICT_DRILL -> R.drawable.img_avatar_toshi_1796763828229
@@ -352,7 +351,7 @@ fun PersonalityAndVoiceSheet(
                 }
             }
 
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+            SeigaihaWaveDivider(modifier = Modifier.padding(vertical = 4.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
@@ -529,6 +528,7 @@ fun OfflineCapabilitiesDialog(
     isOnline: Boolean,
     onDismiss: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (isOnline) "Estado: Conectado" else "Estado: 100% Sin conexión") },
@@ -537,7 +537,7 @@ fun OfflineCapabilitiesDialog(
                 Text(
                     "Funciones 100% sin conexión (siempre locales):",
                     style = MaterialTheme.typography.titleMedium,
-                    color = EmeraldMastery
+                    color = semantics.success
                 )
                 Text(
                     "• Leer tus hasta 50 PDFs copiados localmente.\n" +
@@ -550,7 +550,7 @@ fun OfflineCapabilitiesDialog(
                 Text(
                     "Funciones que requieren conexión a red:",
                     style = MaterialTheme.typography.titleMedium,
-                    color = SenseiGold
+                    color = semantics.gold
                 )
                 Text(
                     "• Indexación profunda de PDFs nuevos con IA.\n" +

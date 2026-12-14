@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -55,8 +55,10 @@ import com.example.data.local.UserStudyPreferences
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.StorageStats
 import com.example.ui.components.PenguinFishPill
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.components.SakuraBlossomMotifIcon
+import com.example.ui.components.SeigaihaWaveDivider
+import com.example.ui.components.ToriiGateMotifIcon
+import com.example.ui.theme.LocalSenseiSemanticColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -76,6 +78,7 @@ fun BackupAndSettingsScreen(
     onOpenDiagnosticLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     var includePdfsInExport by remember { mutableStateOf(false) }
     var showConfirmExportDialog by remember { mutableStateOf(false) }
 
@@ -139,24 +142,33 @@ fun BackupAndSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        ToriiGateMotifIcon(size = 22.dp)
+                        Text(
+                            "Respaldo y Dojo Local",
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    PenguinFishPill()
+                }
                 Text(
-                    "Respaldo y Sistema Local",
-                    style = MaterialTheme.typography.headlineMedium,
-                    modifier = Modifier.weight(1f)
+                    "Todos tus PDFs, temas, progreso, paleta japonesa y mascota Pingüi viven siempre en el almacenamiento interno del teléfono, sin exigir cuenta ni conexión.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.width(8.dp))
-                PenguinFishPill()
+                SeigaihaWaveDivider()
             }
-            Text(
-                "Todos tus PDFs, temas, progreso, paleta y mascota Pingüi viven siempre en el almacenamiento interno del teléfono, sin exigir cuenta ni conexión.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         // Dynamic Color Palette Selector Card
@@ -171,8 +183,8 @@ fun BackupAndSettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Paleta visual: ${preferences.colorPalette.title}", style = MaterialTheme.typography.titleMedium)
+                            SakuraBlossomMotifIcon(size = 20.dp)
+                            Text("Paleta: ${preferences.colorPalette.title} (${preferences.colorPalette.subtitleTag})", style = MaterialTheme.typography.titleMedium)
                         }
                         Text(
                             text = preferences.colorPalette.description,
@@ -180,9 +192,10 @@ fun BackupAndSettingsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.primaryHex)))
-                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.secondaryHex)))
-                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.tertiaryHex)))
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.primaryHex)).border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.secondaryHex)).border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.tertiaryHex)).border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                            Box(Modifier.size(16.dp).clip(CircleShape).background(Color(preferences.colorPalette.surfacePreviewHex)).border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape))
                         }
                     }
                     Spacer(Modifier.width(10.dp))
@@ -208,7 +221,7 @@ fun BackupAndSettingsScreen(
                     if (preferences.lastBackupTimestamp > 0L) {
                         val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
                             .format(Date(preferences.lastBackupTimestamp))
-                        Text("Último respaldo: $dateStr", style = MaterialTheme.typography.labelMedium, color = EmeraldMastery)
+                        Text("Último respaldo: $dateStr", style = MaterialTheme.typography.labelMedium, color = semantics.success)
                     }
 
                     // Mode 1: Lightweight
@@ -319,7 +332,7 @@ fun BackupAndSettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = EmeraldMastery)
+                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = semantics.success)
                         Text("Modo sin conexión vs. Red", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
@@ -327,7 +340,7 @@ fun BackupAndSettingsScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Security, contentDescription = null, tint = SenseiGold)
+                        Icon(Icons.Default.Security, contentDescription = null, tint = semantics.gold)
                         Text("Permisos mínimos necesarios", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(

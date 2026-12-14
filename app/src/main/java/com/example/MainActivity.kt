@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -49,6 +50,7 @@ import com.example.ui.SenseiViewModel
 import com.example.ui.components.ColorPaletteSheet
 import com.example.ui.components.CreateTopicDialog
 import com.example.ui.components.DiagnosticLogsDialog
+import com.example.ui.components.JapaneseDojoBackdrop
 import com.example.ui.components.LocalPenguinMascotActions
 import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.OfflineCapabilitiesDialog
@@ -238,26 +240,28 @@ private fun SenseiPinguiApp(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 640.dp
 
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                contentWindowInsets = WindowInsets.safeDrawing,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
-                    if (!useNavigationRail) {
-                        NavigationBar {
-                            AppTab.entries.forEach { tab ->
-                                NavigationBarItem(
-                                    selected = currentTab == tab,
-                                    onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
-                                    modifier = Modifier.testTag("nav_${tab.route}")
-                                )
+            JapaneseDojoBackdrop(modifier = Modifier.fillMaxSize()) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    snackbarHost = { SnackbarHost(snackbarHostState) },
+                    bottomBar = {
+                        if (!useNavigationRail) {
+                            NavigationBar {
+                                AppTab.entries.forEach { tab ->
+                                    NavigationBarItem(
+                                        selected = currentTab == tab,
+                                        onClick = { currentTab = tab },
+                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                        label = { Text(tab.label) },
+                                        modifier = Modifier.testTag("nav_${tab.route}")
+                                    )
+                                }
                             }
                         }
                     }
-                }
-            ) { innerPadding ->
+                ) { innerPadding ->
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -404,6 +408,7 @@ private fun SenseiPinguiApp(
                         }
                     }
                 }
+            }
             }
         }
     }

@@ -78,9 +78,9 @@ import com.example.model.PdfStatus
 import com.example.model.StorageStats
 import com.example.ui.PdfImportQueueItem
 import com.example.ui.PdfViewerState
+import com.example.ui.components.JapaneseDojoBannerStrip
 import com.example.ui.components.PenguinFishPill
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.theme.LocalSenseiSemanticColors
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -106,6 +106,7 @@ fun PdfVaultScreen(
     onOpenDiagnosticLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var replaceTargetPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var editTopicsForPdf by remember { mutableStateOf<PdfWithTopics?>(null) }
@@ -197,6 +198,12 @@ fun PdfVaultScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            JapaneseDojoBannerStrip(
+                title = "Biblioteca del Dojo",
+                subtitle = "Hasta ${storageStats.maxPdfLimit} PDFs privados organizados por tema"
+            )
+        }
         // Storage & 50-PDF Capacity Card
         item {
             Card(
@@ -235,11 +242,11 @@ fun PdfVaultScreen(
                     )
                     if (storageStats.isLowSpaceWarning) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = SenseiGold, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(18.dp))
                             Text(
                                 "Espacio disponible bajo (<250 MB). Considera eliminar PDFs antiguos.",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = SenseiGold
+                                color = semantics.gold
                             )
                         }
                     }
@@ -388,7 +395,7 @@ fun PdfVaultScreen(
                             Text(
                                 liveProgress.message,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = if (liveProgress.isRetrying) SenseiGold else MaterialTheme.colorScheme.primary
+                                color = if (liveProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary
                             )
                         } else {
                             val ratio = if (pdf.totalBatches > 0) pdf.completedBatches.toFloat() / pdf.totalBatches else 1f
@@ -413,7 +420,7 @@ fun PdfVaultScreen(
                                 Text(
                                     "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = if (status == PdfStatus.LOCAL_TEXT_ONLY) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (status == PdfStatus.LOCAL_TEXT_ONLY) semantics.gold else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -484,6 +491,7 @@ private fun ImportQueueStatusCard(
     onClearCompleted: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val failedCount = queue.count { it.status == PdfQueueStatus.FAILED || it.status == PdfQueueStatus.PAUSED }
     val completedCount = queue.count { it.status == PdfQueueStatus.COMPLETED }
 
@@ -589,7 +597,7 @@ private fun ImportQueueStatusCard(
                             text = item.errorMessage ?: item.statusDetail,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isErrorOrPaused) MaterialTheme.colorScheme.error
-                            else if (item.status == PdfQueueStatus.RETRYING) SenseiGold
+                            else if (item.status == PdfQueueStatus.RETRYING) semantics.gold
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
@@ -824,6 +832,7 @@ private fun OfflinePdfViewerDialog(
     onPageChange: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val pdf = state.pdf ?: return
     var showChunksTab by remember { mutableStateOf(false) }
 
@@ -843,7 +852,7 @@ private fun OfflinePdfViewerDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(pdf.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("Lectura 100% sin conexión • Página ${state.currentPage + 1}/${pdf.pageCount}", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
+                        Text("Lectura 100% sin conexión • Página ${state.currentPage + 1}/${pdf.pageCount}", style = MaterialTheme.typography.labelSmall, color = semantics.success)
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Cerrar lector PDF")

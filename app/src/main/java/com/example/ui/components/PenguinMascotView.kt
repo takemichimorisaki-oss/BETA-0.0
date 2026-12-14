@@ -88,8 +88,7 @@ import com.example.model.PenguinAccessory
 import com.example.model.PenguinMascotState
 import com.example.model.PenguinOutfit
 import com.example.model.PenguinReactionMood
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.theme.LocalSenseiSemanticColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -116,13 +115,14 @@ fun PenguinFishPill(
 ) {
     val mascot = LocalPenguinMascotState.current
     val actions = LocalPenguinMascotActions.current
+    val semantics = LocalSenseiSemanticColors.current
 
     Surface(
         onClick = actions.onOpenWardrobe,
-        color = SenseiGold.copy(alpha = 0.16f),
-        contentColor = SenseiGold,
+        color = semantics.gold.copy(alpha = 0.16f),
+        contentColor = semantics.gold,
         shape = MaterialTheme.shapes.small,
-        border = BorderStroke(1.dp, SenseiGold.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, semantics.gold.copy(alpha = 0.45f)),
         modifier = modifier.testTag("penguin_fish_pill")
     ) {
         Row(
@@ -156,12 +156,13 @@ fun PenguinMascotCanvas(
     onTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val ringColor = MaterialTheme.colorScheme.primary
     val accentColor = when (mood) {
-        PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> EmeraldMastery
-        PenguinReactionMood.ENCOURAGING -> SenseiGold
+        PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> semantics.success
+        PenguinReactionMood.ENCOURAGING -> semantics.gold
         PenguinReactionMood.STUDY_REMINDER -> MaterialTheme.colorScheme.tertiary
-        PenguinReactionMood.TAPPED -> Color(0xFFF472B6)
+        PenguinReactionMood.TAPPED -> semantics.sakuraAccent
         PenguinReactionMood.IDLE -> ringColor
     }
 
@@ -734,9 +735,10 @@ fun PenguinCompanionReactionBanner(
         exit = fadeOut(tween(180)),
         modifier = modifier
     ) {
+        val semantics = LocalSenseiSemanticColors.current
         val borderColor = when (mascot.reactionMood) {
-            PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> EmeraldMastery
-            PenguinReactionMood.ENCOURAGING -> SenseiGold
+            PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> semantics.success
+            PenguinReactionMood.ENCOURAGING -> semantics.gold
             PenguinReactionMood.STUDY_REMINDER -> MaterialTheme.colorScheme.tertiary
             else -> MaterialTheme.colorScheme.primary
         }
@@ -789,6 +791,7 @@ fun PenguinWardrobeSheet(
 ) {
     val mascot = LocalPenguinMascotState.current
     val actions = LocalPenguinMascotActions.current
+    val semantics = LocalSenseiSemanticColors.current
 
     var previewOutfit by remember(mascot.equippedOutfit) { mutableStateOf(mascot.equippedOutfit) }
     var previewAccessory by remember(mascot.equippedAccessory) { mutableStateOf(mascot.equippedAccessory) }
@@ -878,7 +881,7 @@ fun PenguinWardrobeSheet(
                     }
                 }
                 Surface(
-                    color = SenseiGold.copy(alpha = 0.16f),
+                    color = semantics.gold.copy(alpha = 0.16f),
                     shape = MaterialTheme.shapes.small
                 ) {
                     Row(
@@ -886,11 +889,11 @@ fun PenguinWardrobeSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(Icons.Default.SetMeal, contentDescription = null, tint = SenseiGold, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.SetMeal, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(16.dp))
                         Text(
                             "${mascot.fishCount} peces",
                             style = MaterialTheme.typography.labelLarge,
-                            color = SenseiGold
+                            color = semantics.gold
                         )
                     }
                 }
@@ -899,7 +902,7 @@ fun PenguinWardrobeSheet(
             // Live Mascot Interactive Preview & Feed / Care Panel
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = if (isPreviewingDifferent) BorderStroke(1.2.dp, SenseiGold) else null,
+                border = if (isPreviewingDifferent) BorderStroke(1.2.dp, semantics.gold) else null,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -910,13 +913,13 @@ fun PenguinWardrobeSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                color = SenseiGold.copy(alpha = 0.18f),
+                                color = semantics.gold.copy(alpha = 0.18f),
                                 shape = MaterialTheme.shapes.extraSmall
                             ) {
                                 Text(
                                     text = "Vista previa: ${previewOutfit.title} + ${previewAccessory.title}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = SenseiGold,
+                                    color = semantics.gold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -958,13 +961,13 @@ fun PenguinWardrobeSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Icon(Icons.Default.LocalFireDepartment, contentDescription = null, tint = SenseiGold, modifier = Modifier.size(14.dp))
-                                    Text("Racha ${mascot.studyStreakDays}d", style = MaterialTheme.typography.labelSmall, color = SenseiGold)
+                                    Icon(Icons.Default.LocalFireDepartment, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(14.dp))
+                                    Text("Racha ${mascot.studyStreakDays}d", style = MaterialTheme.typography.labelSmall, color = semantics.gold)
                                 }
                                 Text(
                                     "Cuidados: ${mascot.careInteractionsCount}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = EmeraldMastery
+                                    color = semantics.success
                                 )
                             }
                         }
@@ -1000,7 +1003,7 @@ fun PenguinWardrobeSheet(
                         }
                         LinearProgressIndicator(
                             progress = { mascot.happinessLevel / 100f },
-                            color = EmeraldMastery,
+                            color = semantics.success,
                             modifier = Modifier.fillMaxWidth().height(7.dp)
                         )
                     }
@@ -1124,6 +1127,7 @@ private fun WardrobeItemCard(
     onClick: () -> Unit,
     testTag: String
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1135,7 +1139,7 @@ private fun WardrobeItemCard(
         ),
         border = when {
             equipped -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-            isPreviewing -> BorderStroke(1.2.dp, SenseiGold)
+            isPreviewing -> BorderStroke(1.2.dp, semantics.gold)
             else -> null
         }
     ) {
@@ -1167,7 +1171,7 @@ private fun WardrobeItemCard(
                         Icon(
                             imageVector = Icons.Default.Visibility,
                             contentDescription = "Vista previa de $title",
-                            tint = if (isPreviewing) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isPreviewing) semantics.gold else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1175,8 +1179,8 @@ private fun WardrobeItemCard(
                 when {
                     equipped -> {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = "Equipado", tint = EmeraldMastery, modifier = Modifier.size(18.dp))
-                            Text("Equipado", style = MaterialTheme.typography.labelMedium, color = EmeraldMastery)
+                            Icon(Icons.Default.CheckCircle, contentDescription = "Equipado", tint = semantics.success, modifier = Modifier.size(18.dp))
+                            Text("Equipado", style = MaterialTheme.typography.labelMedium, color = semantics.success)
                         }
                     }
                     unlocked -> {
@@ -1186,7 +1190,7 @@ private fun WardrobeItemCard(
                     }
                     else -> {
                         Surface(
-                            color = if (canAfford) SenseiGold.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
+                            color = if (canAfford) semantics.gold.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
                             shape = MaterialTheme.shapes.small,
                             modifier = Modifier.clickable(onClick = onClick)
                         ) {
@@ -1198,13 +1202,13 @@ private fun WardrobeItemCard(
                                 Icon(
                                     imageVector = if (canAfford) Icons.Default.SetMeal else Icons.Default.Lock,
                                     contentDescription = null,
-                                    tint = if (canAfford) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = if (canAfford) semantics.gold else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = "$costFish 🐟",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (canAfford) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (canAfford) semantics.gold else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

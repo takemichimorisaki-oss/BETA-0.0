@@ -165,54 +165,79 @@ enum class PdfStatus(val id: String, val label: String) {
 enum class AppColorPalette(
     val id: String,
     val title: String,
+    val subtitleTag: String,
     val description: String,
+    val isDarkPalette: Boolean,
     val primaryHex: Long,
     val secondaryHex: Long,
-    val tertiaryHex: Long
+    val tertiaryHex: Long,
+    val surfacePreviewHex: Long
 ) {
-    CYBER_DOJO(
-        id = "CYBER_DOJO",
-        title = "Dojo Nocturno Cyan",
-        description = "Azul medianoche con cian eléctrico y dorado",
-        primaryHex = 0xFF38BDF8L,
-        secondaryHex = 0xFFF59E0BL,
-        tertiaryHex = 0xFFF43F5EL
+    SAKURA(
+        id = "SAKURA",
+        title = "Sakura",
+        subtitleTag = "Rosa y blanco",
+        description = "Blanco papel de arroz luminoso con rosa flor de cerezo e ink profundo",
+        isDarkPalette = false,
+        primaryHex = 0xFFBE185DL,
+        secondaryHex = 0xFF9D174DL,
+        tertiaryHex = 0xFFF472B6L,
+        surfacePreviewHex = 0xFFFFF8FAL
     ),
-    BUSHIDO_CRIMSON(
-        id = "BUSHIDO_CRIMSON",
-        title = "Carmesí Bushido",
-        description = "Contraste carmesí intenso con oro y grafito",
-        primaryHex = 0xFFF43F5EL,
+    INDIGO(
+        id = "INDIGO",
+        title = "Índigo",
+        subtitleTag = "Azul y crema",
+        description = "Azul aizome tradicional sobre papel crema washi cálido",
+        isDarkPalette = false,
+        primaryHex = 0xFF1E3A8AL,
+        secondaryHex = 0xFF92400EL,
+        tertiaryHex = 0xFF0284C7L,
+        surfacePreviewHex = 0xFFFAF4E6L
+    ),
+    MATCHA(
+        id = "MATCHA",
+        title = "Matcha",
+        subtitleTag = "Verdes",
+        description = "Tonos té verde matcha, bambú sereno y bosque legible",
+        isDarkPalette = false,
+        primaryHex = 0xFF1B5E3FL,
+        secondaryHex = 0xFF3F6212L,
+        tertiaryHex = 0xFF0F766EL,
+        surfacePreviewHex = 0xFFF1F7F2L
+    ),
+    TORII(
+        id = "TORII",
+        title = "Torii",
+        subtitleTag = "Rojo y negro",
+        description = "Negro laca nocturno con rojo bermellón sagrado y oro",
+        isDarkPalette = true,
+        primaryHex = 0xFFEF4444L,
         secondaryHex = 0xFFFBBF24L,
-        tertiaryHex = 0xFF38BDF8L
+        tertiaryHex = 0xFFFDA4AFL,
+        surfacePreviewHex = 0xFF171012L
     ),
-    JADE_SCHOLAR(
-        id = "JADE_SCHOLAR",
-        title = "Esmeralda Jade",
-        description = "Verde jade de enfoque con menta y turquesa",
-        primaryHex = 0xFF10B981L,
-        secondaryHex = 0xFF38BDF8L,
-        tertiaryHex = 0xFFF59E0BL
-    ),
-    SOLAR_AMBER(
-        id = "SOLAR_AMBER",
-        title = "Ámbar Solar",
-        description = "Energía cálida en ámbar dorado y coral",
-        primaryHex = 0xFFF59E0BL,
-        secondaryHex = 0xFFFB7185L,
-        tertiaryHex = 0xFF38BDF8L
-    ),
-    SAKURA_INDIGO(
-        id = "SAKURA_INDIGO",
-        title = "Índigo Sakura",
-        description = "Violeta índigo con acentos rosa sakura",
-        primaryHex = 0xFFA855F7L,
-        secondaryHex = 0xFFF472B6L,
-        tertiaryHex = 0xFF38BDF8L
+    KYOTO_NIGHT(
+        id = "KYOTO_NIGHT",
+        title = "Noche en Kioto",
+        subtitleTag = "Oscura",
+        description = "Azul noche profundo con faroles dorados, cian y sakura nocturno",
+        isDarkPalette = true,
+        primaryHex = 0xFF38BDF8L,
+        secondaryHex = 0xFFFBBF24L,
+        tertiaryHex = 0xFFF472B6L,
+        surfacePreviewHex = 0xFF09111FL
     );
 
     companion object {
-        fun fromId(id: String): AppColorPalette = entries.firstOrNull { it.id == id } ?: CYBER_DOJO
+        fun fromId(id: String): AppColorPalette = when (id) {
+            "SAKURA", "SAKURA_INDIGO" -> SAKURA
+            "INDIGO", "SOLAR_AMBER" -> INDIGO
+            "MATCHA", "JADE_SCHOLAR" -> MATCHA
+            "TORII", "BUSHIDO_CRIMSON" -> TORII
+            "KYOTO_NIGHT", "CYBER_DOJO" -> KYOTO_NIGHT
+            else -> entries.firstOrNull { it.id == id } ?: KYOTO_NIGHT
+        }
     }
 }
 

@@ -86,9 +86,13 @@ import com.example.model.AiPersonality
 import com.example.model.TtsVoiceProfile
 import com.example.ui.components.CharacterAvatarBadge
 import com.example.ui.components.ConnectivityStatusPill
+import com.example.ui.components.PaperLanternMotifIcon
 import com.example.ui.components.PenguinFishPill
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.components.SakuraBlossomMotifIcon
+import com.example.ui.components.SeigaihaWaveDivider
+import com.example.ui.components.ToriiGateMotifIcon
+import com.example.ui.components.WhiteboardSeigaihaWatermark
+import com.example.ui.theme.LocalSenseiSemanticColors
 
 private enum class OralMobileTab {
     WHITEBOARD,
@@ -112,6 +116,7 @@ fun LiveOralExamPanel(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val semantics = LocalSenseiSemanticColors.current
     var hasMicPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -216,7 +221,7 @@ fun LiveOralExamPanel(
                                     width = 2.5.dp,
                                     color = when {
                                         liveState.isModelSpeaking -> MaterialTheme.colorScheme.primary
-                                        liveState.isUserSpeaking && !liveState.isMicMuted -> EmeraldMastery
+                                        liveState.isUserSpeaking && !liveState.isMicMuted -> semantics.success
                                         liveState.isConnected -> MaterialTheme.colorScheme.secondary
                                         else -> MaterialTheme.colorScheme.outline
                                     },
@@ -242,7 +247,7 @@ fun LiveOralExamPanel(
                                     else -> liveState.statusMessage
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (liveState.isConnected) EmeraldMastery else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (liveState.isConnected) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -555,6 +560,7 @@ private fun OralWhiteboardCard(
     isModelSpeaking: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val scrollState = rememberScrollState()
     val infiniteTransition = rememberInfiniteTransition(label = "whiteboard_cursor")
     val cursorAlpha by infiniteTransition.animateFloat(
@@ -598,100 +604,104 @@ private fun OralWhiteboardCard(
             }
         )
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Chalkboard Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Box(modifier = Modifier.fillMaxSize()) {
+            WhiteboardSeigaihaWatermark(modifier = Modifier.matchParentSize())
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Chalkboard Header
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.EditNote,
-                        contentDescription = "Pizarra de explicación",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Pizarra • $characterName",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (whiteboard.topicTitle.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        ToriiGateMotifIcon(size = 22.dp)
+                        Column {
                             Text(
-                                text = whiteboard.topicTitle,
+                                text = "Pizarra del Dojo • $characterName",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (whiteboard.topicTitle.isNotBlank()) {
+                                Text(
+                                    text = whiteboard.topicTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    // Sync status pill
+                    Surface(
+                        color = when {
+                            whiteboard.isWritingLive -> MaterialTheme.colorScheme.primaryContainer
+                            whiteboard.isRefiningStructure -> MaterialTheme.colorScheme.secondaryContainer
+                            else -> MaterialTheme.colorScheme.surface
+                        },
+                        shape = CircleShape
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .alpha(if (whiteboard.isWritingLive) cursorAlpha else 1f)
+                                    .background(
+                                        color = if (whiteboard.isWritingLive) MaterialTheme.colorScheme.primary else semantics.success,
+                                        shape = CircleShape
+                                    )
+                            )
+                            Text(
+                                text = when {
+                                    whiteboard.isWritingLive -> "Escribiendo con voz"
+                                    whiteboard.isRefiningStructure -> "Ordenando pasos"
+                                    else -> "Sincronizada"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                 }
 
-                // Sync status pill
-                Surface(
-                    color = when {
-                        whiteboard.isWritingLive -> MaterialTheme.colorScheme.primaryContainer
-                        whiteboard.isRefiningStructure -> MaterialTheme.colorScheme.secondaryContainer
-                        else -> MaterialTheme.colorScheme.surface
-                    },
-                    shape = CircleShape
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                SeigaihaWaveDivider(tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+
+                if (!hasBoardContent) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .alpha(if (whiteboard.isWritingLive) cursorAlpha else 1f)
-                                .background(
-                                    color = if (whiteboard.isWritingLive) MaterialTheme.colorScheme.primary else EmeraldMastery,
-                                    shape = CircleShape
-                                )
-                        )
-                        Text(
-                            text = when {
-                                whiteboard.isWritingLive -> "Escribiendo con voz"
-                                whiteboard.isRefiningStructure -> "Ordenando pasos"
-                                else -> "Sincronizada"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
-
-            if (!hasBoardContent) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.EditNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(38.dp)
-                    )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SakuraBlossomMotifIcon(size = 24.dp)
+                            Icon(
+                                imageVector = Icons.Default.EditNote,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(38.dp)
+                            )
+                            PaperLanternMotifIcon(size = 24.dp)
+                        }
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "La pizarra escribirá la explicación paso a paso sincronizada con la voz.",
@@ -718,8 +728,8 @@ private fun OralWhiteboardCard(
                     // Missing PDF Warning Banner
                     whiteboard.missingFromPdfWarning?.let { warning ->
                         Surface(
-                            color = SenseiGold.copy(alpha = 0.16f),
-                            border = BorderStroke(1.2.dp, SenseiGold),
+                            color = semantics.gold.copy(alpha = 0.16f),
+                            border = BorderStroke(1.2.dp, semantics.gold),
                             shape = MaterialTheme.shapes.medium,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -733,7 +743,7 @@ private fun OralWhiteboardCard(
                                 Icon(
                                     imageVector = Icons.Default.WarningAmber,
                                     contentDescription = "Aviso sobre tus PDFs",
-                                    tint = SenseiGold,
+                                    tint = semantics.gold,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -741,7 +751,7 @@ private fun OralWhiteboardCard(
                                         text = "No aparece en tus PDFs",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = SenseiGold
+                                        color = semantics.gold
                                     )
                                     Text(
                                         text = warning,
@@ -795,8 +805,8 @@ private fun OralWhiteboardCard(
 
                         if (whiteboard.correctAnswerText.isNotBlank()) {
                             Surface(
-                                color = EmeraldMastery.copy(alpha = 0.13f),
-                                border = BorderStroke(1.2.dp, EmeraldMastery),
+                                color = semantics.success.copy(alpha = 0.13f),
+                                border = BorderStroke(1.2.dp, semantics.success),
                                 shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -810,7 +820,7 @@ private fun OralWhiteboardCard(
                                         text = "✓ Respuesta correcta",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = EmeraldMastery
+                                        color = semantics.success
                                     )
                                     Text(
                                         text = whiteboard.correctAnswerText,
@@ -950,6 +960,7 @@ private fun OralWhiteboardCard(
                 }
             }
         }
+        }
     }
 }
 
@@ -1010,6 +1021,7 @@ private fun OralTranscriptCard(
     listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     Card(
         modifier = modifier.testTag("oral_transcript_card"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -1046,14 +1058,14 @@ private fun OralTranscriptCard(
                         color = if (entry.isUser) MaterialTheme.colorScheme.primaryContainer
                         else MaterialTheme.colorScheme.surfaceVariant,
                         shape = MaterialTheme.shapes.medium,
-                        border = if (!entry.isUser) BorderStroke(1.dp, SenseiGold.copy(alpha = 0.3f)) else null,
+                        border = if (!entry.isUser) BorderStroke(1.dp, semantics.gold.copy(alpha = 0.35f)) else null,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = entry.speakerName,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (entry.isUser) MaterialTheme.colorScheme.primary else SenseiGold
+                                color = if (entry.isUser) MaterialTheme.colorScheme.primary else semantics.gold
                             )
                             Text(entry.text, style = MaterialTheme.typography.bodyMedium)
                         }

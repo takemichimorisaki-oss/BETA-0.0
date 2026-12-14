@@ -92,10 +92,10 @@ import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.PenguinCompanionReactionBanner
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.PenguinMascotCanvas
+import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.components.SpeakMessageButton
 import com.example.ui.parseOptionsJson
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.theme.LocalSenseiSemanticColors
 import kotlin.math.roundToInt
 
 @Composable
@@ -484,6 +484,7 @@ private fun FlashcardInteractionCard(
     onRate: (FlashcardRating) -> Unit,
     onSpeakAnswer: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val statusBadge = when {
         retryCountInSession > 0 -> "Refuerzo en curso (reintento #$retryCountInSession)"
         question.lastResult == "WRONG" -> "Fallada anteriormente • Prioridad alta"
@@ -524,7 +525,7 @@ private fun FlashcardInteractionCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = when {
                         retryCountInSession > 0 || question.lastResult == "WRONG" -> MaterialTheme.colorScheme.error
-                        question.lastResult == "PARTIAL" -> SenseiGold
+                        question.lastResult == "PARTIAL" -> semantics.gold
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 )
@@ -606,8 +607,8 @@ private fun FlashcardInteractionCard(
                     // 2. Dudé (Gold/Amber)
                     Surface(
                         onClick = { onRate(FlashcardRating.HESITATED) },
-                        color = SenseiGold.copy(alpha = 0.14f),
-                        border = BorderStroke(1.2.dp, SenseiGold),
+                        color = semantics.gold.copy(alpha = 0.14f),
+                        border = BorderStroke(1.2.dp, semantics.gold),
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
                             .weight(1f)
@@ -622,14 +623,14 @@ private fun FlashcardInteractionCard(
                                 text = FlashcardRating.HESITATED.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = SenseiGold,
+                                color = semantics.gold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = hesitatedPreview,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = SenseiGold,
+                                color = semantics.gold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -639,8 +640,8 @@ private fun FlashcardInteractionCard(
                     // 3. La sabía (Emerald +1 Fish)
                     Surface(
                         onClick = { onRate(FlashcardRating.KNEW_IT) },
-                        color = EmeraldMastery.copy(alpha = 0.14f),
-                        border = BorderStroke(1.2.dp, EmeraldMastery),
+                        color = semantics.success.copy(alpha = 0.14f),
+                        border = BorderStroke(1.2.dp, semantics.success),
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier
                             .weight(1f)
@@ -655,14 +656,14 @@ private fun FlashcardInteractionCard(
                                 text = FlashcardRating.KNEW_IT.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = EmeraldMastery,
+                                color = semantics.success,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "$knewPreview • +1 🐟",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = EmeraldMastery,
+                                color = semantics.success,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -689,9 +690,10 @@ private fun StructuredFeedbackCard(
     isLastQuestion: Boolean,
     onSpeakFeedback: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val headerColor = when {
-        feedback.isCorrect -> EmeraldMastery
-        feedback.isPartial -> SenseiGold
+        feedback.isCorrect -> semantics.success
+        feedback.isPartial -> semantics.gold
         else -> MaterialTheme.colorScheme.error
     }
 
@@ -746,7 +748,7 @@ private fun StructuredFeedbackCard(
                     shape = MaterialTheme.shapes.small
                 ) {
                     Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = SenseiGold, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(18.dp))
                         Text(
                             "Nota de rigor: Los materiales indexados no contienen suficiente detalle para validar un dato adicional; no se inventó información.",
                             style = MaterialTheme.typography.bodyMedium
@@ -759,7 +761,7 @@ private fun StructuredFeedbackCard(
                 Text(
                     "Modo local sin conexión: evaluación comparativa por conceptos clave guardados.",
                     style = MaterialTheme.typography.labelSmall,
-                    color = SenseiGold
+                    color = semantics.gold
                 )
             }
 
@@ -774,7 +776,7 @@ private fun StructuredFeedbackCard(
             Text(feedback.whyIsWrong, style = MaterialTheme.typography.bodyLarge)
 
             // (c) Cómo corregirlo
-            Text("(c) Formulación correcta:", style = MaterialTheme.typography.labelLarge, color = EmeraldMastery)
+            Text("(c) Formulación correcta:", style = MaterialTheme.typography.labelLarge, color = semantics.success)
             Text(feedback.howToFix, style = MaterialTheme.typography.bodyLarge)
 
             HorizontalDivider()
@@ -790,7 +792,7 @@ private fun StructuredFeedbackCard(
                 modifier = Modifier.fillMaxWidth()
             )
             if (followUpCheckedMessage != null) {
-                Text(followUpCheckedMessage, style = MaterialTheme.typography.bodyMedium, color = EmeraldMastery)
+                Text(followUpCheckedMessage, style = MaterialTheme.typography.bodyMedium, color = semantics.success)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
@@ -891,6 +893,7 @@ private fun DiagramAndSchemaTab(
     studyState: StudySessionUiState,
     onRequestAiDiagramImage: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(guide.title, style = MaterialTheme.typography.titleLarge)
         Text(guide.conceptSummary, style = MaterialTheme.typography.bodyMedium)
@@ -926,7 +929,7 @@ private fun DiagramAndSchemaTab(
                 Text(
                     studyState.imageGenError,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = SenseiGold
+                    color = semantics.gold
                 )
             }
         }
@@ -969,7 +972,7 @@ private fun DiagramAndSchemaTab(
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(row.aspect, style = MaterialTheme.typography.labelLarge)
                         Text("✗ Error común: ${row.wrongOrCommonMistake}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                        Text("✓ Correcto: ${row.correctConcept}", style = MaterialTheme.typography.bodyMedium, color = EmeraldMastery)
+                        Text("✓ Correcto: ${row.correctConcept}", style = MaterialTheme.typography.bodyMedium, color = semantics.success)
                     }
                 }
             }
@@ -987,6 +990,7 @@ private fun InteractiveVideoPlayerTab(
     onSelectVideoStep: (Int) -> Unit,
     onToggleSpeak: (String, String) -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val steps = guide.videoSteps
     val step = steps.getOrNull(studyState.currentVideoStepIdx) ?: return
 
@@ -1049,7 +1053,7 @@ private fun InteractiveVideoPlayerTab(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Punto de pausa interactivo:", style = MaterialTheme.typography.labelLarge, color = SenseiGold)
+                Text("Punto de pausa interactivo:", style = MaterialTheme.typography.labelLarge, color = semantics.gold)
                 Text(step.checkpointQuestion, style = MaterialTheme.typography.titleMedium)
 
                 step.checkpointOptions.forEachIndexed { idx, opt ->
@@ -1068,7 +1072,7 @@ private fun InteractiveVideoPlayerTab(
                     Text(
                         text = branchMsg,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (ok) EmeraldMastery else SenseiGold
+                        color = if (ok) semantics.success else semantics.gold
                     )
                     if (studyState.currentVideoStepIdx < steps.size - 1) {
                         Button(
@@ -1097,6 +1101,7 @@ private fun SessionCompletedSummaryView(
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val mascot = LocalPenguinMascotState.current
     val mascotActions = LocalPenguinMascotActions.current
     val gradeValue = lessonGradeOutOf10 ?: ((scorePercent / 10f).coerceIn(0f, 10f))
@@ -1132,25 +1137,26 @@ private fun SessionCompletedSummaryView(
                     modifier = Modifier.testTag("completed_penguin_canvas")
                 )
                 Text("Lección completada", style = MaterialTheme.typography.headlineMedium)
+                SeigaihaWaveDivider()
                 Text(
                     text = "Nota: $gradeText ($scorePercent%)",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
-                    color = if (gradeValue >= 7.0f) EmeraldMastery else SenseiGold
+                    color = if (gradeValue >= 7.0f) semantics.success else semantics.gold
                 )
                 Text("$correctCount de $totalQuestions respuestas correctas", style = MaterialTheme.typography.titleMedium)
 
                 if (lessonFishEarned > 0) {
                     Surface(
-                        color = SenseiGold.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, SenseiGold),
+                        color = semantics.gold.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, semantics.gold),
                         shape = MaterialTheme.shapes.small,
                         modifier = Modifier.testTag("lesson_fish_reward_badge")
                     ) {
                         Text(
                             text = "+$lessonFishEarned pescados ganados en esta lección 🐟 (Saldo: ${mascot.fishCount})",
                             style = MaterialTheme.typography.labelLarge,
-                            color = SenseiGold,
+                            color = semantics.gold,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                         )
@@ -1187,7 +1193,7 @@ private fun SessionCompletedSummaryView(
                     Text(
                         "¡Sin temas fallados en esta ronda! Tu retención va sólida.",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = EmeraldMastery
+                        color = semantics.success
                     )
                 }
 
@@ -1257,6 +1263,7 @@ private fun TutorChatPanel(
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val listState = rememberLazyListState()
     LaunchedEffect(studyState.chatMessages.size, studyState.isChatReplying) {
         if (studyState.chatMessages.isNotEmpty()) {
@@ -1342,6 +1349,8 @@ private fun TutorChatPanel(
                 }
             }
         }
+
+        SeigaihaWaveDivider(tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
 
         // Quick study prompt chips
         val quickPrompts = remember(preferences.personality) {
@@ -1447,13 +1456,13 @@ private fun TutorChatPanel(
                                     Text(
                                         text = "Aviso: parte de esta consulta no aparece en tus PDFs actuales.",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = SenseiGold
+                                        color = semantics.gold
                                     )
                                 } else if (msg.usedOfflineFallback) {
                                     Text(
                                         text = "Respuesta local basada en fragmentos guardados (sin conexión).",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = SenseiGold
+                                        color = semantics.gold
                                     )
                                 }
                             }

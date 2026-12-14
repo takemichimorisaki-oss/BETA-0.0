@@ -61,8 +61,9 @@ import com.example.model.StudyPlanDay
 import com.example.model.StudyPlanOverview
 import com.example.model.TopicFlashcardDeckSummary
 import com.example.ui.components.PenguinFishPill
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.components.SeigaihaWaveDivider
+import com.example.ui.components.ToriiGateMotifIcon
+import com.example.ui.theme.LocalSenseiSemanticColors
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -82,6 +83,7 @@ fun StudyPlanScreen(
     onOpenNewTopicDialog: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     var showDatePicker by remember { mutableStateOf(false) }
     var showEditExamTitleDialog by remember { mutableStateOf(false) }
     var addCardForTopic by remember { mutableStateOf<TopicEntity?>(null) }
@@ -165,17 +167,26 @@ fun StudyPlanScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Plan de repaso y examen",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                PenguinFishPill()
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ToriiGateMotifIcon(size = 20.dp)
+                        Text(
+                            text = "Plan de repaso y examen",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    PenguinFishPill()
+                }
+                SeigaihaWaveDivider()
             }
         }
 
@@ -297,7 +308,7 @@ fun StudyPlanScreen(
                 SummaryStatChip(
                     label = "Por repasar hoy",
                     value = "${overview.totalDueCards}",
-                    accent = SenseiGold,
+                    accent = semantics.gold,
                     modifier = Modifier.weight(1f)
                 )
                 SummaryStatChip(
@@ -429,6 +440,7 @@ private fun StudyPlanDayCard(
     onToggleComplete: () -> Unit,
     onStartDay: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     Card(
         modifier = Modifier.fillMaxWidth().testTag("plan_day_${day.dateKey}"),
         colors = CardDefaults.cardColors(
@@ -469,7 +481,7 @@ private fun StudyPlanDayCard(
                     Icon(
                         imageVector = if (day.isCompleted) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                         contentDescription = if (day.isCompleted) "Día completado" else "Marcar día completado",
-                        tint = if (day.isCompleted) EmeraldMastery else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (day.isCompleted) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -522,6 +534,7 @@ private fun TopicDeckCard(
     onReviewDeck: () -> Unit,
     onAddCard: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     Card(
         modifier = Modifier.fillMaxWidth().testTag("topic_deck_card_${deck.topicId}"),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -555,10 +568,10 @@ private fun TopicDeckCard(
                     DeckMiniBadge("Falladas: ${deck.failedCount}", MaterialTheme.colorScheme.error)
                 }
                 if (deck.hesitatedCount > 0) {
-                    DeckMiniBadge("Dudosas: ${deck.hesitatedCount}", SenseiGold)
+                    DeckMiniBadge("Dudosas: ${deck.hesitatedCount}", semantics.gold)
                 }
                 DeckMiniBadge("Pendientes: ${deck.dueNowCount}", MaterialTheme.colorScheme.primary)
-                DeckMiniBadge("Consolidando: ${deck.masteredCount}", EmeraldMastery)
+                DeckMiniBadge("Consolidando: ${deck.masteredCount}", semantics.success)
             }
 
             Row(

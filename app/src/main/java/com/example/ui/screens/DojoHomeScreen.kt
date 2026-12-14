@@ -1,7 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
@@ -25,7 +28,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -68,10 +70,13 @@ import com.example.ui.components.ConnectivityStatusPill
 import com.example.ui.components.LocalPenguinMascotActions
 import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.MultiTopicSelectorRow
+import com.example.ui.components.PaperLanternMotifIcon
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.PenguinMascotCanvas
-import com.example.ui.theme.EmeraldMastery
-import com.example.ui.theme.SenseiGold
+import com.example.ui.components.SakuraBlossomMotifIcon
+import com.example.ui.components.SeigaihaWaveDivider
+import com.example.ui.components.ToriiGateMotifIcon
+import com.example.ui.theme.LocalSenseiSemanticColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -98,6 +103,8 @@ fun DojoHomeScreen(
     onMarkErrorResolved: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -166,38 +173,69 @@ fun DojoHomeScreen(
                             }
                         }
 
-                        Column {
-                            Text(
-                                text = "Sensei Pingüi",
-                                style = MaterialTheme.typography.displaySmall,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "Recuerdo activo sin atajos • ${preferences.personality.title}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToriiGateMotifIcon(size = 28.dp, tint = Color(0xFFFDA4AF))
+                            Column {
+                                Text(
+                                    text = "Sensei Pingüi",
+                                    style = MaterialTheme.typography.displaySmall,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "Dojo de recuerdo activo • ${preferences.personality.title}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFE2E8F0),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Dynamic Color Palette Quick Switcher
+        // Dynamic Japanese Color Palette Quick Switcher with Preview Swatches
         item {
             FilledTonalButton(
                 onClick = onOpenPaletteSheet,
                 modifier = Modifier.fillMaxWidth().testTag("open_palette_sheet_button")
             ) {
-                Icon(Icons.Default.Palette, contentDescription = "Paleta de colores", modifier = Modifier.size(18.dp))
+                SakuraBlossomMotifIcon(size = 18.dp)
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Paleta visual: ${preferences.colorPalette.title}",
+                    text = "Paleta del Dojo: ${preferences.colorPalette.title} (${preferences.colorPalette.subtitleTag})",
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                Spacer(Modifier.width(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(preferences.colorPalette.primaryHex))
+                            .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(preferences.colorPalette.secondaryHex))
+                            .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(preferences.colorPalette.surfacePreviewHex))
+                            .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                    )
+                }
             }
         }
 
@@ -297,7 +335,7 @@ fun DojoHomeScreen(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Surface(
-                                    color = SenseiGold.copy(alpha = 0.16f),
+                                    color = semantics.gold.copy(alpha = 0.16f),
                                     shape = MaterialTheme.shapes.extraSmall
                                 ) {
                                     Row(
@@ -308,14 +346,14 @@ fun DojoHomeScreen(
                                         Icon(
                                             Icons.Default.LocalFireDepartment,
                                             contentDescription = "Racha de estudio",
-                                            tint = SenseiGold,
+                                            tint = semantics.gold,
                                             modifier = Modifier.size(13.dp)
                                         )
                                         Text(
                                             text = "${mascot.studyStreakDays}d",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
-                                            color = SenseiGold
+                                            color = semantics.gold
                                         )
                                     }
                                 }
@@ -337,7 +375,7 @@ fun DojoHomeScreen(
                                     progress = { mascot.hungerLevel / 100f },
                                     modifier = Modifier.weight(1f).height(5.dp)
                                 )
-                                Text("Ánimo ${mascot.happinessLevel}%", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
+                                Text("Ánimo ${mascot.happinessLevel}%", style = MaterialTheme.typography.labelSmall, color = semantics.success)
                             }
                         }
                     }
@@ -465,7 +503,23 @@ fun DojoHomeScreen(
 
         // 4 Study Modes (including Live Oral Exam)
         item {
-            Text("Elige tu entrenamiento", style = MaterialTheme.typography.headlineSmall)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ToriiGateMotifIcon(size = 22.dp)
+                        Text("Elige tu entrenamiento", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    PaperLanternMotifIcon(size = 20.dp)
+                }
+                SeigaihaWaveDivider()
+            }
         }
 
         item {
@@ -590,14 +644,14 @@ fun DojoHomeScreen(
                                 Text(
                                     "Sin temas fallados • ${session.correctCount}/${session.totalQuestions} aciertos",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = EmeraldMastery
+                                    color = semantics.success
                                 )
                             }
                         }
                         Text(
                             "${session.scorePercent}%",
                             style = MaterialTheme.typography.headlineSmall,
-                            color = if (session.scorePercent >= 70) EmeraldMastery else SenseiGold
+                            color = if (session.scorePercent >= 70) semantics.success else semantics.gold
                         )
                     }
                 }
@@ -612,7 +666,7 @@ fun DojoHomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Historial de errores (${errorHistory.count { !it.resolved }} pendientes)", style = MaterialTheme.typography.titleLarge)
-                Text("Local", style = MaterialTheme.typography.labelSmall, color = EmeraldMastery)
+                Text("Local", style = MaterialTheme.typography.labelSmall, color = semantics.success)
             }
         }
 
@@ -684,6 +738,7 @@ private fun ErrorHistoryCard(
     entry: ErrorHistoryEntity,
     onMarkResolved: () -> Unit
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     val dateStr = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(entry.timestamp))
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -702,7 +757,7 @@ private fun ErrorHistoryCard(
                     Icon(
                         imageVector = if (entry.resolved) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
                         contentDescription = null,
-                        tint = if (entry.resolved) EmeraldMastery else MaterialTheme.colorScheme.error,
+                        tint = if (entry.resolved) semantics.success else MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(18.dp)
                     )
                     Text("${entry.topicName} • $dateStr", style = MaterialTheme.typography.labelMedium)
