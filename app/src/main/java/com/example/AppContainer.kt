@@ -19,7 +19,7 @@ class AppContainer(context: Context) {
     val preferences: PreferencesRepository by lazy { PreferencesRepository(appContext) }
     val networkMonitor: NetworkMonitor by lazy { NetworkMonitor(appContext) }
     val aiService: SenseiAiService by lazy { SenseiAiService(appContext) }
-    val liveOralExamManager: LiveOralExamManager by lazy { LiveOralExamManager(appContext) }
+    val liveOralExamManager: LiveOralExamManager by lazy { LiveOralExamManager(appContext, aiService) }
     val pdfVault: PdfVaultManager by lazy { PdfVaultManager(appContext, dao, aiService) }
     val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext) }
     val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }

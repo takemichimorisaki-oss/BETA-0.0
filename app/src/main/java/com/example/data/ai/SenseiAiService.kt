@@ -96,6 +96,17 @@ data class TutorChatReply(
     val usedOfflineFallback: Boolean = false
 )
 
+data class OralWhiteboardAnalysis(
+    val topicTitle: String = "",
+    val hasError: Boolean = false,
+    val studentErrorText: String = "",
+    val correctAnswerText: String = "",
+    val whyExplanation: String = "",
+    val steps: List<String> = emptyList(),
+    val reasoningQuestion: String = "",
+    val missingFromPdfWarning: String? = null
+)
+
 class SenseiAiService(context: Context) {
 
     private val appContext = context.applicationContext
@@ -193,6 +204,22 @@ class SenseiAiService(context: Context) {
                     )
                 )
             )
+        )
+    )
+
+    private val whiteboardSchema = Schema.obj(
+        properties = mapOf(
+            "topicTitle" to Schema.string("Título corto del concepto que se está explicando en este turno"),
+            "hasError" to Schema.boolean("true si el estudiante cometió un error, omitió un dato clave o fue corregido por el tutor"),
+            "studentErrorText" to Schema.string("Qué respondió mal o en qué falló el estudiante; cadena vacía si no hubo error"),
+            "correctAnswerText" to Schema.string("La respuesta correcta exacta según los PDFs; cadena vacía si no aplica"),
+            "whyExplanation" to Schema.string("Explicación breve y clara del porqué esa es la respuesta correcta o por qué falló el estudiante"),
+            "steps" to Schema.array(
+                Schema.string(),
+                "De 2 a 4 pasos claros y ordenados que resumen la explicación en pizarra"
+            ),
+            "reasoningQuestion" to Schema.string("Pregunta final de razonamiento para verificar comprensión profunda (siempre con signo de interrogación)"),
+            "missingFromPdfWarning" to Schema.string("Aviso claro si algo preguntado o mencionado NO aparece en los fragmentos de PDF; cadena vacía si todo está respaldado por los PDFs")
         )
     )
 
@@ -333,6 +360,12 @@ class SenseiAiService(context: Context) {
     }
     private val fallbackVisualModel by lazy {
         createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, visualGuideSchema, maxTokens = 6144)
+    }
+    private val primaryWhiteboardModel by lazy {
+        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, whiteboardSchema, maxTokens = 2048)
+    }
+    private val fallbackWhiteboardModel by lazy {
+        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, whiteboardSchema, maxTokens = 2048)
     }
 
     private val imageModel by lazy {
@@ -793,6 +826,148 @@ class SenseiAiService(context: Context) {
             text = text,
             missingMaterialInfo = !hasPdfEvidence,
             usedOfflineFallback = true
+        )
+    }
+
+    suspend fun analyzeLiveTurnForWhiteboard(
+        studentUtterance: String,
+        tutorUtterance: String,
+        pdfExcerpts: List<String>,
+        topicNames: List<String>,
+        personality: AiPersonality
+    ): OralWhiteboardAnalysis {
+        if (tutorUtterance.isBlank()) return OralWhiteboardAnalysis()
+
+        val pdfBlock = pdfExcerpts.take(8).joinToString("\n") { "- ${it.take(360)}" }
+        val prompt = """
+            Convierte este turno de examen oral en una PIZARRA DE ESTUDIO limpia y precisa en español.
+            Tutor activo: ${personality.characterName}.
+            Temas activos: ${topicNames.joinToString(", ").ifBlank { "Estudio general" }}.
+
+            Última intervención del estudiante:
+            "${studentUtterance.take(600).ifBlank { "(Sin respuesta previa del estudiante / inicio del turno)" }}"
+
+            Explicación hablada del tutor:
+            "${tutorUtterance.take(2400)}"
+
+            Fragmentos reales de los PDFs del estudiante:
+            ${pdfBlock.ifBlank { "(No hay fragmentos de PDF cargados para estos temas.)" }}
+
+            REGLAS OBLIGATORIAS PARA LA PIZARRA:
+            1. steps: extrae de 2 a 4 pasos breves y ordenados de la explicación (sin muletillas ni relleno oral).
+            2. hasError: pon true si el tutor señaló un error, imprecisión o respuesta incompleta del estudiante. Si hasError es true, llena studentErrorText (lo que dijo mal o falló), correctAnswerText (la respuesta correcta exacta) y whyExplanation (por qué está mal y por qué lo otro es correcto). Si hasError es false, deja studentErrorText vacío.
+            3. reasoningQuestion: termina siempre con una pregunta de razonamiento clara que invite al estudiante a justificar o aplicar el concepto.
+            4. missingFromPdfWarning: si el estudiante preguntó algo o el tutor advirtió que algún dato/tema NO aparece en los fragmentos de PDF proporcionados (o si no hay fragmentos cargados), escribe un aviso claro; en caso contrario deja cadena vacía "".
+        """.trimIndent()
+
+        return try {
+            val jsonStr = runWithFallback(primaryWhiteboardModel, fallbackWhiteboardModel, "Estructurar pizarra oral") { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) sb.append(delta)
+                }
+                sb.toString()
+            }
+            if (jsonStr.isBlank()) {
+                return buildLocalWhiteboardAnalysis(studentUtterance, tutorUtterance, topicNames)
+            }
+            val obj = JSONObject(jsonStr.trim())
+            val stepsArray = obj.optJSONArray("steps")
+            val parsedSteps = buildList {
+                if (stepsArray != null) {
+                    for (i in 0 until stepsArray.length()) {
+                        val s = stepsArray.optString(i).trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }
+            val fallbackLocal = buildLocalWhiteboardAnalysis(studentUtterance, tutorUtterance, topicNames)
+            val hasError = obj.optBoolean("hasError", fallbackLocal.hasError)
+            val missingWarn = obj.optString("missingFromPdfWarning", "").trim().ifBlank { null }
+                ?: fallbackLocal.missingFromPdfWarning
+            val reasoning = obj.optString("reasoningQuestion", "").trim()
+                .ifBlank { fallbackLocal.reasoningQuestion }
+
+            OralWhiteboardAnalysis(
+                topicTitle = obj.optString("topicTitle", "").trim().ifBlank { fallbackLocal.topicTitle },
+                hasError = hasError,
+                studentErrorText = if (hasError) {
+                    obj.optString("studentErrorText", "").trim().ifBlank { fallbackLocal.studentErrorText }
+                } else "",
+                correctAnswerText = obj.optString("correctAnswerText", "").trim().ifBlank {
+                    if (hasError) fallbackLocal.correctAnswerText else ""
+                },
+                whyExplanation = obj.optString("whyExplanation", "").trim().ifBlank {
+                    if (hasError) fallbackLocal.whyExplanation else ""
+                },
+                steps = parsedSteps.ifEmpty { fallbackLocal.steps },
+                reasoningQuestion = reasoning,
+                missingFromPdfWarning = missingWarn
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppDiagnosticLogger.warn(TAG, "Análisis de pizarra IA falló; usando extractor local: ${e.message}")
+            buildLocalWhiteboardAnalysis(studentUtterance, tutorUtterance, topicNames)
+        }
+    }
+
+    fun buildLocalWhiteboardAnalysis(
+        studentUtterance: String,
+        tutorUtterance: String,
+        topicNames: List<String>
+    ): OralWhiteboardAnalysis {
+        val sentences = tutorUtterance
+            .replace("\n", " ")
+            .split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 6 }
+
+        val lastQuestion = sentences.lastOrNull { it.endsWith("?") }
+        val explanationSentences = if (lastQuestion != null) {
+            sentences.filterNot { it == lastQuestion }
+        } else {
+            sentences
+        }
+
+        val lowerTutor = tutorUtterance.lowercase()
+        val errorMarkers = listOf(
+            "error", "equivoc", "incorrect", "fallaste", "no es así",
+            "no es cierto", "está mal", "eso está mal", "lo correcto es",
+            "respuesta correcta", "te faltó", "imprecis", "no confundas"
+        )
+        val hasError = studentUtterance.isNotBlank() && errorMarkers.any { it in lowerTutor }
+
+        val missingMarkers = listOf(
+            "no aparece en tus pdf", "no está en tus pdf", "no figura en tus pdf",
+            "no aparece en el pdf", "no se encuentra en el material", "no hay fragmentos",
+            "no aparece en el material"
+        )
+        val missingWarning = if (missingMarkers.any { it in lowerTutor }) {
+            "Aviso: parte de este punto no aparece en tus PDFs cargados. Revisa o sube el documento completo para validarlo."
+        } else null
+
+        val steps = explanationSentences
+            .take(4)
+            .ifEmpty { listOf(tutorUtterance.trim().take(240)) }
+
+        val reasoningQuestion = lastQuestion
+            ?: "Para comprobar tu razonamiento: ¿por qué se cumple esta regla y qué pasaría si cambiara la condición?"
+
+        return OralWhiteboardAnalysis(
+            topicTitle = topicNames.firstOrNull()?.take(42).orEmpty().ifBlank { "Explicación oral" },
+            hasError = hasError,
+            studentErrorText = if (hasError) studentUtterance.trim().take(220) else "",
+            correctAnswerText = if (hasError) explanationSentences.firstOrNull().orEmpty() else "",
+            whyExplanation = if (hasError) {
+                explanationSentences.drop(1).take(2).joinToString(" ").ifBlank {
+                    explanationSentences.firstOrNull().orEmpty()
+                }
+            } else "",
+            steps = steps,
+            reasoningQuestion = reasoningQuestion,
+            missingFromPdfWarning = missingWarning
         )
     }
 
