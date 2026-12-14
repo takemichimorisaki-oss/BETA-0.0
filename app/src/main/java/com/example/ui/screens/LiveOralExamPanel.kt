@@ -141,18 +141,19 @@ fun LiveOralExamPanel(
             PenguinFishPill()
         }
 
-        // Voice selector chips (Toshiro, Sofi, Marco)
+        // Tutor & Voice selector chips (Toshiro, Sofi, Marco)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             TtsVoiceProfile.entries.forEach { voice ->
+                val chipSelected = preferences.voiceProfile == voice
                 FilterChip(
-                    selected = preferences.voiceProfile == voice,
+                    selected = chipSelected,
                     onClick = {
                         onSelectVoiceProfile(voice)
                         if (liveState.isConnected) {
-                            // Reconnect smoothly with the chosen voice
+                            // Reconnect smoothly with the chosen tutor & voice
                             onStopLiveConnection()
                         }
                     },
@@ -196,6 +197,18 @@ fun LiveOralExamPanel(
                     text = "Examen Oral en Vivo • ${preferences.voiceProfile.title}",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = when (preferences.personality) {
+                        com.example.model.AiPersonality.STRICT_DRILL ->
+                            "Toshiro (Nivel ${preferences.profanityIntensity}): regaña el error sin rodeos y explica el porqué y lo correcto según tus PDFs."
+                        com.example.model.AiPersonality.CALM_MENTOR ->
+                            "Sofi: explica paso a paso con ejemplos de tus PDFs y comprueba que entendiste antes de avanzar."
+                        com.example.model.AiPersonality.OPTIMISTIC_COACH ->
+                            "Marco: anima con calma, explica sin prisa y lo explica de otra forma si no entiendes."
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = liveState.statusMessage,

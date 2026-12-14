@@ -73,8 +73,10 @@ import com.example.data.local.PdfWithTopics
 import com.example.data.local.TopicEntity
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.PdfBatchProgress
+import com.example.model.PdfQueueStatus
 import com.example.model.PdfStatus
 import com.example.model.StorageStats
+import com.example.ui.PdfImportQueueItem
 import com.example.ui.PdfViewerState
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.theme.EmeraldMastery
@@ -87,10 +89,14 @@ fun PdfVaultScreen(
     topics: List<TopicEntity>,
     storageStats: StorageStats,
     activeProgress: Map<Long, PdfBatchProgress>,
+    importQueue: List<PdfImportQueueItem>,
     isOnline: Boolean,
     pdfViewerState: PdfViewerState,
-    onImportPdfs: (uris: List<Uri>, topicIds: List<Long>, startPage: Int?, endPage: Int?, useAi: Boolean, replacePdfId: Long?) -> Unit,
+    onImportPdfs: (uris: List<Uri>, topicIds: List<Long>, startPage: Int?, endPage: Int?, useAi: Boolean, createTopicPerPdf: Boolean, replacePdfId: Long?) -> Unit,
     onRetryBatch: (PdfDocumentEntity, Boolean) -> Unit,
+    onRetryQueueItem: (String) -> Unit,
+    onRetryAllPending: () -> Unit,
+    onClearCompletedQueue: () -> Unit,
     onUpdatePdfTopics: (Long, List<Long>) -> Unit,
     onDeletePdf: (PdfDocumentEntity) -> Unit,
     onOpenPdfViewer: (PdfDocumentEntity) -> Unit,
@@ -136,13 +142,14 @@ fun PdfVaultScreen(
             isOnline = isOnline,
             replacingPdf = replaceTargetPdf,
             onOpenNewTopic = onOpenNewTopicDialog,
-            onConfirm = { chosenTopicIds, startP, endP, useAi ->
+            onConfirm = { chosenTopicIds, startP, endP, useAi, createTopicPerPdf ->
                 onImportPdfs(
                     pendingImportUris,
                     chosenTopicIds,
                     startP,
                     endP,
                     useAi,
+                    createTopicPerPdf,
                     replaceTargetPdf?.id
                 )
                 pendingImportUris = emptyList()
@@ -249,14 +256,26 @@ fun PdfVaultScreen(
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Importar PDFs (hasta 50 locales)")
+                        Text("Importar uno o varios PDFs (8+ a la vez)")
                     }
                     Text(
-                        "Se usa el selector nativo de Android (sin permisos invasivos) y se guarda copia segura interna para que no se pierdan si borras Descargas.",
+                        "Selecciona varios PDFs juntos (8 o más): se copian de forma privada, se procesan en cola uno por uno y puedes crear un tema por cada archivo.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
+        }
+
+        if (importQueue.isNotEmpty()) {
+            item {
+                ImportQueueStatusCard(
+                    queue = importQueue,
+                    onRetryItem = onRetryQueueItem,
+                    onRetryAllPending = onRetryAllPending,
+                    onClearCompleted = onClearCompletedQueue,
+                    onOpenLogs = onOpenDiagnosticLogs
+                )
             }
         }
 
@@ -358,7 +377,7 @@ fun PdfVaultScreen(
                             }
                         }
 
-                        // Batch progress or resilient status message
+                        // Batch progress or resilient status / error message
                         if (liveProgress != null) {
                             LinearProgressIndicator(
                                 progress = {
@@ -377,11 +396,26 @@ fun PdfVaultScreen(
                                 progress = { ratio.coerceIn(0f, 1f) },
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Text(
-                                "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (status == PdfStatus.PAUSED_RETRY) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.ERROR) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (status == PdfStatus.LOCAL_TEXT_ONLY) SenseiGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
 
                         // Actions row
@@ -403,7 +437,7 @@ fun PdfVaultScreen(
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Reintentar lote")
+                                    Text("Reintentar")
                                 }
                                 OutlinedButton(
                                     onClick = onOpenDiagnosticLogs,
@@ -441,6 +475,146 @@ fun PdfVaultScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ImportQueueStatusCard(
+    queue: List<PdfImportQueueItem>,
+    onRetryItem: (String) -> Unit,
+    onRetryAllPending: () -> Unit,
+    onClearCompleted: () -> Unit,
+    onOpenLogs: () -> Unit
+) {
+    val failedCount = queue.count { it.status == PdfQueueStatus.FAILED || it.status == PdfQueueStatus.PAUSED }
+    val completedCount = queue.count { it.status == PdfQueueStatus.COMPLETED }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier.fillMaxWidth().testTag("import_queue_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Cola de archivos (${queue.size})",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        "Procesamiento uno por uno • $completedCount listo(s)" +
+                            if (failedCount > 0) " • $failedCount con error/pausa" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (failedCount > 0) {
+                        OutlinedButton(
+                            onClick = onRetryAllPending,
+                            modifier = Modifier.testTag("retry_all_pending_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Reintentar todos")
+                        }
+                    }
+                    if (completedCount > 0) {
+                        TextButton(onClick = onClearCompleted) {
+                            Text("Limpiar listos")
+                        }
+                    }
+                }
+            }
+
+            queue.forEach { item ->
+                val isErrorOrPaused = item.status == PdfQueueStatus.FAILED || item.status == PdfQueueStatus.PAUSED
+                val badgeBg = when (item.status) {
+                    PdfQueueStatus.COMPLETED -> MaterialTheme.colorScheme.primaryContainer
+                    PdfQueueStatus.FAILED, PdfQueueStatus.PAUSED -> MaterialTheme.colorScheme.errorContainer
+                    PdfQueueStatus.RETRYING -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.secondaryContainer
+                }
+                val badgeFg = when (item.status) {
+                    PdfQueueStatus.COMPLETED -> MaterialTheme.colorScheme.onPrimaryContainer
+                    PdfQueueStatus.FAILED, PdfQueueStatus.PAUSED -> MaterialTheme.colorScheme.onErrorContainer
+                    PdfQueueStatus.RETRYING -> MaterialTheme.colorScheme.onTertiaryContainer
+                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth().testTag("queue_item_${item.queueKey}")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = item.fileName,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Surface(color = badgeBg, shape = MaterialTheme.shapes.extraSmall) {
+                                Text(
+                                    text = item.status.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeFg,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+
+                        if (item.status == PdfQueueStatus.COPYING || item.status == PdfQueueStatus.RETRYING) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        } else if (item.status == PdfQueueStatus.PROCESSING) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (item.currentBatch.toFloat() / item.totalBatches.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Text(
+                            text = item.errorMessage ?: item.statusDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isErrorOrPaused) MaterialTheme.colorScheme.error
+                            else if (item.status == PdfQueueStatus.RETRYING) SenseiGold
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (isErrorOrPaused) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = { onRetryItem(item.queueKey) },
+                                    modifier = Modifier.testTag("retry_queue_${item.queueKey}")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reintentar")
+                                }
+                                OutlinedButton(onClick = onOpenLogs) {
+                                    Text("Ver registros")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ImportPdfOptionsDialog(
     uriCount: Int,
@@ -448,10 +622,18 @@ private fun ImportPdfOptionsDialog(
     isOnline: Boolean,
     replacingPdf: PdfDocumentEntity?,
     onOpenNewTopic: () -> Unit,
-    onConfirm: (topicIds: List<Long>, startPage: Int?, endPage: Int?, useAi: Boolean) -> Unit,
+    onConfirm: (topicIds: List<Long>, startPage: Int?, endPage: Int?, useAi: Boolean, createTopicPerPdf: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedTopicIds by remember(topics) { mutableStateOf(topics.firstOrNull()?.let { setOf(it.id) } ?: emptySet()) }
+    var createTopicPerPdf by remember(uriCount, replacingPdf) {
+        mutableStateOf(replacingPdf == null && uriCount > 1)
+    }
+    var selectedTopicIds by remember(topics, createTopicPerPdf) {
+        mutableStateOf(
+            if (createTopicPerPdf) emptySet()
+            else topics.firstOrNull()?.let { setOf(it.id) } ?: emptySet()
+        )
+    }
     var useCustomRange by remember { mutableStateOf(false) }
     var startPageText by remember { mutableStateOf("1") }
     var endPageText by remember { mutableStateOf("") }
@@ -471,15 +653,43 @@ private fun ImportPdfOptionsDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (replacingPdf == null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Crear un tema por cada PDF", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                if (uriCount > 1) "Cada uno de los $uriCount PDFs creará su propio tema independiente."
+                                else "Crea automáticamente un tema con el nombre del archivo.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = createTopicPerPdf,
+                            onCheckedChange = { createTopicPerPdf = it },
+                            modifier = Modifier.testTag("create_topic_per_pdf_switch")
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Asociar a uno o varios temas:", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (createTopicPerPdf) "Temas compartidos extra (opcional):"
+                        else "Asociar a uno o varios temas:",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
                     TextButton(onClick = onOpenNewTopic) { Text("+ Tema") }
                 }
-                if (topics.isEmpty()) {
+                if (topics.isEmpty() && !createTopicPerPdf) {
                     Text(
                         "Se creará automáticamente el tema \"General\" si no eliges uno.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -536,9 +746,9 @@ private fun ImportPdfOptionsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Indexar preguntas con IA (por lotes)", style = MaterialTheme.typography.bodyMedium)
+                        Text("Indexar preguntas con IA (en cola)", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            if (isOnline) "Si falla un lote, se guarda el progreso y se puede reintentar."
+                            if (isOnline) "Si falla un archivo o lote, los demás continúan y podrás reintentar."
                             else "Sin red: se guardará texto local y preguntas base sin conexión.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -552,7 +762,7 @@ private fun ImportPdfOptionsDialog(
             TextButton(onClick = {
                 val startP = if (useCustomRange) startPageText.toIntOrNull() else null
                 val endP = if (useCustomRange) endPageText.toIntOrNull() else null
-                onConfirm(selectedTopicIds.toList(), startP, endP, useAi && isOnline)
+                onConfirm(selectedTopicIds.toList(), startP, endP, useAi && isOnline, createTopicPerPdf)
             }) {
                 Text("Guardar e indexar")
             }

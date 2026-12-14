@@ -31,8 +31,7 @@ data class UserStudyPreferences(
     val autoReadFeedback: Boolean = false,
     val syncVoiceWithPersonality: Boolean = true,
     val lastBackupTimestamp: Long = 0L,
-    val colorPalette: AppColorPalette = AppColorPalette.CYBER_DOJO,
-    val isGuestModeChosen: Boolean = false
+    val colorPalette: AppColorPalette = AppColorPalette.CYBER_DOJO
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -47,7 +46,6 @@ class PreferencesRepository(private val context: Context) {
         val SYNC_VOICE = booleanPreferencesKey("sync_voice")
         val LAST_BACKUP = longPreferencesKey("last_backup")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
-        val GUEST_MODE_CHOSEN = booleanPreferencesKey("guest_mode_chosen")
 
         // Independent Penguin Mascot & Fish Rewards
         val PENGUIN_FISH_COUNT = intPreferencesKey("penguin_fish_count")
@@ -71,8 +69,7 @@ class PreferencesRepository(private val context: Context) {
             autoReadFeedback = prefs[Keys.AUTO_READ_FEEDBACK] ?: false,
             syncVoiceWithPersonality = prefs[Keys.SYNC_VOICE] ?: true,
             lastBackupTimestamp = prefs[Keys.LAST_BACKUP] ?: 0L,
-            colorPalette = AppColorPalette.fromId(prefs[Keys.COLOR_PALETTE] ?: AppColorPalette.CYBER_DOJO.id),
-            isGuestModeChosen = prefs[Keys.GUEST_MODE_CHOSEN] ?: false
+            colorPalette = AppColorPalette.fromId(prefs[Keys.COLOR_PALETTE] ?: AppColorPalette.CYBER_DOJO.id)
         )
     }
 
@@ -134,10 +131,6 @@ class PreferencesRepository(private val context: Context) {
         context.senseiDataStore.edit { it[Keys.COLOR_PALETTE] = palette.id }
     }
 
-    suspend fun setGuestModeChosen(chosen: Boolean) {
-        context.senseiDataStore.edit { it[Keys.GUEST_MODE_CHOSEN] = chosen }
-    }
-
     suspend fun recordBackupTimestamp(timestamp: Long = System.currentTimeMillis()) {
         context.senseiDataStore.edit { it[Keys.LAST_BACKUP] = timestamp }
     }
@@ -196,38 +189,6 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PENGUIN_HAPPINESS] = newHappiness
         }
         return newHappiness
-    }
-
-    suspend fun applyCloudProfilePreferences(
-        paletteId: String,
-        personalityId: String,
-        voiceId: String,
-        fishCount: Int,
-        totalFishEarned: Int,
-        outfitId: String,
-        accessoryId: String,
-        hunger: Int,
-        happiness: Int
-    ) {
-        context.senseiDataStore.edit { prefs ->
-            prefs[Keys.COLOR_PALETTE] = AppColorPalette.fromId(paletteId).id
-            prefs[Keys.PERSONALITY] = AiPersonality.fromId(personalityId).id
-            prefs[Keys.VOICE_PROFILE] = TtsVoiceProfile.fromId(voiceId).id
-            val localTotal = (prefs[Keys.PENGUIN_TOTAL_FISH] ?: 5).coerceAtLeast(0)
-            // Keep whichever mascot progression is further along so local work is never overwritten
-            if (totalFishEarned > localTotal) {
-                prefs[Keys.PENGUIN_FISH_COUNT] = fishCount.coerceAtLeast(0)
-                prefs[Keys.PENGUIN_TOTAL_FISH] = totalFishEarned.coerceAtLeast(0)
-                prefs[Keys.PENGUIN_OUTFIT] = PenguinOutfit.fromId(outfitId).id
-                prefs[Keys.PENGUIN_ACCESSORY] = PenguinAccessory.fromId(accessoryId).id
-                val unlockedO = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) + PenguinOutfit.CLASSIC_DOJO.id + outfitId
-                val unlockedA = (prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] ?: emptySet()) + PenguinAccessory.NONE.id + accessoryId
-                prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] = unlockedO
-                prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] = unlockedA
-                prefs[Keys.PENGUIN_HUNGER] = hunger.coerceIn(0, 100)
-                prefs[Keys.PENGUIN_HAPPINESS] = happiness.coerceIn(0, 100)
-            }
-        }
     }
 
     suspend fun buyOrEquipOutfit(outfit: PenguinOutfit): Result<Boolean> {

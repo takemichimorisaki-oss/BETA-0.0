@@ -19,23 +19,26 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,10 +56,14 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +71,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ai.LiveOralExamUiState
 import com.example.data.local.TopicEntity
@@ -110,6 +118,11 @@ fun StudySessionScreen(
     onSendLiveNudge: (String) -> Unit,
     onRecordLiveOralTurn: (Boolean) -> Unit,
     onFinishLiveOralExam: () -> Unit,
+    onSelectTutorPersonality: (AiPersonality) -> Unit,
+    onUpdateChatInput: (String) -> Unit,
+    onSendChatMessage: (String?) -> Unit,
+    onClearTutorChat: () -> Unit,
+    onAskTutorAboutCurrentQuestion: () -> Unit,
     onOpenPersonalitySheet: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onRetryFailedTopics: (Set<Long>) -> Unit,
@@ -138,6 +151,25 @@ fun StudySessionScreen(
             failedTopicsSummary = summary.failedTopicsSummary,
             failedTopicIds = studyState.failedTopicIdsInSession,
             onRetryFailedTopics = onRetryFailedTopics,
+            onExitSession = onExitSession,
+            modifier = modifier
+        )
+        return
+    }
+
+    if (studyState.mode == StudyMode.TUTOR_CHAT) {
+        TutorChatPanel(
+            studyState = studyState,
+            preferences = preferences,
+            isOnline = isOnline,
+            ttsActiveMessageId = ttsActiveMessageId,
+            onSelectTutor = onSelectTutorPersonality,
+            onUpdateChatInput = onUpdateChatInput,
+            onSendChatMessage = onSendChatMessage,
+            onClearChat = onClearTutorChat,
+            onToggleSpeak = onToggleSpeak,
+            onOpenPersonalitySheet = onOpenPersonalitySheet,
+            onOpenConnectivityDialog = onOpenConnectivityDialog,
             onExitSession = onExitSession,
             modifier = modifier
         )
@@ -376,7 +408,7 @@ fun StudySessionScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text("Sensei Pingüi evaluando...")
                                 } else {
-                                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text("Evaluar respuesta")
                                 }
@@ -399,9 +431,14 @@ fun StudySessionScreen(
                         onUpdateFollowUp = onUpdateFollowUp,
                         onSubmitFollowUp = onSubmitFollowUp,
                         onNextQuestion = onNextQuestion,
+                        onAskInChat = onAskTutorAboutCurrentQuestion,
                         isLastQuestion = studyState.currentIndex >= studyState.questions.size - 1,
                         onSpeakFeedback = {
-                            val txt = "${fb.senseiComment}. Qué está mal: ${fb.whatIsWrong}. Por qué: ${fb.whyIsWrong}. Cómo corregirlo: ${fb.howToFix}. Pregunta de seguimiento: ${fb.followUpQuestion}"
+                            val txt = if (fb.isCorrect) {
+                                "${fb.senseiComment}. ${fb.whyIsWrong}. ${fb.followUpQuestion}"
+                            } else {
+                                "${fb.senseiComment}. Qué falló: ${fb.whatIsWrong}. Por qué: ${fb.whyIsWrong}. Corrección: ${fb.howToFix}. ${fb.followUpQuestion}"
+                            }
                             onToggleSpeak("feedback_${question.id}", txt)
                         }
                     )
@@ -478,6 +515,7 @@ private fun StructuredFeedbackCard(
     onUpdateFollowUp: (String) -> Unit,
     onSubmitFollowUp: () -> Unit,
     onNextQuestion: () -> Unit,
+    onAskInChat: () -> Unit,
     isLastQuestion: Boolean,
     onSpeakFeedback: () -> Unit
 ) {
@@ -599,6 +637,14 @@ private fun StructuredFeedbackCard(
                     Spacer(Modifier.width(4.dp))
                     Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                 }
+            }
+            OutlinedButton(
+                onClick = onAskInChat,
+                modifier = Modifier.fillMaxWidth().testTag("ask_tutor_in_chat_button")
+            ) {
+                Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Preguntar duda a ${personality.characterName} en Chat")
             }
         }
     }
@@ -970,3 +1016,268 @@ private fun EmptyStudyLaunchState(
         }
     }
 }
+
+@Composable
+private fun TutorChatPanel(
+    studyState: StudySessionUiState,
+    preferences: UserStudyPreferences,
+    isOnline: Boolean,
+    ttsActiveMessageId: String?,
+    onSelectTutor: (AiPersonality) -> Unit,
+    onUpdateChatInput: (String) -> Unit,
+    onSendChatMessage: (String?) -> Unit,
+    onClearChat: () -> Unit,
+    onToggleSpeak: (String, String) -> Unit,
+    onOpenPersonalitySheet: () -> Unit,
+    onOpenConnectivityDialog: () -> Unit,
+    onExitSession: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(studyState.chatMessages.size, studyState.isChatReplying) {
+        if (studyState.chatMessages.isNotEmpty()) {
+            listState.animateScrollToItem(studyState.chatMessages.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Header row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = onExitSession) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir", modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Salir")
+            }
+            ConnectivityStatusPill(isOnline = isOnline, onClick = onOpenConnectivityDialog)
+            PenguinFishPill()
+        }
+
+        // Tutor switcher chips (switches both personality + voice cleanly)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AiPersonality.entries.forEach { persona ->
+                FilterChip(
+                    selected = preferences.personality == persona,
+                    onClick = { onSelectTutor(persona) },
+                    label = { Text(persona.characterName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { CharacterAvatarBadge(personality = persona, size = 20.dp) },
+                    modifier = Modifier.weight(1f).testTag("chat_tutor_${persona.id}")
+                )
+            }
+        }
+
+        // Active tutor + PDF context summary bar
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                CharacterAvatarBadge(personality = preferences.personality, size = 40.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = preferences.personality.title,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = buildString {
+                            if (preferences.personality == AiPersonality.STRICT_DRILL) {
+                                append("Intensidad nivel ${preferences.profanityIntensity} • ")
+                            }
+                            append(studyState.activePdfContextSummary.ifBlank { "PDFs del temario seleccionado" })
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (preferences.personality == AiPersonality.STRICT_DRILL) {
+                    OutlinedButton(onClick = onOpenPersonalitySheet) {
+                        Text("Nivel ${preferences.profanityIntensity}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                IconButton(onClick = onClearChat) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Reiniciar conversación")
+                }
+            }
+        }
+
+        // Quick study prompt chips
+        val quickPrompts = remember(preferences.personality) {
+            when (preferences.personality) {
+                AiPersonality.STRICT_DRILL -> listOf(
+                    "Ponme a prueba con una pregunta difícil de mis PDFs",
+                    "Resume lo esencial sin rodeos",
+                    "¿Qué parte suele fallarse más en mis PDFs?"
+                )
+                AiPersonality.CALM_MENTOR -> listOf(
+                    "Explícamelo paso a paso con un ejemplo",
+                    "Compruebo si lo entendí: hazme una pregunta",
+                    "Resume las ideas clave de mis PDFs"
+                )
+                AiPersonality.OPTIMISTIC_COACH -> listOf(
+                    "Explícamelo de otra forma más sencilla",
+                    "Dame una analogía basada en mis PDFs",
+                    "Repasemos los puntos clave sin prisa"
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            quickPrompts.forEach { suggestion ->
+                FilterChip(
+                    selected = false,
+                    onClick = { onSendChatMessage(suggestion) },
+                    enabled = !studyState.isChatReplying,
+                    label = { Text(suggestion, style = MaterialTheme.typography.labelMedium) }
+                )
+            }
+        }
+
+        // Messages list
+        Card(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().testTag("tutor_chat_messages")
+            ) {
+                items(studyState.chatMessages, key = { it.id }) { msg ->
+                    if (msg.isUser) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth(0.86f)
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = "Tú",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(msg.text, style = MaterialTheme.typography.bodyLarge)
+                                }
+                            }
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CharacterAvatarBadge(personality = msg.personality, size = 30.dp)
+                                        Text(
+                                            text = msg.speakerName,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    SpeakMessageButton(
+                                        messageId = msg.id,
+                                        activeMessageId = ttsActiveMessageId,
+                                        label = "Escuchar",
+                                        onToggleSpeak = { onToggleSpeak(msg.id, msg.text) }
+                                    )
+                                }
+                                Text(msg.text, style = MaterialTheme.typography.bodyLarge)
+                                if (msg.missingMaterialInfo) {
+                                    Text(
+                                        text = "Aviso: parte de esta consulta no aparece en tus PDFs actuales.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SenseiGold
+                                    )
+                                } else if (msg.usedOfflineFallback) {
+                                    Text(
+                                        text = "Respuesta local basada en fragmentos guardados (sin conexión).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SenseiGold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (studyState.isChatReplying) {
+                    item {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(4.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                "${preferences.personality.characterName} está revisando tus PDFs...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Composer bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = studyState.chatInput,
+                onValueChange = onUpdateChatInput,
+                placeholder = { Text("Pregunta sobre tus PDFs o pon a prueba tu idea...") },
+                minLines = 1,
+                maxLines = 4,
+                enabled = !studyState.isChatReplying,
+                modifier = Modifier.weight(1f).testTag("tutor_chat_input")
+            )
+            Button(
+                onClick = { onSendChatMessage(null) },
+                enabled = studyState.chatInput.isNotBlank() && !studyState.isChatReplying,
+                modifier = Modifier.testTag("tutor_chat_send_button")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar mensaje", modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+

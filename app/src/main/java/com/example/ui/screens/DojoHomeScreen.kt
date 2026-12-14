@@ -17,11 +17,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -58,7 +58,6 @@ import com.example.data.local.ErrorHistoryEntity
 import com.example.data.local.StudySessionEntity
 import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
-import com.example.model.AuthUserState
 import com.example.model.StorageStats
 import com.example.model.StudyMode
 import com.example.ui.components.CharacterAvatarBadge
@@ -80,7 +79,6 @@ fun DojoHomeScreen(
     selectedTopicIds: Set<Long>,
     storageStats: StorageStats,
     preferences: UserStudyPreferences,
-    authState: AuthUserState,
     errorHistory: List<ErrorHistoryEntity>,
     recentSessions: List<StudySessionEntity>,
     isOnline: Boolean,
@@ -90,7 +88,6 @@ fun DojoHomeScreen(
     onStartStudyMode: (StudyMode) -> Unit,
     onOpenPersonalitySheet: () -> Unit,
     onOpenPaletteSheet: () -> Unit,
-    onOpenAccountActions: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onOpenLibraryTab: () -> Unit,
     onMarkErrorResolved: (Long) -> Unit,
@@ -183,37 +180,19 @@ fun DojoHomeScreen(
             }
         }
 
-        // Account & Dynamic Color Palette Bar
+        // Dynamic Color Palette Quick Switcher
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            FilledTonalButton(
+                onClick = onOpenPaletteSheet,
+                modifier = Modifier.fillMaxWidth().testTag("open_palette_sheet_button")
             ) {
-                OutlinedButton(
-                    onClick = onOpenAccountActions,
-                    modifier = Modifier.weight(1f).testTag("home_account_button")
-                ) {
-                    Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (authState.isSignedIn) authState.displayName else "Invitado (Local)",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                FilledTonalButton(
-                    onClick = onOpenPaletteSheet,
-                    modifier = Modifier.testTag("open_palette_sheet_button")
-                ) {
-                    Icon(Icons.Default.Palette, contentDescription = "Paleta de colores", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = preferences.colorPalette.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Icon(Icons.Default.Palette, contentDescription = "Paleta de colores", modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Paleta visual: ${preferences.colorPalette.title}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 
@@ -385,6 +364,16 @@ fun DojoHomeScreen(
                     primary = true,
                     testTag = "launch_live_oral_exam",
                     onClick = { onStartStudyMode(StudyMode.LIVE_ORAL_EXAM) }
+                )
+                StudyModeLaunchCard(
+                    title = StudyMode.TUTOR_CHAT.title,
+                    description = StudyMode.TUTOR_CHAT.description,
+                    badge = "${preferences.personality.characterName} • PDF + Voz",
+                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                    icon = Icons.Default.Forum,
+                    primary = false,
+                    testTag = "launch_tutor_chat",
+                    onClick = { onStartStudyMode(StudyMode.TUTOR_CHAT) }
                 )
                 StudyModeLaunchCard(
                     title = StudyMode.ACTIVE_STUDY.title,

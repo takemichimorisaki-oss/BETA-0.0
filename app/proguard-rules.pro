@@ -10,18 +10,12 @@
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 
-# Keep Firebase AI Logic, App Check, Auth, Firestore, Credential Manager & Google Services types
+# Keep Firebase AI Logic, App Check & Google Services types
 -keep class com.google.firebase.ai.** { *; }
 -keep class com.google.firebase.appcheck.** { *; }
--keep class com.google.firebase.auth.** { *; }
--keep class com.google.firebase.firestore.** { *; }
 -keep class com.google.firebase.FirebaseApp { *; }
 -keepnames class com.google.firebase.** { *; }
--keep class androidx.credentials.** { *; }
--keep class com.google.android.libraries.identity.googleid.** { *; }
--keep @androidx.annotation.Keep class * { *; }
--keepclassmembers class com.example.data.remote.** { *; }
--keepclassmembers class * implements com.google.firebase.components.ComponentRegistrar {
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
     <init>();
 }
 

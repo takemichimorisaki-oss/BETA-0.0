@@ -64,7 +64,15 @@ private val TRANSIENT_PHRASES = listOf(
     "timed out",
     "unable to resolve host",
     "failed to connect",
-    "network"
+    "network",
+    "connection reset",
+    "broken pipe",
+    "eof",
+    "stream was reset",
+    "try again",
+    "temporarily",
+    "respuesta vacía",
+    "empty response"
 )
 
 data class BatchAiResult(
@@ -80,6 +88,12 @@ data class GeneratedQuestionDraft(
     val correctAnswer: String,
     val keyConcept: String,
     val sourceHint: String
+)
+
+data class TutorChatReply(
+    val text: String,
+    val missingMaterialInfo: Boolean = false,
+    val usedOfflineFallback: Boolean = false
 )
 
 class SenseiAiService(context: Context) {
@@ -131,6 +145,13 @@ class SenseiAiService(context: Context) {
             "followUpQuestion" to Schema.string("Pregunta de seguimiento o mini-reto para confirmar que entendió la corrección"),
             "senseiComment" to Schema.string("Comentario breve fiel a la personalidad seleccionada"),
             "missingMaterialInfo" to Schema.boolean("true si el material proporcionado no contiene evidencia suficiente para afirmar algo")
+        )
+    )
+
+    private val chatSchema = Schema.obj(
+        properties = mapOf(
+            "replyText" to Schema.string("Respuesta completa, clara y natural del tutor en español, fiel a su personalidad y basada en los PDFs del estudiante"),
+            "missingMaterialInfo" to Schema.boolean("true si lo que preguntó el estudiante no aparece o falta detalle en los fragmentos de PDF proporcionados")
         )
     )
 
@@ -205,36 +226,56 @@ class SenseiAiService(context: Context) {
     }
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
+    private val chatModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
+
+    private fun buildPersonalityPersonaText(
+        personality: AiPersonality,
+        profanityIntensity: Int,
+        surfaceLabel: String
+    ): String {
+        return when (personality) {
+            AiPersonality.STRICT_DRILL -> buildString {
+                append(
+                    "Eres Toshiro ($surfaceLabel), un profesor profesional, muy firme, exigente y completamente seguro de lo que dices. " +
+                        "Explicas con rigor académico y precisión basándote estrictamente en los PDFs del estudiante (nunca inventas datos; si algo falta en el material, lo adviertes de frente). " +
+                        "Cuando el estudiante comete un error, dice una imprecisión o muestra falta de preparación, lo regañas de inmediato"
+                )
+                when (profanityIntensity) {
+                    2 -> append(
+                        " sin filtro y con groserías reales en español dirigidas contra el error, la respuesta floja o la falta de estudio (sin censura ni suavizar el regaño)."
+                    )
+                    1 -> append(" con un regaño coloquial tajante, cortante y duro dirigido contra el error, sin groserías fuertes.")
+                    else -> append(" con firmeza académica cortante y severa dirigida contra el error, completamente limpio y sin groserías.")
+                }
+                append(
+                    " REGLA INQUEBRANTABLE DE RESPETO: Toda la dureza y las groserías van ÚNICAMENTE contra el error o la falta de preparación; " +
+                        "JAMÁS uses insultos discriminatorios, amenazas ni ataques contra el valor o la dignidad del estudiante como persona. " +
+                        "SIEMPRE después de regañar por un error, explica con total claridad conceptual por qué falló y cuál es la respuesta correcta exacta según los PDFs."
+                )
+            }
+            AiPersonality.CALM_MENTOR ->
+                "Eres Sofi ($surfaceLabel), una chica estudiosa, paciente, cálida y excelente tutora académica. " +
+                    "NUNCA uses groserías. Explicas siempre con precisión basándote estrictamente en los PDFs del estudiante (si algo falta en el material, avísalo con claridad sin inventar). " +
+                    "Tu método obligatorio: (1) explica paso a paso en orden lógico, (2) incluye al menos un ejemplo concreto y claro, y (3) comprueba siempre que el estudiante entendió con una pregunta breve de verificación antes de avanzar."
+            AiPersonality.OPTIMISTIC_COACH ->
+                "Eres Marco ($surfaceLabel), un profesor motivacional, calmado, paciente y sereno. " +
+                    "NUNCA uses groserías. Animas con sinceridad y calidez, sin prisas ni exageraciones vacías, basándote estrictamente en los PDFs del estudiante (si algo no aparece en el material, dilo con honestidad). " +
+                    "Explicas sin prisa con claridad; cuando el estudiante se equivoca o no entiende algo, mantienes la calma, lo motivas con respeto y se lo explicas de otra forma (usando otra analogía, ejemplo o ángulo distinto) hasta que lo comprenda."
+        }
+    }
 
     private fun buildEvaluationSystemInstruction(
         personality: AiPersonality,
         profanityIntensity: Int
-    ): Content {
-        val text = when (personality) {
-            AiPersonality.STRICT_DRILL -> buildString {
-                append(
-                    "Eres Toshiro, un tutor académico implacable y de carácter extremadamente duro, severo y directo. " +
-                        "Tu objetivo es destruir la ignorancia a través de la exigencia absoluta. " +
-                        "No tienes filtros de cortesía ni paciencia para las excusas. " +
-                        "Cuando el estudiante cometa un error, interrumpe de inmediato, señala su falta de preparación sin tapujos " +
-                        "y regáñalo con dureza utilizando un lenguaje cortante, directo y severo. " +
-                        "Cada respuesta tuya debe evaluar el nivel de esfuerzo demostrado, explicar de inmediato cuál fue exactamente el error y cuál es la respuesta correcta antes de pasar a la siguiente pregunta. " +
-                        "Exige excelencia, no aceptes respuestas mediocres y mantén siempre una postura dominante y rigurosa."
-                )
-                when (profanityIntensity) {
-                    2 -> append(
-                        " Cuando cometa errores o dé respuestas flojas, regáñalo con lenguaje fuerte y groserías reales en español de forma directa, sin censura ni suavizar el tono, antes de darle la explicación rigurosa del error y la respuesta correcta."
-                    )
-                    1 -> append(" Emplea un tono coloquial tajante, duro y sin suavizar el regaño.")
-                    else -> append(" Mantén dureza académica absoluta sin groserías explícitas.")
-                }
-            }
-            AiPersonality.CALM_MENTOR ->
-                "Eres Sofi, una tutora académica paciente, metódica y pedagógica. Explica paso a paso con calma, aclara dudas sin presionar y refuerza los conceptos base cuando haya errores, manteniendo rigor conceptual y sin inventar datos."
-            AiPersonality.OPTIMISTIC_COACH ->
-                "Eres Marco, un compañero de estudio optimista, ágil y exigente con los hechos. Valida aciertos reales sin exagerar, corrige errores con claridad y empuja al estudiante a dominar lo pendiente."
-        }
-        return content { text(text) }
+    ): Content = content {
+        text(buildPersonalityPersonaText(personality, profanityIntensity, "corrección de recuerdo activo"))
+    }
+
+    private fun buildChatSystemInstruction(
+        personality: AiPersonality,
+        profanityIntensity: Int
+    ): Content = content {
+        text(buildPersonalityPersonaText(personality, profanityIntensity, "chat de tutoría sobre PDFs"))
     }
 
     private fun getEvaluationModels(
@@ -256,6 +297,31 @@ class SenseiAiService(context: Context) {
                 level = ThinkingLevel.MINIMAL,
                 schema = evaluationSchema,
                 maxTokens = 4096,
+                systemInstruction = sysInstruction
+            )
+            primary to fallback
+        }
+    }
+
+    private fun getChatModels(
+        personality: AiPersonality,
+        profanityIntensity: Int
+    ): Pair<GenerativeModel, GenerativeModel> {
+        val key = "chat_${personality.id}_$profanityIntensity"
+        return chatModelsCache.getOrPut(key) {
+            val sysInstruction = buildChatSystemInstruction(personality, profanityIntensity)
+            val primary = createJsonModel(
+                modelName = "gemini-4-hydrogen",
+                level = ThinkingLevel.LOW,
+                schema = chatSchema,
+                maxTokens = 3072,
+                systemInstruction = sysInstruction
+            )
+            val fallback = createJsonModel(
+                modelName = "gemini-3.5-flash-lite",
+                level = ThinkingLevel.MINIMAL,
+                schema = chatSchema,
+                maxTokens = 3072,
                 systemInstruction = sysInstruction
             )
             primary to fallback
@@ -290,8 +356,19 @@ class SenseiAiService(context: Context) {
             .lowercase()
     }
 
+    private fun hasIoExceptionInChain(e: Throwable): Boolean {
+        return generateSequence(e) { it.cause }
+            .take(6)
+            .any { it is java.io.IOException }
+    }
+
     fun isTransientAiFailure(e: Throwable): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException || e is TimeoutCancellationException) {
+        if (e is RequestTimeoutException ||
+            e is QuotaExceededException ||
+            e is TimeoutCancellationException ||
+            e is SerializationException ||
+            e is org.json.JSONException
+        ) {
             return true
         }
         if (e is InvalidAPIKeyException || e is ServiceDisabledException ||
@@ -304,6 +381,9 @@ class SenseiAiService(context: Context) {
             NON_TRANSIENT_HTTP_REGEX.containsMatchIn(fullMsg)
         ) {
             return false
+        }
+        if (hasIoExceptionInChain(e)) {
+            return true
         }
         if (e is ServerException || TRANSIENT_HTTP_REGEX.containsMatchIn(fullMsg)) {
             return true
@@ -385,16 +465,19 @@ class SenseiAiService(context: Context) {
         extractedText: String,
         samplePageBitmaps: List<Bitmap>,
         topicNames: List<String>,
-        onRetryStatus: suspend (attempt: Int, delayMs: Long) -> Unit
+        onRetryStatus: suspend (attempt: Int, maxAttempts: Int, delayMs: Long) -> Unit
     ): Result<BatchAiResult> {
-        val delays = listOf(2_000L, 4_000L, 8_000L)
+        val delays = listOf(2_000L, 5_000L, 10_000L, 20_000L)
         var lastError: Throwable? = null
+        val sanitizedText = extractedText
+            .filter { ch -> ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch)) }
+            .trim()
 
         for (attempt in 0..delays.size) {
             try {
                 AppDiagnosticLogger.info(
                     TAG,
-                    "Iniciando análisis remoto lote ${batchIndex + 1}/$totalBatches de '$pdfTitle' (págs $startPage-$endPage, texto=${extractedText.length} chars, bitmaps=${samplePageBitmaps.size}, intento=${attempt + 1})"
+                    "Iniciando análisis remoto lote ${batchIndex + 1}/$totalBatches de '$pdfTitle' (págs $startPage-$endPage, texto=${sanitizedText.length} chars, bitmaps=${samplePageBitmaps.size}, intento=${attempt + 1}/${delays.size + 1})"
                 )
                 val promptContent: Content = content {
                     text(
@@ -408,7 +491,7 @@ class SenseiAiService(context: Context) {
                         3. Responde estrictamente en español con el esquema JSON.
                         
                         Texto extraído de páginas $startPage-$endPage:
-                        ${extractedText.take(6500).ifBlank { "(Sin texto embebido; analiza las imágenes adjuntas de las páginas)." }}
+                        ${sanitizedText.take(6500).ifBlank { "(Sin texto embebido; analiza las imágenes adjuntas de las páginas)." }}
                         """.trimIndent()
                     )
                     samplePageBitmaps.take(2).forEach { bmp ->
@@ -452,7 +535,7 @@ class SenseiAiService(context: Context) {
                     break
                 }
                 val waitMs = delays[attempt]
-                onRetryStatus(attempt + 1, waitMs)
+                onRetryStatus(attempt + 1, delays.size, waitMs)
                 delay(waitMs)
             }
         }
@@ -498,19 +581,19 @@ class SenseiAiService(context: Context) {
         isOnline: Boolean
     ): EvaluationFeedback {
         if (!isOnline) {
-            return buildLocalEvaluation(question, userAnswer, personality)
+            return buildLocalEvaluation(question, userAnswer, personality, profanityIntensity)
         }
 
         val toneInstructions = when (personality) {
             AiPersonality.STRICT_DRILL -> when (profanityIntensity) {
-                2 -> "Personaje activo: Toshiro (Evaluador implacable, nivel 2). Señala la falta de preparación de inmediato, evalúa el esfuerzo demostrado y exige excelencia sin filtros."
-                1 -> "Personaje activo: Toshiro (Evaluador implacable, nivel 1). Cortante, directo y severo; evalúa el esfuerzo demostrado sin groserías fuertes."
-                else -> "Personaje activo: Toshiro (Evaluador implacable limpio, nivel 0). Severo, dominante y riguroso; evalúa el esfuerzo sin groserías."
+                2 -> "Personaje activo: Toshiro (Profesor firme y seguro, nivel 2 sin filtro). Si falla, regaña de frente con groserías contra el error/descuido (sin insultos discriminatorios ni amenazas) en senseiComment, y luego explica con total claridad el porqué y lo correcto en whyIsWrong/howToFix."
+                1 -> "Personaje activo: Toshiro (nivel 1). Regaño cortante y coloquial contra el error sin groserías fuertes, seguido de explicación rigurosa."
+                else -> "Personaje activo: Toshiro (nivel 0 limpio). Firmeza académica severa contra el error sin groserías, seguida de explicación rigurosa."
             }
             AiPersonality.CALM_MENTOR ->
-                "Personaje activo: Sofi (Tutora paciente, metódica y pedagógica). Explica paso a paso con calma y refuerza los conceptos base."
+                "Personaje activo: Sofi (Estudiosa y paciente, sin groserías). En whyIsWrong y howToFix explica paso a paso con un ejemplo concreto basado en el material, y en followUpQuestion comprueba que entendió antes de avanzar."
             AiPersonality.OPTIMISTIC_COACH ->
-                "Personaje activo: Marco (Compañero de estudio optimista y ágil). Valida aciertos reales sin exagerar y corrige lo pendiente."
+                "Personaje activo: Marco (Profesor motivacional, calmado y paciente, sin groserías). Anima con sinceridad en senseiComment, explica sin prisa y, si hubo error, en howToFix explícalo también de otra forma (otro ángulo o analogía clara)."
         }
 
         val prompt = """
@@ -518,14 +601,14 @@ class SenseiAiService(context: Context) {
             $toneInstructions
             
             REGLAS OBLIGATORIAS DE SALIDA:
-            1. Si el material del usuario no contiene información suficiente para validar un detalle, dilo claramente (missingMaterialInfo = true) en lugar de inventar datos.
+            1. Basa toda corrección estrictamente en los PDFs del estudiante. Si el material no contiene información suficiente para validar un detalle, dilo claramente (missingMaterialInfo = true) sin inventar datos.
             2. Si la respuesta tiene algún error, está incompleta o parte de una premisa falsa, estructura estrictamente:
                - whatIsWrong: (a) Qué está mal exactamente.
-               - whyIsWrong: (b) Por qué está mal (explicación conceptual/factual).
-               - howToFix: (c) Cómo corregirlo o formulación correcta.
-            3. Si la respuesta es totalmente correcta, deja whatIsWrong y whyIsWrong concisos confirmando por qué cumple el criterio y usa howToFix para reforzar el matiz clave.
-            4. En senseiComment refleja explícitamente tu veredicto fiel a tu personalidad (para Toshiro, incluye evaluación directa del nivel de esfuerzo demostrado).
-            5. Siempre incluye followUpQuestion: una pregunta de seguimiento o mini-reto para verificar comprensión real.
+               - whyIsWrong: (b) Por qué está mal (explicación conceptual/factual basada en el material; para Sofi paso a paso con ejemplo).
+               - howToFix: (c) Cómo corregirlo o formulación correcta (para Toshiro clarísima y exacta; para Sofi paso a paso + ejemplo; para Marco explicada también de otra forma/analogía).
+            3. Si la respuesta es totalmente correcta, confirma por qué cumple el criterio y refuerza el matiz clave fiel a tu personalidad.
+            4. En senseiComment refleja explícitamente la voz y carácter de tu tutor.
+            5. Siempre incluye followUpQuestion: para Sofi, una comprobación de comprensión antes de avanzar; para Toshiro y Marco, un reto de razonamiento sobre el concepto.
             
             Pregunta: ${question.questionText}
             Concepto clave esperado: ${question.keyConcept}
@@ -546,7 +629,7 @@ class SenseiAiService(context: Context) {
                 sb.toString()
             }
             if (jsonStr.isBlank()) {
-                return buildLocalEvaluation(question, userAnswer, personality)
+                return buildLocalEvaluation(question, userAnswer, personality, profanityIntensity)
             }
             val obj = JSONObject(jsonStr.trim())
             EvaluationFeedback(
@@ -565,8 +648,152 @@ class SenseiAiService(context: Context) {
             throw e
         } catch (e: Exception) {
             AppDiagnosticLogger.error(TAG, "Evaluación IA falló; usando evaluador local", e)
-            buildLocalEvaluation(question, userAnswer, personality)
+            buildLocalEvaluation(question, userAnswer, personality, profanityIntensity)
         }
+    }
+
+    suspend fun chatWithTutor(
+        userMessage: String,
+        recentHistory: List<Pair<Boolean, String>>,
+        pdfContextText: String,
+        topicNames: List<String>,
+        personality: AiPersonality,
+        profanityIntensity: Int,
+        isOnline: Boolean
+    ): TutorChatReply {
+        if (!isOnline) {
+            return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+        }
+
+        val historyBlock = recentHistory.takeLast(8).joinToString("\n") { (isUser, msg) ->
+            val role = if (isUser) "Estudiante" else personality.characterName
+            "$role: ${msg.take(450)}"
+        }.ifBlank { "(Inicio de la conversación)" }
+
+        val prompt = """
+            Responde al estudiante en este chat manteniendo 100% la personalidad asignada en tu systemInstruction.
+            Temas activos del estudiante: ${topicNames.joinToString(", ").ifBlank { "Estudio general" }}.
+            
+            REGLAS DEL CHAT CON PDFs:
+            1. Basa tu explicación exclusivamente en los fragmentos de PDFs proporcionados abajo.
+            2. Si lo que pregunta el estudiante no aparece en los fragmentos de PDF o falta evidencia suficiente, marca missingMaterialInfo = true y díselo claramente antes de explicar solo lo que sí aparece.
+            3. Si el estudiante dice que no entiende o comete un error en su pregunta/hipótesis:
+               - Toshiro: regaña el error según intensidad $profanityIntensity (sin ataques personales ni discriminatorios) y luego explica con precisión y claridad por qué y qué es lo correcto.
+               - Sofi: explica paso a paso con un ejemplo concreto y termina comprobando que entendió.
+               - Marco: anima con sinceridad, explica sin prisa y preséntalo de otra forma (otra analogía o enfoque).
+            4. Escribe texto plano limpio (sin bloques JSON ni etiquetas técnicas dentro de replyText) optimizado para leerse y escucharse en voz alta.
+            
+            Historial reciente:
+            $historyBlock
+            
+            Fragmentos reales de los PDFs del estudiante:
+            ${pdfContextText.take(9000).ifBlank { "(El estudiante aún no tiene texto indexado de PDFs en los temas elegidos. Avisa que falta material cargado en sus PDFs.)" }}
+            
+            Mensaje actual del estudiante:
+            "$userMessage"
+        """.trimIndent()
+
+        return try {
+            val (primary, fallback) = getChatModels(personality, profanityIntensity)
+            val jsonStr = runWithFallback(primary, fallback, "Chat con ${personality.characterName}") { model ->
+                val sb = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) sb.append(delta)
+                }
+                sb.toString()
+            }
+            if (jsonStr.isBlank()) {
+                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+            }
+            val obj = JSONObject(jsonStr.trim())
+            val reply = obj.optString("replyText", "").trim()
+            if (reply.isBlank()) {
+                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+            }
+            TutorChatReply(
+                text = reply,
+                missingMaterialInfo = obj.optBoolean("missingMaterialInfo", false),
+                usedOfflineFallback = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppDiagnosticLogger.error(TAG, "Chat con tutor falló; usando respuesta local", e)
+            buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+        }
+    }
+
+    private fun buildLocalChatReply(
+        userMessage: String,
+        pdfContextText: String,
+        topicNames: List<String>,
+        personality: AiPersonality,
+        profanityIntensity: Int
+    ): TutorChatReply {
+        val keywords = userMessage.lowercase()
+            .split(Regex("[^a-záéíóúñ0-9]+"))
+            .filter { it.length >= 4 }
+            .distinct()
+
+        val snippets = pdfContextText
+            .split("\n")
+            .map { it.trim() }
+            .filter { it.length >= 25 }
+
+        val matched = if (keywords.isEmpty()) {
+            snippets.take(2)
+        } else {
+            snippets.sortedByDescending { line ->
+                val lower = line.lowercase()
+                keywords.count { it in lower }
+            }.take(2)
+        }
+
+        val hasPdfEvidence = matched.isNotEmpty()
+        val evidence = matched.joinToString("\n\n") { "• $it" }
+        val topicLabel = topicNames.joinToString(", ").ifBlank { "tus temas" }
+
+        val text = if (!hasPdfEvidence) {
+            when (personality) {
+                AiPersonality.STRICT_DRILL -> if (profanityIntensity >= 2) {
+                    "¿Qué diablos quieres que revise si no hay fragmentos indexados en $topicLabel? No invento datos. Sube o selecciona un PDF con contenido y pregúntame sobre el texto real."
+                } else {
+                    "No hay fragmentos cargados en $topicLabel para responder con rigor. Sube o selecciona tus PDFs primero."
+                }
+                AiPersonality.CALM_MENTOR ->
+                    "Todavía no encuentro texto de tus PDFs en $topicLabel para explicártelo paso a paso con ejemplos. Sube o selecciona un tema con PDF y lo revisamos juntos."
+                AiPersonality.OPTIMISTIC_COACH ->
+                    "Tranquilo, todavía no hay fragmentos cargados en $topicLabel. Apenas selecciones o importes un PDF, lo desglosamos sin prisa y te lo explico desde varios ángulos."
+            }
+        } else {
+            when (personality) {
+                AiPersonality.STRICT_DRILL -> buildString {
+                    if (profanityIntensity >= 2) {
+                        append("Sin excusas ni rodeos: la respuesta está en tus propios PDFs, deja de adivinar.\n\n")
+                    } else {
+                        append("Atiende con precisión a lo que dicen tus PDFs:\n\n")
+                    }
+                    append("Base exacta de $topicLabel:\n$evidence\n\n")
+                    append("Estúdialo tal como aparece ahí y dime con tus palabras cuál es la idea central.")
+                }
+                AiPersonality.CALM_MENTOR ->
+                    "Vamos paso a paso usando tus PDFs de $topicLabel:\n\n" +
+                        "1. Lo que indica tu material:\n$evidence\n\n" +
+                        "2. Ejemplo práctico: imagina aplicar ese mismo punto directamente en un caso de examen donde debas justificar la causa.\n\n" +
+                        "Para comprobar que quedó claro antes de seguir: ¿qué idea clave rescatas de este fragmento?"
+                AiPersonality.OPTIMISTIC_COACH ->
+                    "¡Vamos bien, sin prisa! Revisemos juntos lo que dicen tus PDFs de $topicLabel:\n\n" +
+                        "$evidence\n\n" +
+                        "Dicho de otra forma más sencilla: quédate con la relación principal entre los conceptos anteriores y cómo se conectan entre sí. ¿Quieres que lo veamos con otro enfoque o pasamos al siguiente punto?"
+            }
+        }
+
+        return TutorChatReply(
+            text = text,
+            missingMaterialInfo = !hasPdfEvidence,
+            usedOfflineFallback = true
+        )
     }
 
     suspend fun generateInteractiveVisualGuide(
@@ -740,7 +967,8 @@ class SenseiAiService(context: Context) {
     fun buildLocalEvaluation(
         question: StudyQuestionEntity,
         userAnswer: String,
-        personality: AiPersonality
+        personality: AiPersonality,
+        profanityIntensity: Int = 2
     ): EvaluationFeedback {
         val normalizedUser = userAnswer.lowercase().trim()
         val expectedTokens = question.correctAnswer.lowercase()
@@ -760,15 +988,48 @@ class SenseiAiService(context: Context) {
         val score = (ratio * 100).toInt().coerceIn(0, 100)
 
         val prefixComment = when (personality) {
-            AiPersonality.STRICT_DRILL ->
-                if (isCorrect) "Toshiro: Respuesta aceptable. Cumples lo mínimo exigido; mantén ese nivel sin confiarte."
-                else "Toshiro: Esfuerzo insuficiente. Respondes a medias y sin rigor; corrige esa falta de preparación ahora mismo."
+            AiPersonality.STRICT_DRILL -> if (isCorrect) {
+                "Toshiro: Bien. Eso sí cumple con el nivel exigido; no bajes la guardia."
+            } else {
+                when (profanityIntensity) {
+                    2 -> "Toshiro: Qué mierda de respuesta es esa. Deja de contestar al tanteo y mira por qué fallaste:"
+                    1 -> "Toshiro: Respuesta floja y sin fundamento. Corrige ese error de inmediato:"
+                    else -> "Toshiro: Nivel insuficiente. Tu respuesta no alcanza el rigor mínimo; revisa el error:"
+                }
+            }
             AiPersonality.CALM_MENTOR ->
-                if (isCorrect) "Sofi: Muy bien, captaste la idea base con claridad."
-                else "Sofi: Vamos paso a paso: revisemos qué concepto base faltó reforzar aquí."
+                if (isCorrect) "Sofi: ¡Muy bien! Captaste el concepto con claridad; veamos un ejemplo rápido para fijarlo."
+                else "Sofi: No te preocupes, vamos paso a paso con calma y un ejemplo para que quede clarísimo."
             AiPersonality.OPTIMISTIC_COACH ->
-                if (isCorrect) "Marco: ¡Bien hecho! Acierto sólido, sigamos avanzando."
-                else "Marco: Buen intento, pero falta precisión en ese punto. Ajústalo y seguimos."
+                if (isCorrect) "Marco: ¡Excelente trabajo! Vas con paso firme y entendiendo la base sin prisa."
+                else "Marco: Buen esfuerzo, vas por buen camino. No pasa nada si falló este punto; te lo explico de otra forma."
+        }
+
+        val whyText = when (personality) {
+            AiPersonality.CALM_MENTOR -> if (isCorrect) {
+                "Paso 1: identificaste los puntos centrales en ${question.sourceHint.ifBlank { "el material" }}. Ejemplo: puedes aplicarlo al explicar ${question.keyConcept} sin mirar apuntes."
+            } else {
+                "Paso 1: faltaron conceptos clave de ${question.sourceHint.ifBlank { "tu PDF" }}. Paso 2 (ejemplo): al explicar '${question.keyConcept}', conviene ligar la causa con el resultado exacto del texto."
+            }
+            AiPersonality.OPTIMISTIC_COACH -> if (isCorrect) {
+                "Cubres bien la idea esencial de ${question.keyConcept} según ${question.sourceHint.ifBlank { "tu PDF" }}."
+            } else {
+                "Visto de otro ángulo: en lugar de memorizar palabras sueltas, piensa en '${question.keyConcept}' como la regla central que conecta tu respuesta con el documento."
+            }
+            AiPersonality.STRICT_DRILL -> if (isCorrect) {
+                "Cubres los conceptos clave presentes en ${question.sourceHint.ifBlank { "el material" }}."
+            } else {
+                "Omitiste los términos y la relación conceptual exacta que exige ${question.sourceHint.ifBlank { "tu PDF" }}."
+            }
+        }
+
+        val followUp = when (personality) {
+            AiPersonality.CALM_MENTOR ->
+                "Antes de avanzar: ¿me confirmas con tus propias palabras qué parte de '${question.keyConcept}' te quedó más clara?"
+            AiPersonality.OPTIMISTIC_COACH ->
+                "Tómate un segundo y dilo con otra analogía o ejemplo propio: ¿cómo resumirías '${question.keyConcept}'?"
+            AiPersonality.STRICT_DRILL ->
+                "Demuestra que lo entendiste: resume sin mirar la corrección la regla exacta de '${question.keyConcept}'."
         }
 
         return EvaluationFeedback(
@@ -780,13 +1041,9 @@ class SenseiAiService(context: Context) {
             } else {
                 "Tu respuesta omite términos clave o precisión respecto a '${question.keyConcept}'."
             },
-            whyIsWrong = if (isCorrect) {
-                "Cubres los conceptos clave presentes en ${question.sourceHint.ifBlank { "el material" }}."
-            } else {
-                "En el modo local sin conexión se compararon conceptos esenciales esperados y faltaron puntos fundamentales para sostener la afirmación."
-            },
-            howToFix = "Formulación de referencia: ${question.correctAnswer}",
-            followUpQuestion = "Sin mirar la corrección, resume en una frase por qué '${question.keyConcept}' funciona así.",
+            whyIsWrong = whyText,
+            howToFix = "Respuesta correcta según tu material: ${question.correctAnswer}",
+            followUpQuestion = followUp,
             senseiComment = prefixComment,
             missingMaterialInfo = false,
             usedOfflineFallback = true

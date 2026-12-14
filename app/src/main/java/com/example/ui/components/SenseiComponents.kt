@@ -284,7 +284,7 @@ fun PersonalityAndVoiceSheet(
                 Text("Tutores y Personalidades", style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                text = "Elige entre Toshiro (Voz Masculina 1), Sofi (Voz Femenina) y Marco (Voz Masculina 2). El rigor conceptual y el formato (a/b/c) se mantienen en los 3 perfiles.",
+                text = "Elige entre Toshiro (Voz Masculina 1), Sofi (Voz Femenina) y Marco (Voz Masculina 2). Los tres explican con precisión basándose en tus PDFs en chat, correcciones, voz y examen oral en vivo.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -335,9 +335,9 @@ fun PersonalityAndVoiceSheet(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val intensityLabel = when (preferences.profanityIntensity) {
-                            2 -> "Nivel 2: Implacable sin filtros (lenguaje fuerte y groserías directas sin censura)"
-                            1 -> "Nivel 1: Crítico firme (coloquial moderado)"
-                            else -> "Nivel 0: Estricto limpio (sin groserías)"
+                            2 -> "Nivel 2 (por defecto): Sin filtro — groserías directas contra el error y explicación clara después"
+                            1 -> "Nivel 1: Crítico firme — regaño coloquial tajante sin groserías fuertes"
+                            else -> "Nivel 0: Estricto limpio — firmeza académica absoluta sin groserías"
                         }
                         Text("Intensidad de Toshiro", style = MaterialTheme.typography.titleMedium)
                         Text(intensityLabel, style = MaterialTheme.typography.bodyMedium)
@@ -555,6 +555,7 @@ fun OfflineCapabilitiesDialog(
                 Text(
                     "• Indexación profunda de PDFs nuevos con IA.\n" +
                         "• Examen Oral en Vivo con streaming de audio bidireccional.\n" +
+                        "• Chat con Toshiro, Sofi o Marco sobre tus PDFs (con respaldo local si estás offline).\n" +
                         "• Evaluación abierta estricta con Sensei IA (a/b/c).\n" +
                         "• Generación de diagramas visuales IA e ilustraciones.",
                     style = MaterialTheme.typography.bodyMedium

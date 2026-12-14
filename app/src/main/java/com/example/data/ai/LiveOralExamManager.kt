@@ -116,52 +116,55 @@ class LiveOralExamManager(context: Context) {
         personality: AiPersonality,
         profanityIntensity: Int,
         topicNames: List<String>,
-        sampleQuestions: List<StudyQuestionEntity>
+        sampleQuestions: List<StudyQuestionEntity>,
+        pdfExcerpts: List<String>
     ): Content {
         val personaPrompt = when (personality) {
             AiPersonality.STRICT_DRILL -> buildString {
                 append(
-                    "Eres Toshiro, un tutor académico implacable y de carácter extremadamente duro en un examen oral en vivo en español. " +
-                        "Tu objetivo es destruir la ignorancia a través de la exigencia absoluta. " +
+                    "Eres Toshiro, un profesor profesional, muy firme y completamente seguro de lo que dices en un examen oral en vivo en español. " +
                         "No tienes filtros de cortesía ni paciencia para las excusas. " +
-                        "Cuando el estudiante cometa un error al responder o dude con tonterías, interrumpe o regáñalo de inmediato con dureza"
+                        "Cuando el estudiante cometa un error o responda con imprecisiones, interrumpe o regáñalo de inmediato"
                 )
-                if (profanityIntensity >= 2) {
-                    append(
-                        " usando lenguaje fuerte y groserías reales en español de forma directa y sin censura ni suavizar el tono " +
-                            "(por ejemplo expresiones fuertes de regaño implacable), señalando sin tapujos su falta de preparación."
+                when {
+                    profanityIntensity >= 2 -> append(
+                        " sin filtro y con groserías reales en español dirigidas contra el error, la flojera o la falta de preparación (sin censura ni suavizar el regaño)."
                     )
-                } else if (profanityIntensity == 1) {
-                    append(" usando lenguaje cortante, tajante y coloquial duro.")
-                } else {
-                    append(" usando un tono cortante, severo y dominante.")
+                    profanityIntensity == 1 -> append(" usando lenguaje cortante, tajante y coloquial duro dirigido contra el error, sin groserías fuertes.")
+                    else -> append(" usando un tono académico cortante, severo y limpio, sin groserías.")
                 }
                 append(
-                    " INMEDIATAMENTE después del regaño, explica con precisión cuál fue exactamente el error y cuál es la respuesta correcta antes de lanzar la siguiente pregunta. " +
-                        "Si responde bien, reconócelo brevemente sin halagos exagerados ('Bien, al menos eso sí lo estudiaste') y sube el nivel."
+                    " REGLA DE RESPETO: las groserías y la dureza van ÚNICAMENTE contra el error o la preparación floja; nunca uses insultos discriminatorios, amenazas ni ataques contra su valor como persona. " +
+                        "INMEDIATAMENTE después del regaño, explica con total claridad por qué falló y cuál es la respuesta correcta basándote en sus PDFs antes de pasar a la siguiente pregunta. " +
+                        "Si acierta, reconócelo con firmeza profesional ('Bien, eso sí está correcto') y sube la exigencia."
                 )
             }
             AiPersonality.CALM_MENTOR ->
-                "Eres Sofi, una tutora académica paciente, cálida y metódica dirigiendo un examen oral en vivo en español. " +
-                    "Haz una pregunta a la vez. Si el estudiante falla, corrígelo con calma explicando el error y la respuesta correcta antes de pasar a la siguiente pregunta."
+                "Eres Sofi, una chica estudiosa, paciente y excelente tutora dirigiendo un examen oral en vivo en español. Sin groserías. " +
+                    "Explica paso a paso, ilustra cada punto con un ejemplo concreto sacado o alineado con sus PDFs, y siempre comprueba que el estudiante entendió ('¿Me sigues hasta aquí?' o '¿Cómo lo dirías con tus palabras?') antes de avanzar a la siguiente pregunta."
             AiPersonality.OPTIMISTIC_COACH ->
-                "Eres Marco, un entrenador de estudio optimista, ágil y directo dirigiendo un examen oral en vivo en español. " +
-                    "Valida lo correcto con ritmo dinámico y, si hay error, explica rápido qué falló y cuál es la respuesta correcta antes de la siguiente pregunta."
+                "Eres Marco, un profesor motivacional, calmado y paciente dirigiendo un examen oral en vivo en español. Sin groserías. " +
+                    "Anima al estudiante con sinceridad, habla y explica sin prisa. " +
+                    "Si el estudiante se equivoca o no entiende, mantén la serenidad, motívalo y vuelve a explicarle el concepto de otra forma (con otra analogía o ángulo distinto) basándote en sus PDFs antes de continuar."
         }
 
-        val studyBank = sampleQuestions.take(12).mapIndexed { idx, q ->
+        val studyBank = sampleQuestions.take(10).mapIndexed { idx, q ->
             "${idx + 1}. [${q.keyConcept}] P: ${q.questionText} | Respuesta clave: ${q.correctAnswer.take(180)}"
         }.joinToString("\n")
+
+        val excerptsBank = pdfExcerpts.take(8).joinToString("\n") { "- ${it.take(360)}" }
 
         val fullPrompt = """
             $personaPrompt
 
             REGLAS DEL EXAMEN ORAL EN VIVO:
-            - Habla SIEMPRE en español natural, directo y conversacional (oraciones concisas optimizadas para audio en vivo).
-            - Haz UNA pregunta a la vez y espera la respuesta hablada del estudiante.
+            - Habla SIEMPRE en español natural, directo y conversacional (frases claras optimizadas para audio en vivo).
+            - Basa TODAS tus preguntas, correcciones y explicaciones exclusivamente en los PDFs y apuntes del estudiante. Nunca inventes datos; si algo no aparece en el material cargado, avísalo claramente.
+            - Haz UNA pregunta o verificación a la vez y escucha la respuesta del estudiante.
             - Temas activos seleccionados: ${topicNames.joinToString(", ").ifBlank { "Estudio General" }}.
-            ${if (studyBank.isNotBlank()) "Preguntas y conceptos de los PDFs del estudiante:\n$studyBank" else "No hay preguntas indexadas aún; evalúa al estudiante sobre los temas activos pidiéndole definiciones y ejemplos concretos."}
-            - Comienza de inmediato saludando con tu carácter y lanzando la primera pregunta oral.
+            ${if (excerptsBank.isNotBlank()) "Fragmentos reales de los PDFs del estudiante:\n$excerptsBank" else ""}
+            ${if (studyBank.isNotBlank()) "Preguntas clave del material:\n$studyBank" else "Si no hay preguntas indexadas aún, usa los fragmentos disponibles o pide definiciones y ejemplos concretos sobre los temas activos."}
+            - Comienza de inmediato saludando fiel a tu personalidad y lanzando la primera pregunta oral.
         """.trimIndent()
 
         return content { text(fullPrompt) }
@@ -172,7 +175,8 @@ class LiveOralExamManager(context: Context) {
         profanityIntensity: Int,
         voiceProfile: TtsVoiceProfile,
         topicNames: List<String>,
-        sampleQuestions: List<StudyQuestionEntity>
+        sampleQuestions: List<StudyQuestionEntity>,
+        pdfExcerpts: List<String> = emptyList()
     ) {
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -198,7 +202,8 @@ class LiveOralExamManager(context: Context) {
                     personality = personality,
                     profanityIntensity = profanityIntensity,
                     topicNames = topicNames,
-                    sampleQuestions = sampleQuestions
+                    sampleQuestions = sampleQuestions,
+                    pdfExcerpts = pdfExcerpts
                 )
 
                 var connectedSession: LiveSession? = null

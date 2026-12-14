@@ -251,6 +251,7 @@ class SenseiTtsManager(context: Context) : TextToSpeech.OnInitListener {
     private fun formatForNaturalSpanishSpeech(rawText: String): String {
         return rawText
             .replace(Regex("[*_#`]"), " ")
+            .replace(Regex("(?m)^\\s*[-•]+\\s*"), "")
             .replace("(a)", "Primero: ")
             .replace("(b)", "Segundo: ")
             .replace("(c)", "Tercero: ")
@@ -289,14 +290,14 @@ class SenseiTtsManager(context: Context) : TextToSpeech.OnInitListener {
         // Apply profile pitch/cadence differentiation; widen slight pitch offset when falling back onto a shared voice
         val fallbackPitchOffset = if (selection?.usedFallback == true) {
             when (voiceProfile) {
-                TtsVoiceProfile.STRICT_TUTOR -> -0.04f
+                TtsVoiceProfile.STRICT_TUTOR -> -0.05f
                 TtsVoiceProfile.ANALYTIC_REVIEWER -> +0.05f
-                TtsVoiceProfile.RAPID_COACH -> +0.02f
+                TtsVoiceProfile.RAPID_COACH -> +0.01f
             }
         } else 0f
 
         val finalPitch = (voiceProfile.pitch + fallbackPitchOffset).coerceIn(0.80f, 1.15f)
-        val finalRate = (userRate * voiceProfile.rateMultiplier).coerceIn(0.80f, 1.38f)
+        val finalRate = (userRate * voiceProfile.rateMultiplier).coerceIn(0.75f, 1.38f)
         engine.setPitch(finalPitch)
         engine.setSpeechRate(finalRate)
 

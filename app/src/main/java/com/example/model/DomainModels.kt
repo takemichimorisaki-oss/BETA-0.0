@@ -16,8 +16,8 @@ enum class AiPersonality(
     STRICT_DRILL(
         id = "STRICT_DRILL",
         characterName = "Toshiro",
-        title = "Toshiro • Evaluador implacable",
-        subtitle = "Extremadamente estricto, severo y sin censura: regaña con lenguaje fuerte ante errores y exige corrección inmediata.",
+        title = "Toshiro • Profesor implacable",
+        subtitle = "Profesor profesional, firme y muy seguro. Regaña sin filtro y con groserías contra el error cuando fallas (nivel 2 por defecto) y luego explica con claridad el porqué y lo correcto.",
         badgeText = "Toshiro",
         voiceGenderLabel = "Voz Masculina 1"
     ),
@@ -25,15 +25,15 @@ enum class AiPersonality(
         id = "CALM_MENTOR",
         characterName = "Sofi",
         title = "Sofi • Tutora paciente",
-        subtitle = "Metódica y pedagógica: explica paso a paso y refuerza los conceptos base sin presionar.",
+        subtitle = "Estudiosa y paciente: explica paso a paso con ejemplos claros y comprueba que entendiste antes de avanzar. Sin groserías.",
         badgeText = "Sofi",
         voiceGenderLabel = "Voz Femenina"
     ),
     OPTIMISTIC_COACH(
         id = "OPTIMISTIC_COACH",
         characterName = "Marco",
-        title = "Marco • Compañero optimista",
-        subtitle = "Motivador y ágil: valida aciertos reales sin exagerar y empuja a resolver lo pendiente.",
+        title = "Marco • Profesor motivacional",
+        subtitle = "Calmado, paciente y alentador: anima con sinceridad, explica sin prisa y lo explica de otra forma si no entiendes. Sin groserías.",
         badgeText = "Marco",
         voiceGenderLabel = "Voz Masculina 2"
     );
@@ -57,8 +57,8 @@ enum class TtsVoiceProfile(
         id = "STRICT_TUTOR",
         characterName = "Toshiro",
         gender = TtsGender.MALE,
-        title = "Toshiro • Voz Masculina 1 (Severa)",
-        subtitle = "Timbre masculino firme y severo, directo al punto",
+        title = "Toshiro • Voz Masculina 1 (Firme)",
+        subtitle = "Timbre masculino profesional, firme y seguro de sí mismo",
         pitch = 0.87f,
         rateMultiplier = 1.00f,
         liveVoiceName = "Orus"
@@ -67,8 +67,8 @@ enum class TtsVoiceProfile(
         id = "ANALYTIC_REVIEWER",
         characterName = "Sofi",
         gender = TtsGender.FEMALE,
-        title = "Sofi • Voz Femenina (Clara)",
-        subtitle = "Timbre femenino cálido, pausado y didáctico",
+        title = "Sofi • Voz Femenina (Paciente)",
+        subtitle = "Timbre femenino cálido, paciente y didáctico paso a paso",
         pitch = 1.07f,
         rateMultiplier = 0.94f,
         liveVoiceName = "Sulafat"
@@ -77,10 +77,10 @@ enum class TtsVoiceProfile(
         id = "RAPID_COACH",
         characterName = "Marco",
         gender = TtsGender.MALE,
-        title = "Marco • Voz Masculina 2 (Ágil)",
-        subtitle = "Segundo timbre masculino, enérgico y ágil",
-        pitch = 0.98f,
-        rateMultiplier = 1.08f,
+        title = "Marco • Voz Masculina 2 (Calmado)",
+        subtitle = "Segundo timbre masculino, calmado, motivador y sin prisa",
+        pitch = 0.96f,
+        rateMultiplier = 0.96f,
         liveVoiceName = "Puck"
     );
 
@@ -91,6 +91,7 @@ enum class TtsVoiceProfile(
 
 enum class StudyMode(val id: String, val title: String, val description: String) {
     ACTIVE_STUDY("ACTIVE_STUDY", "Recuerdo Activo", "Una pregunta a la vez con corrección estricta (a/b/c) y seguimiento."),
+    TUTOR_CHAT("TUTOR_CHAT", "Chat con Tutor", "Conversa sobre tus PDFs con Toshiro, Sofi o Marco; explican según tu material y con voz."),
     LIVE_ORAL_EXAM("LIVE_ORAL_EXAM", "Examen Oral en Vivo", "Habla continuamente por micrófono con respuesta hablada en tiempo real (Gemini Live)."),
     FLASHCARDS("FLASHCARDS", "Tarjetas de Repaso", "Repaso rápido 100% sin conexión priorizando conceptos fallados."),
     EXAM_SIMULATION("EXAM_SIMULATION", "Simulacro de Examen", "Evaluación sin pistas con nota final y lista de temas fallados.");
@@ -167,18 +168,6 @@ enum class AppColorPalette(
     }
 }
 
-data class AuthUserState(
-    val isSignedIn: Boolean = false,
-    val isGuestMode: Boolean = false,
-    val hasChosenSessionMode: Boolean = false,
-    val uid: String? = null,
-    val displayName: String = "Estudiante Invitado",
-    val email: String? = null,
-    val isAuthBusy: Boolean = false,
-    val isSyncingCloud: Boolean = false,
-    val authError: String? = null
-)
-
 data class EvaluationFeedback(
     val isCorrect: Boolean,
     val isPartial: Boolean,
@@ -225,6 +214,16 @@ data class InteractiveVisualGuide(
     val videoSteps: List<InteractiveVideoStep>,
     val usedOfflineFallback: Boolean = false
 )
+
+enum class PdfQueueStatus(val label: String) {
+    COPYING("Copiando archivo"),
+    QUEUED("En cola"),
+    PROCESSING("Procesando lotes"),
+    RETRYING("Reintentando"),
+    COMPLETED("Completado"),
+    PAUSED("Lote pausado"),
+    FAILED("Error")
+}
 
 data class PdfBatchProgress(
     val pdfId: Long,
@@ -341,3 +340,15 @@ data class PenguinMascotState(
             else -> "Necesita un poco de cariño"
         }
 }
+
+data class TutorChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val speakerName: String,
+    val personality: AiPersonality,
+    val text: String,
+    val missingMaterialInfo: Boolean = false,
+    val usedOfflineFallback: Boolean = false,
+    val timestamp: Long = System.currentTimeMillis()
+)
+

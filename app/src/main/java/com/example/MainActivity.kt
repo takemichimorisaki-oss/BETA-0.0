@@ -32,20 +32,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ai.configureAppCheck
 import com.example.data.local.UserStudyPreferences
-import com.example.model.AuthUserState
 import com.example.model.StudyMode
 import com.example.ui.SenseiViewModel
 import com.example.ui.components.ColorPaletteSheet
@@ -57,7 +54,6 @@ import com.example.ui.components.OfflineCapabilitiesDialog
 import com.example.ui.components.PenguinMascotActions
 import com.example.ui.components.PenguinWardrobeSheet
 import com.example.ui.components.PersonalityAndVoiceSheet
-import com.example.ui.screens.AuthGateScreen
 import com.example.ui.screens.BackupAndSettingsScreen
 import com.example.ui.screens.DojoHomeScreen
 import com.example.ui.screens.PdfVaultScreen
@@ -86,28 +82,16 @@ class MainActivity : ComponentActivity() {
                 factory = SenseiViewModel.provideFactory(appContainer)
             )
             val preferences by viewModel.preferences.collectAsStateWithLifecycle()
-            val authState by viewModel.authState.collectAsStateWithLifecycle()
 
             SenseiPinguiTheme(colorPalette = preferences.colorPalette) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    if (!authState.hasChosenSessionMode) {
-                        AuthGateScreen(
-                            authState = authState,
-                            onGoogleSignIn = viewModel::signInWithGoogle,
-                            onContinueAsGuest = viewModel::continueAsGuest
-                        )
-                    } else {
-                        key(authState.uid ?: "guest") {
-                            SenseiPinguiApp(
-                                viewModel = viewModel,
-                                preferences = preferences,
-                                authState = authState
-                            )
-                        }
-                    }
+                    SenseiPinguiApp(
+                        viewModel = viewModel,
+                        preferences = preferences
+                    )
                 }
             }
         }
@@ -117,10 +101,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SenseiPinguiApp(
     viewModel: SenseiViewModel,
-    preferences: UserStudyPreferences,
-    authState: AuthUserState
+    preferences: UserStudyPreferences
 ) {
-    val context = LocalContext.current
     var currentTab by remember { mutableStateOf(AppTab.DOJO) }
     var showPersonalitySheet by remember { mutableStateOf(false) }
     var showColorPaletteSheet by remember { mutableStateOf(false) }
@@ -137,6 +119,7 @@ private fun SenseiPinguiApp(
     val penguinState by viewModel.penguinState.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val activeProgress by viewModel.activeBatchProgress.collectAsStateWithLifecycle()
+    val importQueue by viewModel.importQueue.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val studyState by viewModel.studyState.collectAsStateWithLifecycle()
     val liveOralState by viewModel.liveOralState.collectAsStateWithLifecycle()
@@ -187,7 +170,6 @@ private fun SenseiPinguiApp(
         if (showColorPaletteSheet) {
             ColorPaletteSheet(
                 currentPalette = preferences.colorPalette,
-                isSignedInWithGoogle = authState.isSignedIn,
                 onSelectPalette = viewModel::setColorPalette,
                 onDismiss = { showColorPaletteSheet = false }
             )
@@ -209,11 +191,11 @@ private fun SenseiPinguiApp(
                 onTestVoice = {
                     val sampleLine = when (preferences.voiceProfile) {
                         com.example.model.TtsVoiceProfile.STRICT_TUTOR ->
-                            "Soy Toshiro. Aquí no hay lugar para excusas: responde con rigor o señalaré tu falta de preparación al instante."
+                            "Soy Toshiro. Si respondes sin pensar te lo voy a señalar sin filtro, pero después te explico exactamente por qué fallaste y cuál es la respuesta correcta."
                         com.example.model.TtsVoiceProfile.ANALYTIC_REVIEWER ->
-                            "Hola, soy Sofi. Vamos a repasar cada concepto paso a paso hasta que lo domines con calma."
+                            "Hola, soy Sofi. Vamos paso a paso con un ejemplo claro de tus apuntes, y comprobamos que todo quede bien entendido antes de avanzar."
                         com.example.model.TtsVoiceProfile.RAPID_COACH ->
-                            "Qué tal, soy Marco. Vamos con ritmo: valida lo que ya sabes y ataca lo que falta."
+                            "Hola, soy Marco. Vamos con calma y sin prisa; si algo no queda claro, te lo explico de otra forma hasta que lo domines."
                     }
                     viewModel.toggleSpeakMessage("voice_preview", sampleLine)
                 },
@@ -295,7 +277,6 @@ private fun SenseiPinguiApp(
                                 selectedTopicIds = selectedTopicIds,
                                 storageStats = storageStats,
                                 preferences = preferences,
-                                authState = authState,
                                 errorHistory = errorHistory,
                                 recentSessions = recentSessions,
                                 isOnline = isOnline,
@@ -308,7 +289,6 @@ private fun SenseiPinguiApp(
                                 },
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
                                 onOpenPaletteSheet = { showColorPaletteSheet = true },
-                                onOpenAccountActions = { currentTab = AppTab.BACKUP },
                                 onOpenConnectivityDialog = { showConnectivityDialog = true },
                                 onOpenLibraryTab = { currentTab = AppTab.LIBRARY },
                                 onMarkErrorResolved = viewModel::markErrorResolved,
@@ -320,10 +300,14 @@ private fun SenseiPinguiApp(
                                 topics = topics,
                                 storageStats = storageStats,
                                 activeProgress = activeProgress,
+                                importQueue = importQueue,
                                 isOnline = isOnline,
                                 pdfViewerState = pdfViewerState,
                                 onImportPdfs = viewModel::importPdfs,
                                 onRetryBatch = viewModel::retryPausedBatch,
+                                onRetryQueueItem = viewModel::retryImportQueueItem,
+                                onRetryAllPending = viewModel::retryAllPendingImports,
+                                onClearCompletedQueue = viewModel::clearCompletedQueueItems,
                                 onUpdatePdfTopics = viewModel::updatePdfTopics,
                                 onDeletePdf = viewModel::deletePdf,
                                 onOpenPdfViewer = viewModel::openPdfViewer,
@@ -355,13 +339,18 @@ private fun SenseiPinguiApp(
                                 onAnswerVideoCheckpoint = viewModel::answerVideoCheckpoint,
                                 onSelectVideoStep = viewModel::selectVideoStep,
                                 onToggleSpeak = viewModel::toggleSpeakMessage,
-                                onSelectVoiceProfile = viewModel::setVoiceProfile,
+                                onSelectVoiceProfile = viewModel::selectTutorByVoice,
                                 onStartLiveOral = viewModel::startLiveOralExamConnection,
                                 onStopLiveOral = viewModel::stopLiveOralExamConnection,
                                 onToggleLiveMicMute = viewModel::toggleLiveMicMute,
                                 onSendLiveNudge = viewModel::sendLiveOralNudge,
                                 onRecordLiveOralTurn = viewModel::recordLiveOralTurn,
                                 onFinishLiveOralExam = viewModel::finishLiveOralExamSession,
+                                onSelectTutorPersonality = viewModel::selectTutorComplete,
+                                onUpdateChatInput = viewModel::updateChatInput,
+                                onSendChatMessage = viewModel::sendTutorChatMessage,
+                                onClearTutorChat = viewModel::clearTutorChat,
+                                onAskTutorAboutCurrentQuestion = viewModel::askTutorChatAboutCurrentQuestion,
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
                                 onOpenConnectivityDialog = { showConnectivityDialog = true },
                                 onRetryFailedTopics = { failedIds ->
@@ -377,15 +366,12 @@ private fun SenseiPinguiApp(
                             AppTab.BACKUP -> BackupAndSettingsScreen(
                                 storageStats = storageStats,
                                 preferences = preferences,
-                                authState = authState,
                                 backupBusy = backupBusy,
                                 exportPreview = exportPreview,
                                 isOnline = isOnline,
                                 onPrepareExportPreview = viewModel::prepareExportPreview,
                                 onExportBackup = viewModel::exportBackup,
                                 onRestoreBackup = viewModel::restoreBackup,
-                                onGoogleSignIn = viewModel::signInWithGoogle,
-                                onSignOut = { viewModel.signOutToAccountChooser(context) },
                                 onOpenPaletteSheet = { showColorPaletteSheet = true },
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
                                 onOpenDiagnosticLogs = { showDiagnosticLogsDialog = true },

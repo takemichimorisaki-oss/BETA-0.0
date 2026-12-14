@@ -26,6 +26,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +40,21 @@ private const val TAG = "PdfVaultManager"
 private const val PAGES_PER_BATCH = 5
 private const val MAX_PDF_LIMIT = 50
 private const val LOW_SPACE_THRESHOLD_BYTES = 250L * 1024L * 1024L
+private const val INTER_BATCH_PACING_MS = 500L
+
+enum class PdfBatchOutcome {
+    COMPLETED,
+    LOCAL_ONLY,
+    PAUSED,
+    ERROR
+}
+
+data class PdfBatchRunResult(
+    val outcome: PdfBatchOutcome,
+    val completedBatches: Int,
+    val totalBatches: Int,
+    val message: String
+)
 
 class PdfVaultManager(
     private val context: Context,
@@ -80,6 +96,9 @@ class PdfVaultManager(
         )
     }
 
+    fun peekDisplayName(uri: Uri): String =
+        queryDisplayName(uri)?.trim().orEmpty().ifBlank { "Documento.pdf" }
+
     suspend fun importPdfFromUri(
         uri: Uri,
         topicIds: List<Long>,
@@ -92,6 +111,13 @@ class PdfVaultManager(
             if (replacePdfId == null && currentCount >= MAX_PDF_LIMIT) {
                 return@withContext Result.failure(
                     IllegalStateException("Has alcanzado el límite máximo de $MAX_PDF_LIMIT documentos PDF. Elimina o sustituye uno existente para agregar otro.")
+                )
+            }
+
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
 
@@ -174,22 +200,34 @@ class PdfVaultManager(
         dao.deletePdf(pdf.id)
     }
 
+    suspend fun firstPendingAiBatchIndex(pdf: PdfDocumentEntity): Int = withContext(Dispatchers.IO) {
+        pdf.failedBatchIndex?.let { return@withContext it.coerceIn(0, (pdf.totalBatches - 1).coerceAtLeast(0)) }
+        val chunks = dao.getChunksForPdfOnce(pdf.id).associateBy { it.batchIndex }
+        for (idx in 0 until pdf.totalBatches.coerceAtLeast(1)) {
+            if (chunks[idx]?.isAiIndexed != true) return@withContext idx
+        }
+        return@withContext 0
+    }
+
     suspend fun processPdfBatches(
         pdfId: Long,
         startFromBatch: Int = 0,
         useAiIndexing: Boolean,
-        isOnline: Boolean
-    ) = withContext(Dispatchers.IO) {
-        val pdf = dao.getPdfById(pdfId) ?: return@withContext
+        isOnline: Boolean,
+        onProgress: (PdfBatchProgress) -> Unit = {}
+    ): PdfBatchRunResult = withContext(Dispatchers.IO) {
+        val pdf = dao.getPdfById(pdfId)
+            ?: return@withContext PdfBatchRunResult(PdfBatchOutcome.ERROR, 0, 1, "El PDF ya no existe en la bóveda.")
         val file = File(pdf.localFilePath)
         if (!file.exists()) {
+            val missingMsg = "No se encontró la copia interna del PDF. Sustituye el archivo."
             dao.updatePdf(
                 pdf.copy(
                     status = PdfStatus.ERROR.id,
-                    statusMessage = "No se encontró la copia interna del PDF. Sustituye el archivo."
+                    statusMessage = missingMsg
                 )
             )
-            return@withContext
+            return@withContext PdfBatchRunResult(PdfBatchOutcome.ERROR, pdf.completedBatches, pdf.totalBatches, missingMsg)
         }
 
         ensurePdfBoxInitialized()
@@ -203,7 +241,8 @@ class PdfVaultManager(
         val totalPagesInRange = (endP - startP + 1).coerceAtLeast(1)
         val totalBatches = ((totalPagesInRange + PAGES_PER_BATCH - 1) / PAGES_PER_BATCH).coerceAtLeast(1)
 
-        var completedBatches = startFromBatch.coerceAtLeast(0)
+        val clampedStart = startFromBatch.coerceIn(0, (totalBatches - 1).coerceAtLeast(0))
+        var completedBatches = clampedStart
         var sparseDetected = pdf.isSparseOrScanned
 
         dao.updatePdf(
@@ -221,9 +260,9 @@ class PdfVaultManager(
                 PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
             }.getOrNull()
 
-            for (batchIdx in startFromBatch until totalBatches) {
+            for (batchIdx in clampedStart until totalBatches) {
                 currentCoroutineContext().ensureActive()
-                if (batchIdx > startFromBatch && (batchIdx - startFromBatch) % 4 == 0) {
+                if (batchIdx > clampedStart && (batchIdx - clampedStart) % 4 == 0) {
                     runCatching { pdDoc?.close() }
                     pdDoc = runCatching {
                         PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
@@ -232,33 +271,29 @@ class PdfVaultManager(
                 val batchStartPage = startP + (batchIdx * PAGES_PER_BATCH)
                 val batchEndPage = (batchStartPage + PAGES_PER_BATCH - 1).coerceAtMost(endP)
 
-                updateProgress(
-                    pdfId,
-                    PdfBatchProgress(
-                        pdfId = pdfId,
-                        currentBatch = batchIdx + 1,
-                        totalBatches = totalBatches,
-                        message = "Extrayendo lote ${batchIdx + 1}/$totalBatches (págs. $batchStartPage–$batchEndPage)..."
-                    )
+                val extractProgress = PdfBatchProgress(
+                    pdfId = pdfId,
+                    currentBatch = batchIdx + 1,
+                    totalBatches = totalBatches,
+                    message = "Extrayendo lote ${batchIdx + 1}/$totalBatches (págs. $batchStartPage–$batchEndPage)..."
                 )
+                updateProgress(pdfId, extractProgress)
+                onProgress(extractProgress)
 
-                val extractedText = if (pdDoc != null) {
+                val rawExtracted = if (pdDoc != null) {
                     runCatching {
                         val stripper = PDFTextStripper().apply {
                             this.startPage = batchStartPage
                             this.endPage = batchEndPage
                             this.sortByPosition = true
                         }
-                        stripper.getText(pdDoc).trim()
+                        stripper.getText(pdDoc)
                     }.getOrDefault("")
                 } else ""
+                val extractedText = sanitizePdfText(rawExtracted)
 
                 val isSparseBatch = extractedText.length < 40
                 if (isSparseBatch) sparseDetected = true
-
-                val sampleBitmaps = if (isSparseBatch && useAiIndexing && isOnline) {
-                    renderPagesForAi(file, batchStartPage, batchEndPage)
-                } else emptyList()
 
                 // Always save local raw chunk immediately so progress is never lost
                 dao.deleteChunksForBatch(pdfId, batchIdx)
@@ -289,53 +324,65 @@ class PdfVaultManager(
                     )
                     dao.insertQuestions(localQuestions)
                     completedBatches = batchIdx + 1
+                    val localMsg = if (!isOnline && useAiIndexing) {
+                        "Sin conexión en lote $completedBatches/$totalBatches: guardado localmente (reintenta con red para IA)."
+                    } else {
+                        "Lote $completedBatches/$totalBatches guardado localmente."
+                    }
                     dao.updatePdf(
                         (dao.getPdfById(pdfId) ?: pdf).copy(
                             completedBatches = completedBatches,
                             processedPages = (batchEndPage - startP + 1),
                             isSparseOrScanned = sparseDetected,
                             status = PdfStatus.LOCAL_TEXT_ONLY.id,
-                            statusMessage = "Lote $completedBatches/$totalBatches guardado localmente sin conexión.",
+                            statusMessage = localMsg,
                             lastUpdatedAt = System.currentTimeMillis()
                         )
                     )
                     continue
                 }
 
-                updateProgress(
-                    pdfId,
-                    PdfBatchProgress(
-                        pdfId = pdfId,
-                        currentBatch = batchIdx + 1,
-                        totalBatches = totalBatches,
-                        message = "Indexando lote ${batchIdx + 1}/$totalBatches con Sensei IA..."
-                    )
-                )
-
-                val aiResult = aiService.indexPdfBatchWithRetry(
-                    pdfTitle = pdf.title,
-                    batchIndex = batchIdx,
+                val aiStartProgress = PdfBatchProgress(
+                    pdfId = pdfId,
+                    currentBatch = batchIdx + 1,
                     totalBatches = totalBatches,
-                    startPage = batchStartPage,
-                    endPage = batchEndPage,
-                    extractedText = extractedText,
-                    samplePageBitmaps = sampleBitmaps,
-                    topicNames = topicNames,
-                    onRetryStatus = { attempt, delayMs ->
-                        updateProgress(
-                            pdfId,
-                            PdfBatchProgress(
+                    message = "Analizando lote ${batchIdx + 1}/$totalBatches con Sensei IA..."
+                )
+                updateProgress(pdfId, aiStartProgress)
+                onProgress(aiStartProgress)
+
+                val sampleBitmaps = if (isSparseBatch) {
+                    renderPagesForAi(file, batchStartPage, batchEndPage)
+                } else emptyList()
+
+                val aiResult = try {
+                    aiService.indexPdfBatchWithRetry(
+                        pdfTitle = pdf.title,
+                        batchIndex = batchIdx,
+                        totalBatches = totalBatches,
+                        startPage = batchStartPage,
+                        endPage = batchEndPage,
+                        extractedText = extractedText,
+                        samplePageBitmaps = sampleBitmaps,
+                        topicNames = topicNames,
+                        onRetryStatus = { attempt, maxAttempts, delayMs ->
+                            val retryProgress = PdfBatchProgress(
                                 pdfId = pdfId,
                                 currentBatch = batchIdx + 1,
                                 totalBatches = totalBatches,
-                                message = "Alta demanda temporal en lote ${batchIdx + 1}/$totalBatches. Reintento $attempt/3 en ${delayMs / 1000}s...",
+                                message = "Límite o red en lote ${batchIdx + 1}/$totalBatches. Reintento $attempt/$maxAttempts en ${delayMs / 1000}s...",
                                 isRetrying = true,
                                 retryAttempt = attempt
                             )
-                        )
+                            updateProgress(pdfId, retryProgress)
+                            onProgress(retryProgress)
+                        }
+                    )
+                } finally {
+                    sampleBitmaps.forEach { bmp ->
+                        if (!bmp.isRecycled) bmp.recycle()
                     }
-                )
-                sampleBitmaps.forEach { it.recycle() }
+                }
 
                 if (aiResult.isSuccess) {
                     val batchData = aiResult.getOrThrow()
@@ -353,24 +400,41 @@ class PdfVaultManager(
                         )
                     )
                     val targetTopics = topicIds.ifEmpty { listOf(primaryTopicId) }
-                    val questionsToInsert = batchData.generatedQuestions.mapIndexed { idx, draft ->
-                        val assignedTopic = targetTopics[idx % targetTopics.size]
-                        StudyQuestionEntity(
-                            topicId = assignedTopic,
+                    val questionsToInsert = if (batchData.generatedQuestions.isNotEmpty()) {
+                        batchData.generatedQuestions.mapIndexed { idx, draft ->
+                            val assignedTopic = targetTopics[idx % targetTopics.size]
+                            StudyQuestionEntity(
+                                topicId = assignedTopic,
+                                pdfId = pdfId,
+                                chunkId = rawChunkId,
+                                questionText = draft.questionText,
+                                questionType = draft.questionType,
+                                optionsJson = org.json.JSONArray(draft.options).toString(),
+                                correctAnswer = draft.correctAnswer,
+                                keyConcept = draft.keyConcept,
+                                sourceHint = draft.sourceHint
+                            )
+                        }
+                    } else {
+                        aiService.buildLocalQuestionsFromChunk(
+                            topicId = primaryTopicId,
                             pdfId = pdfId,
                             chunkId = rawChunkId,
-                            questionText = draft.questionText,
-                            questionType = draft.questionType,
-                            optionsJson = org.json.JSONArray(draft.options).toString(),
-                            correctAnswer = draft.correctAnswer,
-                            keyConcept = draft.keyConcept,
-                            sourceHint = draft.sourceHint
+                            pdfTitle = pdf.title,
+                            startPage = batchStartPage,
+                            endPage = batchEndPage,
+                            rawText = extractedText
                         )
                     }
                     dao.insertQuestions(questionsToInsert)
 
                     completedBatches = batchIdx + 1
                     val doneAll = completedBatches >= totalBatches
+                    val statusMsg = if (doneAll) {
+                        "Indexado completo ($totalBatches/$totalBatches lotes) listo para estudiar."
+                    } else {
+                        "Lote $completedBatches/$totalBatches completado."
+                    }
                     dao.updatePdf(
                         (dao.getPdfById(pdfId) ?: pdf).copy(
                             completedBatches = completedBatches,
@@ -378,19 +442,17 @@ class PdfVaultManager(
                             isSparseOrScanned = sparseDetected,
                             failedBatchIndex = null,
                             status = if (doneAll) PdfStatus.INDEXED.id else PdfStatus.PROCESSING.id,
-                            statusMessage = if (doneAll) {
-                                "Indexado completo ($totalBatches/$totalBatches lotes) listo para estudiar sin conexión."
-                            } else {
-                                "Lote $completedBatches/$totalBatches completado."
-                            },
+                            statusMessage = statusMsg,
                             lastUpdatedAt = System.currentTimeMillis()
                         )
                     )
+                    if (!doneAll) {
+                        delay(INTER_BATCH_PACING_MS)
+                    }
                 } else {
                     val error = aiResult.exceptionOrNull() ?: IllegalStateException("Error temporal")
                     AppDiagnosticLogger.error(TAG, "Lote ${batchIdx + 1}/$totalBatches de '${pdf.title}' pausado", error)
                     val friendlyMsg = aiService.toFriendlySpanishError(error)
-                    // Also insert fallback local questions for this chunk so studying isn't blocked!
                     val fallbackQs = aiService.buildLocalQuestionsFromChunk(
                         topicId = primaryTopicId,
                         pdfId = pdfId,
@@ -402,6 +464,7 @@ class PdfVaultManager(
                     )
                     dao.insertQuestions(fallbackQs)
 
+                    val pausedMsg = "Pausado en lote ${batchIdx + 1}/$totalBatches: $friendlyMsg"
                     dao.updatePdf(
                         (dao.getPdfById(pdfId) ?: pdf).copy(
                             completedBatches = completedBatches,
@@ -409,33 +472,56 @@ class PdfVaultManager(
                             isSparseOrScanned = sparseDetected,
                             failedBatchIndex = batchIdx,
                             status = PdfStatus.PAUSED_RETRY.id,
-                            statusMessage = "Pausado en lote ${batchIdx + 1}/$totalBatches: $friendlyMsg",
+                            statusMessage = pausedMsg,
                             lastUpdatedAt = System.currentTimeMillis()
                         )
                     )
                     clearProgress(pdfId)
-                    return@withContext
+                    return@withContext PdfBatchRunResult(PdfBatchOutcome.PAUSED, completedBatches, totalBatches, pausedMsg)
                 }
             }
 
             clearProgress(pdfId)
+            val latest = dao.getPdfById(pdfId)
+            if (!useAiIndexing || !isOnline) {
+                PdfBatchRunResult(
+                    PdfBatchOutcome.LOCAL_ONLY,
+                    completedBatches,
+                    totalBatches,
+                    latest?.statusMessage ?: "Guardado localmente ($completedBatches/$totalBatches lotes)."
+                )
+            } else {
+                PdfBatchRunResult(
+                    PdfBatchOutcome.COMPLETED,
+                    completedBatches,
+                    totalBatches,
+                    latest?.statusMessage ?: "Indexado completo ($totalBatches/$totalBatches lotes)."
+                )
+            }
         } catch (e: CancellationException) {
             clearProgress(pdfId)
             throw e
         } catch (e: Exception) {
             AppDiagnosticLogger.error(TAG, "Error general procesando lotes de '${pdf.title}'", e)
             clearProgress(pdfId)
+            val errMsg = "Error (${AppDiagnosticLogger.describeThrowable(e).take(140)}). Se guardó el avance ($completedBatches/$totalBatches lotes)."
             dao.updatePdf(
                 (dao.getPdfById(pdfId) ?: pdf).copy(
                     status = PdfStatus.PAUSED_RETRY.id,
-                    failedBatchIndex = completedBatches,
-                    statusMessage = "Error (${AppDiagnosticLogger.describeThrowable(e).take(110)}). Se guardó el avance ($completedBatches/$totalBatches lotes)."
+                    failedBatchIndex = completedBatches.coerceIn(0, (totalBatches - 1).coerceAtLeast(0)),
+                    statusMessage = errMsg
                 )
             )
+            PdfBatchRunResult(PdfBatchOutcome.ERROR, completedBatches, totalBatches, errMsg)
         } finally {
             runCatching { pdDoc?.close() }
         }
     }
+
+    private fun sanitizePdfText(raw: String): String =
+        raw.filter { ch ->
+            ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch))
+        }.trim()
 
     suspend fun renderPdfPage(localFilePath: String, pageIndex: Int): Bitmap? = withContext(Dispatchers.IO) {
         val file = File(localFilePath)
@@ -477,7 +563,7 @@ class PdfVaultManager(
                 .take(2)
             for (idx in indices) {
                 val page = renderer.openPage(idx)
-                val targetW = 900
+                val targetW = 768
                 val scale = targetW.toFloat() / page.width.toFloat().coerceAtLeast(1f)
                 val targetH = (page.height * scale).toInt().coerceAtLeast(1)
                 val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)

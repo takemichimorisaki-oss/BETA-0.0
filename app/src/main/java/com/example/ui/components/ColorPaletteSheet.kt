@@ -39,7 +39,6 @@ import com.example.model.AppColorPalette
 @Composable
 fun ColorPaletteSheet(
     currentPalette: AppColorPalette,
-    isSignedInWithGoogle: Boolean,
     onSelectPalette: (AppColorPalette) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -56,11 +55,7 @@ fun ColorPaletteSheet(
                 Text("Paleta de Colores Dinámica", style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                text = if (isSignedInWithGoogle) {
-                    "El cambio se aplica en tiempo real en toda la app y se guarda en el dispositivo y en tu cuenta de Google."
-                } else {
-                    "El cambio se aplica en tiempo real en toda la app y se guarda localmente en tu dispositivo."
-                },
+                text = "El cambio se aplica en tiempo real en toda la app y se guarda localmente en tu dispositivo.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

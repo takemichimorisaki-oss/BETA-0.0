@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.app.Activity
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,14 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -53,13 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.backup.BackupExportSummary
 import com.example.data.local.UserStudyPreferences
 import com.example.data.pdf.PdfVaultManager
-import com.example.model.AuthUserState
 import com.example.model.StorageStats
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.theme.EmeraldMastery
@@ -72,21 +65,17 @@ import java.util.Locale
 fun BackupAndSettingsScreen(
     storageStats: StorageStats,
     preferences: UserStudyPreferences,
-    authState: AuthUserState,
     backupBusy: Boolean,
     exportPreview: BackupExportSummary?,
     isOnline: Boolean,
     onPrepareExportPreview: (includePdfFiles: Boolean) -> Unit,
     onExportBackup: (uri: Uri, includePdfFiles: Boolean) -> Unit,
     onRestoreBackup: (uri: Uri) -> Unit,
-    onGoogleSignIn: (Activity) -> Unit,
-    onSignOut: () -> Unit,
     onOpenPaletteSheet: () -> Unit,
     onOpenPersonalitySheet: () -> Unit,
     onOpenDiagnosticLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activity = LocalContext.current as? Activity
     var includePdfsInExport by remember { mutableStateOf(false) }
     var showConfirmExportDialog by remember { mutableStateOf(false) }
 
@@ -164,72 +153,10 @@ fun BackupAndSettingsScreen(
                 PenguinFishPill()
             }
             Text(
-                "Todos tus PDFs, temas, progreso e historial viven siempre en el almacenamiento interno del teléfono, con sincronización opcional en Google para tu perfil y paleta.",
+                "Todos tus PDFs, temas, progreso, paleta y mascota Pingüi viven siempre en el almacenamiento interno del teléfono, sin exigir cuenta ni conexión.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-
-        // Google Account & Guest Mode Card
-        item {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = if (authState.isSignedIn) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
-                            imageVector = if (authState.isSignedIn) Icons.Default.CloudDone else Icons.Default.PersonOutline,
-                            contentDescription = null,
-                            tint = if (authState.isSignedIn) EmeraldMastery else MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (authState.isSignedIn) "Cuenta Google: ${authState.displayName}" else "Modo Invitado (100% Local)",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = if (authState.isSignedIn) {
-                                    authState.email ?: "Perfil sincronizado con Firebase"
-                                } else {
-                                    "Tus datos se guardan localmente. Inicia sesión con Google cuando quieras sincronizar paleta y peces."
-                                },
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        }
-                    }
-
-                    if (authState.isSignedIn) {
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_sign_out_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Cerrar sesión / Cambiar a Invitado")
-                        }
-                    } else {
-                        Button(
-                            onClick = { activity?.let(onGoogleSignIn) },
-                            enabled = !authState.isAuthBusy && activity != null,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_google_sign_in_button")
-                        ) {
-                            if (authState.isAuthBusy) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Conectando con Google...")
-                            } else {
-                                Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Iniciar sesión / Registrarse con Google")
-                            }
-                        }
-                    }
-                }
-            }
         }
 
         // Dynamic Color Palette Selector Card
@@ -411,10 +338,10 @@ fun BackupAndSettingsScreen(
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Acceso flexible: Google o Invitado", style = MaterialTheme.typography.titleMedium)
+                        Text("Modo 100% local sin inicio de sesión", style = MaterialTheme.typography.titleMedium)
                     }
                     Text(
-                        "Puedes sincronizar tu paleta y a Pingüi con tu cuenta de Google o entrar sin bloqueo en Modo Invitado 100% local cuando no tengas red.",
+                        "Sensei Pingüi abre directamente en tu dispositivo sin exigir cuenta ni bloquear el acceso cuando estudias sin conexión.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     OutlinedButton(onClick = onOpenPersonalitySheet, modifier = Modifier.fillMaxWidth()) {

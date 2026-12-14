@@ -1,7 +1,5 @@
 package com.example.ui
 
-import android.app.Activity
-import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -20,32 +18,37 @@ import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.DiagnosticLogEntry
+import com.example.data.pdf.PdfBatchOutcome
+import com.example.data.pdf.PdfVaultManager
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
-import com.example.model.AuthUserState
 import com.example.model.EvaluationFeedback
 import com.example.model.InteractiveVisualGuide
 import com.example.model.PdfBatchProgress
+import com.example.model.PdfQueueStatus
+import com.example.model.PdfStatus
 import com.example.model.PenguinAccessory
 import com.example.model.PenguinMascotState
 import com.example.model.PenguinOutfit
 import com.example.model.StorageStats
 import com.example.model.StudyMode
 import com.example.model.TtsVoiceProfile
+import com.example.model.TutorChatMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 data class StudySessionUiState(
@@ -78,7 +81,12 @@ data class StudySessionUiState(
     // Reward deduplication inside session
     val rewardedQuestionIds: Set<Long> = emptySet(),
     val rewardedFollowUpIds: Set<Long> = emptySet(),
-    val rewardedCheckpointKeys: Set<String> = emptySet()
+    val rewardedCheckpointKeys: Set<String> = emptySet(),
+    // PDF-grounded Tutor Chat
+    val chatMessages: List<TutorChatMessage> = emptyList(),
+    val chatInput: String = "",
+    val isChatReplying: Boolean = false,
+    val activePdfContextSummary: String = ""
 )
 
 data class PdfViewerState(
@@ -87,6 +95,31 @@ data class PdfViewerState(
     val bitmap: Bitmap? = null,
     val isLoading: Boolean = false,
     val extractedChunks: List<PdfChunkEntity> = emptyList()
+)
+
+data class PdfImportQueueItem(
+    val queueKey: String,
+    val fileName: String,
+    val sourceUri: Uri? = null,
+    val pdfId: Long? = null,
+    val topicIds: List<Long> = emptyList(),
+    val createTopicPerPdf: Boolean = false,
+    val startPage: Int? = null,
+    val endPage: Int? = null,
+    val useAiIndexing: Boolean = true,
+    val status: PdfQueueStatus = PdfQueueStatus.QUEUED,
+    val currentBatch: Int = 0,
+    val totalBatches: Int = 1,
+    val retryAttempt: Int = 0,
+    val statusDetail: String = "En cola para procesar...",
+    val errorMessage: String? = null
+)
+
+private data class QueuedBatchTask(
+    val queueKey: String,
+    val pdfId: Long,
+    val startFromBatch: Int,
+    val useAiIndexing: Boolean
 )
 
 class SenseiViewModel(private val container: AppContainer) : ViewModel() {
@@ -99,8 +132,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val tts = container.ttsManager
     private val backup = container.backupManager
     private val network = container.networkMonitor
-    private val authRepo = container.authRepository
-    private val cloudProfileRepo = container.cloudProfileRepository
 
     val topics: StateFlow<List<TopicEntity>> = dao.observeTopics()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -124,40 +155,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     ) { mascot, notice ->
         mascot.copy(lastRewardNotice = notice)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, PenguinMascotState())
-
-    private val _authStatusFlags = MutableStateFlow(Triple(false, false, null as String?)) // isBusy, isSyncing, error
-    val authState: StateFlow<AuthUserState> = combine(
-        authRepo.observeAuthUser(),
-        prefs.preferencesFlow,
-        _authStatusFlags
-    ) { firebaseUser, userPrefs, flags ->
-        val (busy, syncing, err) = flags
-        if (firebaseUser != null) {
-            AuthUserState(
-                isSignedIn = true,
-                isGuestMode = false,
-                hasChosenSessionMode = true,
-                uid = firebaseUser.uid,
-                displayName = firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: "Estudiante Google",
-                email = firebaseUser.email,
-                isAuthBusy = busy,
-                isSyncingCloud = syncing,
-                authError = err
-            )
-        } else {
-            AuthUserState(
-                isSignedIn = false,
-                isGuestMode = userPrefs.isGuestModeChosen,
-                hasChosenSessionMode = userPrefs.isGuestModeChosen,
-                uid = null,
-                displayName = "Invitado (Local)",
-                email = null,
-                isAuthBusy = busy,
-                isSyncingCloud = false,
-                authError = err
-            )
-        }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, AuthUserState())
 
     val liveOralState: StateFlow<LiveOralExamUiState> = liveOral.uiState
     val activeBatchProgress: StateFlow<Map<Long, PdfBatchProgress>> = vault.activeProgress
@@ -191,104 +188,26 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val _exportPreview = MutableStateFlow<BackupExportSummary?>(null)
     val exportPreview: StateFlow<BackupExportSummary?> = _exportPreview.asStateFlow()
 
-    private val processingJobs = mutableMapOf<Long, Job>()
-    private var cloudSyncJob: Job? = null
+    private val _importQueue = MutableStateFlow<List<PdfImportQueueItem>>(emptyList())
+    val importQueue: StateFlow<List<PdfImportQueueItem>> = _importQueue.asStateFlow()
+
+    private val batchQueueChannel = Channel<QueuedBatchTask>(Channel.UNLIMITED)
+    private val queuedOrActivePdfIds = ConcurrentHashMap.newKeySet<Long>()
+    private val cancelledPdfIds = ConcurrentHashMap.newKeySet<Long>()
+    @Volatile
+    private var activeQueuePdfId: Long? = null
+    private var activeQueueTaskJob: Job? = null
+    private var queueWorkerJob: Job? = null
 
     init {
         refreshStorageStats()
-        observeSignedInCloudSync()
-    }
-
-    private fun observeSignedInCloudSync() {
-        cloudSyncJob?.cancel()
-        cloudSyncJob = viewModelScope.launch {
-            authRepo.observeAuthUser().collectLatest { user ->
-                if (user == null) return@collectLatest
-                _authStatusFlags.update { it.copy(second = true) }
-                cloudProfileRepo.ensureOrSyncProfile(
-                    uid = user.uid,
-                    displayName = user.displayName ?: "Estudiante Sensei",
-                    email = user.email,
-                    localPrefs = preferences.value,
-                    localMascot = penguinState.value
-                )
-                cloudProfileRepo.observeProfile(user.uid).collectLatest { cloudProfile ->
-                    _authStatusFlags.update { it.copy(second = false) }
-                    if (cloudProfile != null) {
-                        prefs.applyCloudProfilePreferences(
-                            paletteId = cloudProfile.colorPaletteId,
-                            personalityId = cloudProfile.personalityId,
-                            voiceId = cloudProfile.voiceProfileId,
-                            fishCount = cloudProfile.fishCount,
-                            totalFishEarned = cloudProfile.totalFishEarned,
-                            outfitId = cloudProfile.mascotOutfitId,
-                            accessoryId = cloudProfile.mascotAccessoryId,
-                            hunger = cloudProfile.mascotHunger,
-                            happiness = cloudProfile.mascotHappiness
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun syncCurrentPreferencesToCloud() {
-        val user = authRepo.currentUser ?: return
-        viewModelScope.launch {
-            cloudProfileRepo.pushPreferencesUpdate(
-                uid = user.uid,
-                prefs = preferences.value,
-                mascot = penguinState.value
-            )
-        }
-    }
-
-    // --- Google Auth & Guest Mode ---
-    fun signInWithGoogle(activity: Activity) {
-        viewModelScope.launch {
-            _authStatusFlags.value = Triple(true, false, null)
-            val res = authRepo.signInWithGoogle(activity)
-            if (res.isSuccess) {
-                val user = res.getOrThrow()
-                _authStatusFlags.value = Triple(false, false, null)
-                showBanner("Bienvenido, ${user.displayName ?: user.email ?: "Estudiante"}. Perfil sincronizado con Google.")
-            } else {
-                val msg = res.exceptionOrNull()?.message ?: "No se pudo iniciar sesión con Google."
-                _authStatusFlags.value = Triple(false, false, msg)
-                showBanner(msg)
-            }
-        }
-    }
-
-    fun continueAsGuest() {
-        viewModelScope.launch {
-            prefs.setGuestModeChosen(true)
-            _authStatusFlags.update { it.copy(third = null) }
-            showBanner("Modo Invitado activo: todos tus datos y paleta se guardan localmente en tu teléfono.")
-        }
-    }
-
-    fun signOutToAccountChooser(context: Context) {
-        viewModelScope.launch {
-            cloudSyncJob?.cancel()
-            withContext(NonCancellable) {
-                authRepo.signOut(context)
-                prefs.setGuestModeChosen(false)
-            }
-            observeSignedInCloudSync()
-            showBanner("Sesión cerrada. Puedes entrar con Google o como Invitado.")
-        }
-    }
-
-    fun clearAuthError() {
-        _authStatusFlags.update { it.copy(third = null) }
+        ensureQueueWorkerStarted()
     }
 
     // --- Dynamic Color Palette ---
     fun setColorPalette(palette: AppColorPalette) {
         viewModelScope.launch {
             prefs.setColorPalette(palette)
-            syncCurrentPreferencesToCloud()
         }
     }
 
@@ -365,59 +284,422 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // --- 50-PDF Vault & Batch Processing ---
+    // --- 50-PDF Vault & Sequential Batch Queue ---
+    private fun ensureQueueWorkerStarted() {
+        if (queueWorkerJob?.isActive == true) return
+        queueWorkerJob = viewModelScope.launch {
+            for (task in batchQueueChannel) {
+                if (task.pdfId in cancelledPdfIds) {
+                    cancelledPdfIds.remove(task.pdfId)
+                    queuedOrActivePdfIds.remove(task.pdfId)
+                    continue
+                }
+                val existsInDb = dao.getPdfById(task.pdfId) != null
+                if (!existsInDb) {
+                    queuedOrActivePdfIds.remove(task.pdfId)
+                    continue
+                }
+
+                activeQueuePdfId = task.pdfId
+                updateQueueItem(task.queueKey) {
+                    it.copy(
+                        status = PdfQueueStatus.PROCESSING,
+                        statusDetail = "Iniciando procesamiento secuencial...",
+                        errorMessage = null
+                    )
+                }
+
+                val runResult = try {
+                    network.refresh()
+                    var resultHolder: com.example.data.pdf.PdfBatchRunResult? = null
+                    val taskJob = viewModelScope.launch {
+                        resultHolder = vault.processPdfBatches(
+                            pdfId = task.pdfId,
+                            startFromBatch = task.startFromBatch,
+                            useAiIndexing = task.useAiIndexing,
+                            isOnline = isOnline.value,
+                            onProgress = { progress ->
+                                updateQueueItem(task.queueKey) {
+                                    it.copy(
+                                        status = if (progress.isRetrying) PdfQueueStatus.RETRYING else PdfQueueStatus.PROCESSING,
+                                        currentBatch = progress.currentBatch,
+                                        totalBatches = progress.totalBatches,
+                                        retryAttempt = progress.retryAttempt,
+                                        statusDetail = progress.message,
+                                        errorMessage = if (progress.isRetrying) progress.message else null
+                                    )
+                                }
+                            }
+                        )
+                    }
+                    activeQueueTaskJob = taskJob
+                    taskJob.join()
+                    if (task.pdfId in cancelledPdfIds) {
+                        cancelledPdfIds.remove(task.pdfId)
+                        continue
+                    }
+                    resultHolder ?: com.example.data.pdf.PdfBatchRunResult(
+                        PdfBatchOutcome.ERROR,
+                        task.startFromBatch,
+                        1,
+                        "Procesamiento interrumpido."
+                    )
+                } catch (e: CancellationException) {
+                    if (task.pdfId in cancelledPdfIds) {
+                        queuedOrActivePdfIds.remove(task.pdfId)
+                        activeQueuePdfId = null
+                        activeQueueTaskJob = null
+                        continue
+                    }
+                    queuedOrActivePdfIds.remove(task.pdfId)
+                    activeQueuePdfId = null
+                    activeQueueTaskJob = null
+                    throw e
+                } finally {
+                    queuedOrActivePdfIds.remove(task.pdfId)
+                    activeQueuePdfId = null
+                    activeQueueTaskJob = null
+                }
+
+                val finalStatus = when (runResult.outcome) {
+                    PdfBatchOutcome.COMPLETED, PdfBatchOutcome.LOCAL_ONLY -> PdfQueueStatus.COMPLETED
+                    PdfBatchOutcome.PAUSED -> PdfQueueStatus.PAUSED
+                    PdfBatchOutcome.ERROR -> PdfQueueStatus.FAILED
+                }
+                val finalError = if (runResult.outcome == PdfBatchOutcome.PAUSED || runResult.outcome == PdfBatchOutcome.ERROR) {
+                    runResult.message
+                } else null
+
+                updateQueueItem(task.queueKey) {
+                    it.copy(
+                        status = finalStatus,
+                        currentBatch = runResult.completedBatches,
+                        totalBatches = runResult.totalBatches,
+                        retryAttempt = 0,
+                        statusDetail = runResult.message,
+                        errorMessage = finalError
+                    )
+                }
+                refreshStorageStats()
+
+                if (task.useAiIndexing && isOnline.value) {
+                    delay(800L)
+                }
+            }
+        }
+    }
+
+    private fun updateQueueItem(queueKey: String, transform: (PdfImportQueueItem) -> PdfImportQueueItem) {
+        _importQueue.update { list ->
+            list.map { item -> if (item.queueKey == queueKey) transform(item) else item }
+        }
+    }
+
+    private suspend fun resolveOrCreateTopicForPdf(displayName: String): Long {
+        val cleanName = displayName
+            .removeSuffix(".pdf")
+            .removeSuffix(".PDF")
+            .trim()
+            .ifBlank { "Tema PDF" }
+            .take(48)
+        val existing = dao.getTopicByName(cleanName)
+        val palette = listOf(0xFF38BDF8L, 0xFFF59E0BL, 0xFFF43F5EL, 0xFF10B981L, 0xFFA855F7L)
+        val id = existing?.id ?: dao.insertTopic(
+            TopicEntity(
+                name = cleanName,
+                description = "Tema creado automáticamente desde $displayName",
+                colorHex = palette[kotlin.math.abs(cleanName.hashCode()) % palette.size]
+            )
+        )
+        _selectedTopicIds.update { it + id }
+        return id
+    }
+
+    private suspend fun ensureFallbackGeneralTopic(): Long {
+        val general = dao.getTopicByName("General") ?: run {
+            val id = dao.insertTopic(TopicEntity(name = "General", description = "Temario general de estudio"))
+            dao.getAllTopicsOnce().first { it.id == id }
+        }
+        _selectedTopicIds.update { it + general.id }
+        return general.id
+    }
+
     fun importPdfs(
         uris: List<Uri>,
         topicIds: List<Long>,
         startPage: Int? = null,
         endPage: Int? = null,
         useAiIndexing: Boolean = true,
+        createTopicPerPdf: Boolean = false,
         replacePdfId: Long? = null
     ) {
         if (uris.isEmpty()) return
+        network.refresh()
+        ensureQueueWorkerStarted()
+
         viewModelScope.launch {
-            var targetTopics = topicIds.distinct()
-            if (targetTopics.isEmpty()) {
-                val general = dao.getTopicByName("General") ?: run {
-                    val id = dao.insertTopic(TopicEntity(name = "General", description = "Temario general de estudio"))
-                    dao.getAllTopicsOnce().first { it.id == id }
-                }
-                targetTopics = listOf(general.id)
-                _selectedTopicIds.update { it + general.id }
+            val sharedTopics = if (!createTopicPerPdf && topicIds.isEmpty()) {
+                listOf(ensureFallbackGeneralTopic())
+            } else {
+                topicIds.distinct()
+            }
+
+            val initialItems = uris.map { uri ->
+                val rawName = vault.peekDisplayName(uri)
+                PdfImportQueueItem(
+                    queueKey = UUID.randomUUID().toString(),
+                    fileName = rawName.removeSuffix(".pdf").removeSuffix(".PDF").ifBlank { rawName },
+                    sourceUri = uri,
+                    topicIds = sharedTopics,
+                    createTopicPerPdf = createTopicPerPdf && replacePdfId == null,
+                    startPage = startPage,
+                    endPage = endPage,
+                    useAiIndexing = useAiIndexing,
+                    status = PdfQueueStatus.QUEUED,
+                    statusDetail = "En espera para copiar..."
+                )
+            }
+            _importQueue.update { current ->
+                // Keep incomplete/active items and prepend/append new batch clearly
+                val retained = current.filter { it.status != PdfQueueStatus.COMPLETED }
+                retained + initialItems
             }
 
             var importedCount = 0
-            for (uri in uris) {
+            var failedCopyCount = 0
+
+            for ((index, item) in initialItems.withIndex()) {
+                val uri = item.sourceUri ?: continue
+                updateQueueItem(item.queueKey) {
+                    it.copy(status = PdfQueueStatus.COPYING, statusDetail = "Copiando al almacenamiento privado...")
+                }
+
+                val targetTopicsForItem = if (item.createTopicPerPdf) {
+                    val ownTopicId = resolveOrCreateTopicForPdf(vault.peekDisplayName(uri))
+                    (sharedTopics + ownTopicId).distinct()
+                } else {
+                    sharedTopics
+                }
+
                 val res = vault.importPdfFromUri(
                     uri = uri,
-                    topicIds = targetTopics,
+                    topicIds = targetTopicsForItem,
                     customStartPage = startPage,
                     customEndPage = endPage,
-                    replacePdfId = if (importedCount == 0) replacePdfId else null
+                    replacePdfId = if (index == 0) replacePdfId else null
                 )
                 if (res.isSuccess) {
                     val pdf = res.getOrThrow()
                     importedCount++
                     refreshStorageStats()
-                    startBatchJob(pdf.id, startFromBatch = 0, useAiIndexing = useAiIndexing)
+                    updateQueueItem(item.queueKey) {
+                        it.copy(
+                            pdfId = pdf.id,
+                            fileName = pdf.title,
+                            topicIds = targetTopicsForItem,
+                            totalBatches = pdf.totalBatches,
+                            status = PdfQueueStatus.QUEUED,
+                            statusDetail = "En cola (0/${pdf.totalBatches} lotes)...",
+                            errorMessage = null
+                        )
+                    }
+                    enqueueBatchTask(
+                        QueuedBatchTask(
+                            queueKey = item.queueKey,
+                            pdfId = pdf.id,
+                            startFromBatch = 0,
+                            useAiIndexing = useAiIndexing
+                        )
+                    )
                 } else {
-                    showBanner(res.exceptionOrNull()?.message ?: "No se pudo importar el PDF.")
-                    break
+                    failedCopyCount++
+                    val err = res.exceptionOrNull()?.message ?: "No se pudo importar el PDF."
+                    AppDiagnosticLogger.error("PdfImport", "Error importando '${item.fileName}'", res.exceptionOrNull())
+                    updateQueueItem(item.queueKey) {
+                        it.copy(
+                            status = PdfQueueStatus.FAILED,
+                            statusDetail = "No se pudo copiar este archivo",
+                            errorMessage = err
+                        )
+                    }
+                    // Continue with remaining PDFs (never break)
                 }
             }
-            if (importedCount > 0) {
-                showBanner(
-                    if (importedCount == 1) "PDF copiado en almacenamiento interno. Procesando por lotes..."
-                    else "$importedCount PDFs guardados en el dispositivo. Procesando por lotes..."
+
+            refreshStorageStats()
+            when {
+                importedCount > 0 && failedCopyCount == 0 -> showBanner(
+                    if (importedCount == 1) "PDF copiado en almacenamiento interno. Procesando en cola..."
+                    else "$importedCount PDFs guardados. Procesando en cola uno por uno..."
+                )
+                importedCount > 0 && failedCopyCount > 0 -> showBanner(
+                    "$importedCount PDFs en cola y $failedCopyCount con error (puedes reintentar los fallidos)."
+                )
+                failedCopyCount > 0 -> showBanner(
+                    "No se pudieron importar $failedCopyCount archivo(s). Revisa el error de cada uno y pulsa Reintentar."
                 )
             }
-            refreshStorageStats()
         }
     }
 
+    private fun enqueueBatchTask(task: QueuedBatchTask) {
+        cancelledPdfIds.remove(task.pdfId)
+        if (!queuedOrActivePdfIds.add(task.pdfId)) {
+            return
+        }
+        ensureQueueWorkerStarted()
+        batchQueueChannel.trySend(task)
+    }
+
     fun retryPausedBatch(pdf: PdfDocumentEntity, useAiIndexing: Boolean = true) {
-        val resumeBatch = pdf.failedBatchIndex ?: pdf.completedBatches
-        startBatchJob(pdf.id, startFromBatch = resumeBatch, useAiIndexing = useAiIndexing)
+        network.refresh()
+        viewModelScope.launch {
+            val resumeBatch = vault.firstPendingAiBatchIndex(pdf)
+            val existingItem = _importQueue.value.firstOrNull { it.pdfId == pdf.id }
+            val queueKey = existingItem?.queueKey ?: UUID.randomUUID().toString()
+            if (existingItem != null) {
+                updateQueueItem(queueKey) {
+                    it.copy(
+                        useAiIndexing = useAiIndexing,
+                        status = PdfQueueStatus.QUEUED,
+                        currentBatch = resumeBatch,
+                        totalBatches = pdf.totalBatches,
+                        retryAttempt = 0,
+                        statusDetail = "En cola para reintentar desde lote ${resumeBatch + 1}/${pdf.totalBatches}...",
+                        errorMessage = null
+                    )
+                }
+            } else {
+                val newItem = PdfImportQueueItem(
+                    queueKey = queueKey,
+                    fileName = pdf.title,
+                    pdfId = pdf.id,
+                    useAiIndexing = useAiIndexing,
+                    status = PdfQueueStatus.QUEUED,
+                    currentBatch = resumeBatch,
+                    totalBatches = pdf.totalBatches,
+                    statusDetail = "En cola para reintentar desde lote ${resumeBatch + 1}/${pdf.totalBatches}..."
+                )
+                _importQueue.update { it + newItem }
+            }
+            enqueueBatchTask(
+                QueuedBatchTask(
+                    queueKey = queueKey,
+                    pdfId = pdf.id,
+                    startFromBatch = resumeBatch,
+                    useAiIndexing = useAiIndexing
+                )
+            )
+            showBanner("\"${pdf.title}\" agregado a la cola para reintentar.")
+        }
+    }
+
+    fun retryImportQueueItem(queueKey: String) {
+        network.refresh()
+        val item = _importQueue.value.firstOrNull { it.queueKey == queueKey } ?: return
+        viewModelScope.launch {
+            val existingPdfId = item.pdfId
+            if (existingPdfId != null) {
+                val pdf = dao.getPdfById(existingPdfId)
+                if (pdf != null) {
+                    retryPausedBatch(pdf, useAiIndexing = true)
+                    return@launch
+                }
+            }
+
+            val uri = item.sourceUri
+            if (uri == null) {
+                updateQueueItem(queueKey) {
+                    it.copy(
+                        status = PdfQueueStatus.FAILED,
+                        errorMessage = "El archivo ya no tiene origen válido; vuelve a seleccionarlo."
+                    )
+                }
+                return@launch
+            }
+
+            updateQueueItem(queueKey) {
+                it.copy(
+                    status = PdfQueueStatus.COPYING,
+                    statusDetail = "Reintentando copia al almacenamiento privado...",
+                    errorMessage = null
+                )
+            }
+
+            val resolvedTopics = when {
+                item.topicIds.isNotEmpty() -> item.topicIds
+                item.createTopicPerPdf -> listOf(resolveOrCreateTopicForPdf(vault.peekDisplayName(uri)))
+                else -> listOf(ensureFallbackGeneralTopic())
+            }
+
+            val res = vault.importPdfFromUri(
+                uri = uri,
+                topicIds = resolvedTopics,
+                customStartPage = item.startPage,
+                customEndPage = item.endPage,
+                replacePdfId = null
+            )
+            if (res.isSuccess) {
+                val pdf = res.getOrThrow()
+                refreshStorageStats()
+                updateQueueItem(queueKey) {
+                    it.copy(
+                        pdfId = pdf.id,
+                        fileName = pdf.title,
+                        topicIds = resolvedTopics,
+                        totalBatches = pdf.totalBatches,
+                        status = PdfQueueStatus.QUEUED,
+                        statusDetail = "En cola (0/${pdf.totalBatches} lotes)...",
+                        errorMessage = null
+                    )
+                }
+                enqueueBatchTask(
+                    QueuedBatchTask(
+                        queueKey = queueKey,
+                        pdfId = pdf.id,
+                        startFromBatch = 0,
+                        useAiIndexing = item.useAiIndexing
+                    )
+                )
+            } else {
+                val err = res.exceptionOrNull()?.message ?: "Error al reintentar la importación."
+                AppDiagnosticLogger.error("PdfImport", "Reintento fallido para '${item.fileName}'", res.exceptionOrNull())
+                updateQueueItem(queueKey) {
+                    it.copy(
+                        status = PdfQueueStatus.FAILED,
+                        statusDetail = "Error al importar el archivo",
+                        errorMessage = err
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryAllPendingImports() {
+        network.refresh()
+        viewModelScope.launch {
+            val failedQueueItems = _importQueue.value.filter {
+                it.status == PdfQueueStatus.PAUSED || it.status == PdfQueueStatus.FAILED
+            }
+            failedQueueItems.forEach { retryImportQueueItem(it.queueKey) }
+
+            val queuedIds = _importQueue.value.mapNotNull { it.pdfId }.toSet()
+            val pausedDbPdfs = dao.getPdfsWithTopicsOnce()
+                .map { it.pdf }
+                .filter {
+                    it.id !in queuedIds &&
+                        (it.status == PdfStatus.PAUSED_RETRY.id ||
+                            it.status == PdfStatus.ERROR.id ||
+                            it.status == PdfStatus.LOCAL_TEXT_ONLY.id)
+                }
+            pausedDbPdfs.forEach { retryPausedBatch(it, useAiIndexing = true) }
+        }
+    }
+
+    fun clearCompletedQueueItems() {
+        _importQueue.update { list ->
+            list.filter { it.status != PdfQueueStatus.COMPLETED }
+        }
     }
 
     fun updatePdfTopics(pdfId: Long, topicIds: List<Long>) {
@@ -429,23 +711,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deletePdf(pdf: PdfDocumentEntity) {
         viewModelScope.launch {
-            processingJobs[pdf.id]?.cancel()
+            cancelledPdfIds.add(pdf.id)
+            queuedOrActivePdfIds.remove(pdf.id)
+            _importQueue.update { list -> list.filterNot { it.pdfId == pdf.id } }
+            if (activeQueuePdfId == pdf.id) {
+                activeQueueTaskJob?.cancel()
+            }
             vault.deletePdf(pdf)
             refreshStorageStats()
             showBanner("PDF \"${pdf.title}\" eliminado y espacio liberado.")
-        }
-    }
-
-    private fun startBatchJob(pdfId: Long, startFromBatch: Int, useAiIndexing: Boolean) {
-        processingJobs[pdfId]?.cancel()
-        processingJobs[pdfId] = viewModelScope.launch {
-            vault.processPdfBatches(
-                pdfId = pdfId,
-                startFromBatch = startFromBatch,
-                useAiIndexing = useAiIndexing,
-                isOnline = isOnline.value
-            )
-            refreshStorageStats()
         }
     }
 
@@ -477,13 +751,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         _pdfViewerState.value = PdfViewerState()
     }
 
-    // --- Active Study, Live Oral Exam, Flashcards & Exam Simulation ---
+    // --- Active Study, Tutor Chat, Live Oral Exam, Flashcards & Exam Simulation ---
     fun startStudySession(mode: StudyMode, overrideTopicIds: Set<Long>? = null) {
         viewModelScope.launch {
             val chosenIds = (overrideTopicIds ?: _selectedTopicIds.value).ifEmpty {
                 topics.value.map { it.id }.toSet()
             }
-            if (chosenIds.isEmpty() && mode != StudyMode.LIVE_ORAL_EXAM) {
+            val allowsEmptyBank = mode == StudyMode.LIVE_ORAL_EXAM || mode == StudyMode.TUTOR_CHAT
+            if (chosenIds.isEmpty() && !allowsEmptyBank) {
                 showBanner("Primero crea al menos un tema o importa un PDF para estudiar.")
                 return@launch
             }
@@ -492,7 +767,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 emptyList()
             }
-            if (prioritized.isEmpty() && mode != StudyMode.LIVE_ORAL_EXAM) {
+            if (prioritized.isEmpty() && !allowsEmptyBank) {
                 showBanner("Aún no hay preguntas generadas en los temas seleccionados. Espera a que termine un lote o agrega apuntes.")
                 return@launch
             }
@@ -500,6 +775,29 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 StudyMode.EXAM_SIMULATION -> prioritized.take(12)
                 else -> prioritized.take(15)
             }
+
+            if (mode == StudyMode.TUTOR_CHAT) {
+                val p = preferences.value
+                val (_, excerpts) = buildPdfContextForTopics(chosenIds)
+                val topicMap = topics.value.associateBy { it.id }
+                val topicNames = chosenIds.mapNotNull { topicMap[it]?.name }
+                val summaryLabel = if (excerpts.isEmpty()) {
+                    "Sin fragmentos de PDF cargados todavía"
+                } else {
+                    "${excerpts.size} fragmentos activos de ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
+                }
+                val welcomeMsg = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
+                _studyState.value = StudySessionUiState(
+                    isActive = true,
+                    mode = StudyMode.TUTOR_CHAT,
+                    selectedTopicIds = chosenIds,
+                    questions = sessionQuestions,
+                    chatMessages = listOf(welcomeMsg),
+                    activePdfContextSummary = summaryLabel
+                )
+                return@launch
+            }
+
             _studyState.value = StudySessionUiState(
                 isActive = true,
                 mode = mode,
@@ -517,6 +815,187 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun buildPdfContextForTopics(topicIds: Set<Long>): Pair<String, List<String>> {
+        val chunks = if (topicIds.isNotEmpty()) {
+            dao.getChunksForTopics(topicIds.toList())
+        } else {
+            dao.getAllChunksOnce()
+        }
+        if (chunks.isEmpty()) return "" to emptyList()
+        val excerpts = chunks.take(14).map { chunk ->
+            val title = chunk.chapterTitle.ifBlank { "Fragmento ${chunk.batchIndex + 1}" }
+            val body = buildString {
+                if (chunk.aiSummary.isNotBlank()) append(chunk.aiSummary.trim()).append(" — ")
+                append(chunk.contentText.replace(Regex("\\s+"), " ").trim().take(550))
+            }
+            "[$title • Págs. ${chunk.startPage}-${chunk.endPage}] $body"
+        }
+        return excerpts.joinToString("\n") to excerpts
+    }
+
+    private fun buildTutorWelcomeMessage(
+        personality: AiPersonality,
+        profanityIntensity: Int,
+        topicNames: List<String>,
+        hasPdfs: Boolean
+    ): TutorChatMessage {
+        val topicLabel = topicNames.joinToString(", ").ifBlank { "tus temas" }
+        val text = when (personality) {
+            AiPersonality.STRICT_DRILL -> if (hasPdfs) {
+                if (profanityIntensity >= 2) {
+                    "Soy Toshiro. Ya tengo tus PDFs de $topicLabel frente a mí. Aquí no vengo a perder el tiempo ni a solapar flojeras: dime qué no entiendes o qué quieres demostrar, y prepárate porque si dices una tontería te lo voy a señalar sin filtro antes de explicártelo bien."
+                } else {
+                    "Soy Toshiro. Tengo tus PDFs de $topicLabel listos. Pregunta con seriedad o pon a prueba tu respuesta; si fallas, te lo señalaré de inmediato y luego te daré la explicación exacta."
+                }
+            } else {
+                "Soy Toshiro. No veo PDFs cargados en $topicLabel todavía. Sube tus documentos primero o dime qué duda puntual tienes y te aviso qué falta en tu material."
+            }
+            AiPersonality.CALM_MENTOR -> if (hasPdfs) {
+                "¡Hola! Soy Sofi. Ya cargué tus PDFs de $topicLabel. Dime qué tema o duda quieres revisar y lo vamos viendo paso a paso, con ejemplos claros y comprobando que todo quede entendido."
+            } else {
+                "¡Hola! Soy Sofi. Aún no veo PDFs cargados en $topicLabel, así que si subes tus documentos podré explicarte paso a paso con ejemplos sacados directo de tus apuntes."
+            }
+            AiPersonality.OPTIMISTIC_COACH -> if (hasPdfs) {
+                "Qué tal, soy Marco. Vamos con calma y sin prisa sobre tus PDFs de $topicLabel. Pregúntame lo que necesites; si algo se atora, lo vemos desde otro ángulo hasta que haga clic."
+            } else {
+                "Qué tal, soy Marco. Aún no hay PDFs cargados en $topicLabel, pero cuando los importes los revisamos juntos sin prisa y buscando la mejor forma de explicártelo."
+            }
+        }
+        return TutorChatMessage(
+            id = "welcome_${System.currentTimeMillis()}",
+            isUser = false,
+            speakerName = personality.characterName,
+            personality = personality,
+            text = text,
+            missingMaterialInfo = !hasPdfs
+        )
+    }
+
+    fun updateChatInput(text: String) {
+        _studyState.update { it.copy(chatInput = text) }
+    }
+
+    fun sendTutorChatMessage(overridePrompt: String? = null) {
+        val st = _studyState.value
+        val promptText = (overridePrompt ?: st.chatInput).trim()
+        if (promptText.isBlank() || st.isChatReplying) return
+
+        network.refresh()
+        val p = preferences.value
+        val userEntry = TutorChatMessage(
+            id = "u_${System.currentTimeMillis()}_${st.chatMessages.size}",
+            isUser = true,
+            speakerName = "Tú",
+            personality = p.personality,
+            text = promptText
+        )
+        val priorHistory = st.chatMessages.map { it.isUser to it.text }
+
+        _studyState.update {
+            it.copy(
+                chatMessages = it.chatMessages + userEntry,
+                chatInput = if (overridePrompt == null) "" else it.chatInput,
+                isChatReplying = true
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val (contextText, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+                val topicMap = topics.value.associateBy { it.id }
+                val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
+                    .ifEmpty { topics.value.map { it.name } }
+
+                val reply = ai.chatWithTutor(
+                    userMessage = promptText,
+                    recentHistory = priorHistory,
+                    pdfContextText = contextText,
+                    topicNames = topicNames,
+                    personality = p.personality,
+                    profanityIntensity = p.profanityIntensity,
+                    isOnline = isOnline.value
+                )
+                val botEntry = TutorChatMessage(
+                    id = "bot_${System.currentTimeMillis()}",
+                    isUser = false,
+                    speakerName = p.personality.characterName,
+                    personality = p.personality,
+                    text = reply.text,
+                    missingMaterialInfo = reply.missingMaterialInfo,
+                    usedOfflineFallback = reply.usedOfflineFallback
+                )
+                _studyState.update {
+                    it.copy(
+                        chatMessages = it.chatMessages + botEntry,
+                        isChatReplying = false,
+                        activePdfContextSummary = if (excerpts.isEmpty()) {
+                            "Sin fragmentos de PDF cargados todavía"
+                        } else {
+                            "${excerpts.size} fragmentos activos de ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
+                        }
+                    )
+                }
+                if (p.ttsEnabled && p.autoReadFeedback) {
+                    tts.speak(botEntry.id, botEntry.text, p.voiceProfile, p.ttsSpeechRate)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _studyState.update { it.copy(isChatReplying = false) }
+                showBanner(ai.toFriendlySpanishError(e))
+            }
+        }
+    }
+
+    fun clearTutorChat() {
+        tts.stop()
+        viewModelScope.launch {
+            val st = _studyState.value
+            val p = preferences.value
+            val (_, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+            val topicMap = topics.value.associateBy { it.id }
+            val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
+            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
+            _studyState.update {
+                it.copy(
+                    chatMessages = listOf(welcome),
+                    chatInput = "",
+                    isChatReplying = false
+                )
+            }
+        }
+    }
+
+    fun askTutorChatAboutCurrentQuestion() {
+        val st = _studyState.value
+        val question = st.questions.getOrNull(st.currentIndex) ?: return
+        val fb = st.feedback
+        val prefill = if (fb != null && !fb.isCorrect) {
+            "Sobre '${question.keyConcept}', no me quedó del todo claro por qué fallé. ¿Me lo explicas según mis PDFs?"
+        } else {
+            "Explícame con más detalle '${question.keyConcept}' basándote en mis PDFs."
+        }
+        viewModelScope.launch {
+            val p = preferences.value
+            val (_, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+            val topicMap = topics.value.associateBy { it.id }
+            val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
+            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
+            _studyState.update {
+                it.copy(
+                    mode = StudyMode.TUTOR_CHAT,
+                    chatMessages = if (it.chatMessages.isEmpty()) listOf(welcome) else it.chatMessages,
+                    chatInput = prefill,
+                    activePdfContextSummary = if (excerpts.isEmpty()) {
+                        "Sin fragmentos de PDF cargados todavía"
+                    } else {
+                        "${excerpts.size} fragmentos activos de ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
+                    }
+                )
+            }
+        }
+    }
+
     fun startLiveOralExamConnection() {
         if (!isOnline.value) {
             showBanner("El Examen Oral en Vivo requiere conexión a internet para streaming de audio bidireccional.")
@@ -527,13 +1006,17 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val topicMap = topics.value.associateBy { it.id }
         val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
             .ifEmpty { topics.value.map { it.name } }
-        liveOral.startLiveExam(
-            personality = p.personality,
-            profanityIntensity = p.profanityIntensity,
-            voiceProfile = p.voiceProfile,
-            topicNames = topicNames,
-            sampleQuestions = st.questions
-        )
+        viewModelScope.launch {
+            val (_, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+            liveOral.startLiveExam(
+                personality = p.personality,
+                profanityIntensity = p.profanityIntensity,
+                voiceProfile = p.voiceProfile,
+                topicNames = topicNames,
+                sampleQuestions = st.questions,
+                pdfExcerpts = excerpts
+            )
+        }
     }
 
     fun stopLiveOralExamConnection() {
@@ -612,15 +1095,58 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val p = preferences.value
                 val feedback = if (question.questionType == "MULTIPLE_CHOICE" && !isOnline.value) {
                     val exact = answer.equals(question.correctAnswer.trim(), ignoreCase = true)
+                    val mcComment = when (p.personality) {
+                        AiPersonality.STRICT_DRILL -> if (exact) {
+                            "Toshiro: Correcto. Así se responde, sin dudar."
+                        } else {
+                            when (p.profanityIntensity) {
+                                2 -> "Toshiro: Qué cagada de elección. Elegiste '$answer' al azar sin pensar; revisa por qué fallaste y memoriza lo correcto:"
+                                1 -> "Toshiro: Selección floja y errónea. Deja de adivinar y corrige esto ahora:"
+                                else -> "Toshiro: Respuesta incorrecta. No dominas la distinción clave de ${question.keyConcept}; revísala:"
+                            }
+                        }
+                        AiPersonality.CALM_MENTOR -> if (exact) {
+                            "Sofi: ¡Muy bien! Elegiste la opción correcta con claridad."
+                        } else {
+                            "Sofi: Tranquilo, vamos paso a paso para ver por qué esa opción no era y fijar un ejemplo claro."
+                        }
+                        AiPersonality.OPTIMISTIC_COACH -> if (exact) {
+                            "Marco: ¡Excelente acierto! Vas con seguridad y sin prisa."
+                        } else {
+                            "Marco: ¡Ánimo! Fue un buen intento; vamos a verlo de otra forma para que no se te vuelva a ir."
+                        }
+                    }
+                    val mcWhy = when (p.personality) {
+                        AiPersonality.CALM_MENTOR -> if (exact) {
+                            "Cumple exactamente con la definición de ${question.keyConcept}. Ejemplo práctico: úsalo como regla fija cuando compares opciones parecidas."
+                        } else {
+                            "Paso 1: '$answer' no cumple la condición clave de ${question.keyConcept}. Paso 2 (ejemplo): la opción correcta '${question.correctAnswer}' sí respeta el criterio de tu PDF."
+                        }
+                        AiPersonality.OPTIMISTIC_COACH -> if (exact) {
+                            "Coincide exactamente con ${question.keyConcept} en tu PDF."
+                        } else {
+                            "Visto desde otro ángulo: compara tu elección con la idea principal de ${question.keyConcept}; '${question.correctAnswer}' encaja directo con la causa del tema."
+                        }
+                        AiPersonality.STRICT_DRILL -> if (exact) {
+                            "Coincide con el criterio exacto de ${question.keyConcept}."
+                        } else {
+                            "'$answer' contradice la condición central de ${question.keyConcept} establecida en tu PDF."
+                        }
+                    }
+                    val mcFollowUp = when (p.personality) {
+                        AiPersonality.CALM_MENTOR -> "Antes de avanzar: ¿por qué descartarías la opción que elegiste al principio?"
+                        AiPersonality.OPTIMISTIC_COACH -> "Dilo con tus propias palabras desde otro ejemplo: ¿qué distingue a '${question.correctAnswer}'?"
+                        AiPersonality.STRICT_DRILL -> "Justifica ahora por qué '${question.correctAnswer}' es la única opción válida."
+                    }
                     EvaluationFeedback(
                         isCorrect = exact,
                         isPartial = false,
                         scorePercent = if (exact) 100 else 0,
-                        whatIsWrong = if (exact) "Selección correcta." else "Elegiste '$answer' en lugar de la formulación correcta.",
-                        whyIsWrong = if (exact) "Coincide con el concepto ${question.keyConcept}." else "Esa alternativa no cumple las condiciones de ${question.keyConcept}.",
-                        howToFix = "Respuesta correcta: ${question.correctAnswer}",
-                        followUpQuestion = "Explica brevemente por qué esta opción es la correcta.",
-                        senseiComment = if (exact) "Bien hecho." else "Error detectado. Repasa el concepto.",
+                        whatIsWrong = if (exact) "Selección correcta." else "Elegiste '$answer' en lugar de '${question.correctAnswer}'.",
+                        whyIsWrong = mcWhy,
+                        howToFix = "Respuesta correcta según tu material: ${question.correctAnswer}",
+                        followUpQuestion = mcFollowUp,
+                        senseiComment = mcComment,
                         usedOfflineFallback = true
                     )
                 } else {
@@ -705,11 +1231,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     val spokenText = buildString {
                         append(feedback.senseiComment).append(". ")
                         if (!feedback.isCorrect) {
-                            append("Qué está mal: ").append(feedback.whatIsWrong).append(". ")
+                            append("Qué falló: ").append(feedback.whatIsWrong).append(". ")
                             append("Por qué: ").append(feedback.whyIsWrong).append(". ")
                             append("Corrección: ").append(feedback.howToFix).append(". ")
+                        } else {
+                            append(feedback.whyIsWrong).append(". ")
                         }
-                        append("Seguimiento: ").append(feedback.followUpQuestion)
+                        append(feedback.followUpQuestion)
                     }
                     tts.speak("feedback_${question.id}", spokenText, p.voiceProfile, p.ttsSpeechRate)
                 }
@@ -981,7 +1509,34 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             prefs.setPersonality(personality)
-            syncCurrentPreferencesToCloud()
+        }
+    }
+
+    fun selectTutorComplete(personality: AiPersonality) {
+        val mappedVoice = when (personality) {
+            AiPersonality.STRICT_DRILL -> TtsVoiceProfile.STRICT_TUTOR
+            AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
+            AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
+        }
+        tts.stop()
+        tts.updateActiveVoiceLabelForProfile(mappedVoice)
+        viewModelScope.launch {
+            prefs.setPersonality(personality)
+            prefs.setVoiceProfile(mappedVoice)
+        }
+    }
+
+    fun selectTutorByVoice(profile: TtsVoiceProfile) {
+        val mappedPersonality = when (profile) {
+            TtsVoiceProfile.STRICT_TUTOR -> AiPersonality.STRICT_DRILL
+            TtsVoiceProfile.ANALYTIC_REVIEWER -> AiPersonality.CALM_MENTOR
+            TtsVoiceProfile.RAPID_COACH -> AiPersonality.OPTIMISTIC_COACH
+        }
+        tts.stop()
+        tts.updateActiveVoiceLabelForProfile(profile)
+        viewModelScope.launch {
+            prefs.setPersonality(mappedPersonality)
+            prefs.setVoiceProfile(profile)
         }
     }
 
@@ -993,7 +1548,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         tts.updateActiveVoiceLabelForProfile(profile)
         viewModelScope.launch {
             prefs.setVoiceProfile(profile)
-            syncCurrentPreferencesToCloud()
         }
     }
 
@@ -1034,7 +1588,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val balance = prefs.addFish(amount)
             val label = if (amount == 1) "pez" else "peces"
             _lastPenguinRewardNotice.value = "+$amount $label para Pingüi por $reason (Total: $balance)"
-            syncCurrentPreferencesToCloud()
         }
     }
 
@@ -1044,7 +1597,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (res.isSuccess) {
                 val st = res.getOrThrow()
                 _lastPenguinRewardNotice.value = "¡Pingüi comió 1 pez! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
-                syncCurrentPreferencesToCloud()
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo alimentar a Pingüi.")
             }
@@ -1055,7 +1607,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val happiness = prefs.careForPenguin()
             _lastPenguinRewardNotice.value = "Cuidaste a Pingüi ♥ Felicidad al $happiness%"
-            syncCurrentPreferencesToCloud()
         }
     }
 
@@ -1072,7 +1623,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     if (bought) "¡Desbloqueaste y equipaste '${outfit.title}' para Pingüi!"
                     else "Pingüi ahora viste '${outfit.title}'."
                 )
-                syncCurrentPreferencesToCloud()
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar la ropa.")
             }
@@ -1088,7 +1638,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     if (bought) "¡Desbloqueaste y equipaste '${accessory.title}' para Pingüi!"
                     else "Pingüi ahora usa '${accessory.title}'."
                 )
-                syncCurrentPreferencesToCloud()
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar el accesorio.")
             }
