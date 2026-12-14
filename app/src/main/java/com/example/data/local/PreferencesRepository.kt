@@ -134,7 +134,13 @@ class PreferencesRepository(private val context: Context) {
         return (storedHunger - decay).coerceIn(15, 100)
     }
 
+    private fun computeIsSleeping(lastStudyTs: Long, now: Long): Boolean {
+        if (lastStudyTs <= 0L || now <= lastStudyTs) return false
+        return (now - lastStudyTs) >= 36L * 3_600_000L
+    }
+
     val penguinMascotFlow: Flow<PenguinMascotState> = context.senseiDataStore.data.map { prefs ->
+        val now = System.currentTimeMillis()
         val unlockedOutfits = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) +
             PenguinOutfit.NATURAL.id +
             PenguinOutfit.CLASSIC_DOJO.id +
@@ -148,12 +154,13 @@ class PreferencesRepository(private val context: Context) {
         val unlockedScarves = (prefs[Keys.PENGUIN_UNLOCKED_SCARVES] ?: emptySet()) + PenguinScarf.NONE.id
         val lastFed = prefs[Keys.PENGUIN_LAST_FED] ?: 0L
         val storedHunger = (prefs[Keys.PENGUIN_HUNGER] ?: 75).coerceIn(0, 100)
-        val effectiveHunger = computeEffectiveHunger(storedHunger, lastFed, System.currentTimeMillis())
+        val effectiveHunger = computeEffectiveHunger(storedHunger, lastFed, now)
         val streak = (prefs[Keys.PENGUIN_STUDY_STREAK] ?: 0).coerceAtLeast(0)
         val bestStreak = maxOf((prefs[Keys.PENGUIN_BEST_STREAK] ?: 0).coerceAtLeast(0), streak)
         val milestones = (prefs[Keys.PENGUIN_CELEBRATED_MILESTONES] ?: emptySet())
             .mapNotNull { it.toIntOrNull() }
             .toSet()
+        val lastStudyTs = prefs[Keys.PENGUIN_LAST_STUDY_TS] ?: 0L
 
         PenguinMascotState(
             petName = prefs[Keys.PENGUIN_NAME]?.takeIf { it.isNotBlank() } ?: "Pingüinito",
@@ -176,8 +183,9 @@ class PreferencesRepository(private val context: Context) {
             lastStudyDayKey = prefs[Keys.PENGUIN_LAST_STUDY_DAY] ?: "",
             studyHistoryDays = prefs[Keys.PENGUIN_STUDY_HISTORY_DAYS] ?: emptySet(),
             celebratedMilestones = milestones,
-            lastStudyTimestamp = prefs[Keys.PENGUIN_LAST_STUDY_TS] ?: 0L,
+            lastStudyTimestamp = lastStudyTs,
             lostStreakDaysNotice = (prefs[Keys.PENGUIN_LOST_STREAK_NOTICE] ?: 0).coerceAtLeast(0),
+            isSleeping = computeIsSleeping(lastStudyTs, now),
             floatingMascotVisible = prefs[Keys.PENGUIN_FLOATING_VISIBLE] ?: true,
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true
         )
@@ -434,6 +442,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.PENGUIN_HAPPINESS] = nextHappiness
             prefs[Keys.PENGUIN_CARE_COUNT] = nextCareCount
             prefs[Keys.PENGUIN_LAST_FED] = now
+            val lastStudyTs = prefs[Keys.PENGUIN_LAST_STUDY_TS] ?: 0L
+            val streak = (prefs[Keys.PENGUIN_STUDY_STREAK] ?: 0).coerceAtLeast(0)
             updatedState = PenguinMascotState(
                 petName = prefs[Keys.PENGUIN_NAME]?.takeIf { it.isNotBlank() } ?: "Pingüinito",
                 fishCount = nextFish,
@@ -447,10 +457,28 @@ class PreferencesRepository(private val context: Context) {
                 equippedHat = PenguinHat.fromId(prefs[Keys.PENGUIN_HAT] ?: PenguinHat.NONE.id),
                 equippedScarf = PenguinScarf.fromId(prefs[Keys.PENGUIN_SCARF] ?: PenguinScarf.NONE.id),
                 unlockedOutfits = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) +
-                    PenguinOutfit.NATURAL.id + PenguinOutfit.CLASSIC_DOJO.id,
+                    PenguinOutfit.NATURAL.id +
+                    PenguinOutfit.CLASSIC_DOJO.id +
+                    PenguinOutfit.SAKURA_KIMONO.id +
+                    PenguinOutfit.EL_SALVADOR_GUAYABERA.id +
+                    PenguinOutfit.MEXICO_CHARRO_PONCHO.id +
+                    PenguinOutfit.KOREA_HANBOK.id +
+                    PenguinOutfit.CHINA_TANG_SUIT.id,
                 unlockedAccessories = (prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] ?: emptySet()) + PenguinAccessory.NONE.id,
                 unlockedHats = (prefs[Keys.PENGUIN_UNLOCKED_HATS] ?: emptySet()) + PenguinHat.NONE.id,
-                unlockedScarves = (prefs[Keys.PENGUIN_UNLOCKED_SCARVES] ?: emptySet()) + PenguinScarf.NONE.id
+                unlockedScarves = (prefs[Keys.PENGUIN_UNLOCKED_SCARVES] ?: emptySet()) + PenguinScarf.NONE.id,
+                studyStreakDays = streak,
+                bestStreakDays = maxOf((prefs[Keys.PENGUIN_BEST_STREAK] ?: 0).coerceAtLeast(0), streak),
+                lastStudyDayKey = prefs[Keys.PENGUIN_LAST_STUDY_DAY] ?: "",
+                studyHistoryDays = prefs[Keys.PENGUIN_STUDY_HISTORY_DAYS] ?: emptySet(),
+                celebratedMilestones = (prefs[Keys.PENGUIN_CELEBRATED_MILESTONES] ?: emptySet())
+                    .mapNotNull { it.toIntOrNull() }
+                    .toSet(),
+                lastStudyTimestamp = lastStudyTs,
+                lostStreakDaysNotice = (prefs[Keys.PENGUIN_LOST_STREAK_NOTICE] ?: 0).coerceAtLeast(0),
+                isSleeping = computeIsSleeping(lastStudyTs, now),
+                floatingMascotVisible = prefs[Keys.PENGUIN_FLOATING_VISIBLE] ?: true,
+                soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true
             )
         }
         return errorMsg?.let { Result.failure(IllegalStateException(it)) }
@@ -511,7 +539,9 @@ class PreferencesRepository(private val context: Context) {
             if (state.lastStudyTimestamp > 0L) {
                 prefs[Keys.PENGUIN_LAST_STUDY_TS] = state.lastStudyTimestamp
             }
+            prefs[Keys.PENGUIN_LOST_STREAK_NOTICE] = state.lostStreakDaysNotice.coerceAtLeast(0)
             prefs[Keys.PENGUIN_FLOATING_VISIBLE] = state.floatingMascotVisible
+            prefs[Keys.SOUND_ENABLED] = state.soundEnabled
         }
     }
 
@@ -615,34 +645,55 @@ class PreferencesRepository(private val context: Context) {
         context.senseiDataStore.edit { it[Keys.PENGUIN_FLOATING_VISIBLE] = visible }
     }
 
+    private fun readNotificationSettingsFrom(prefs: Preferences): PenguinNotificationSettings =
+        PenguinNotificationSettings(
+            enabled = prefs[Keys.NOTIF_ENABLED] ?: true,
+            remind7Days = prefs[Keys.NOTIF_7D] ?: true,
+            remind3Days = prefs[Keys.NOTIF_3D] ?: true,
+            remind1Day = prefs[Keys.NOTIF_1D] ?: true,
+            remindSameDay = prefs[Keys.NOTIF_0D] ?: true,
+            reminderHour = (prefs[Keys.NOTIF_HOUR] ?: 9).coerceIn(0, 23),
+            reminderMinute = (prefs[Keys.NOTIF_MINUTE] ?: 0).coerceIn(0, 59)
+        )
+
     suspend fun upsertExamReminder(exam: PenguinExamReminder): List<PenguinExamReminder> {
         var updatedList = emptyList<PenguinExamReminder>()
+        var notifSettings = PenguinNotificationSettings()
         context.senseiDataStore.edit { prefs ->
             val current = ExamReminderScheduler.decodeExamsFromJson(prefs[Keys.PENGUIN_EXAMS_JSON] ?: "[]")
             updatedList = (current.filterNot { it.id == exam.id } + exam).sortedBy { it.examDateMillis }
             prefs[Keys.PENGUIN_EXAMS_JSON] = ExamReminderScheduler.encodeExamsToJson(updatedList)
+            notifSettings = readNotificationSettingsFrom(prefs)
         }
+        ExamReminderScheduler.syncCacheAndReschedule(context, updatedList, notifSettings)
         return updatedList
     }
 
     suspend fun deleteExamReminder(examId: String): List<PenguinExamReminder> {
         var updatedList = emptyList<PenguinExamReminder>()
+        var notifSettings = PenguinNotificationSettings()
         context.senseiDataStore.edit { prefs ->
             val current = ExamReminderScheduler.decodeExamsFromJson(prefs[Keys.PENGUIN_EXAMS_JSON] ?: "[]")
             updatedList = current.filterNot { it.id == examId }
             prefs[Keys.PENGUIN_EXAMS_JSON] = ExamReminderScheduler.encodeExamsToJson(updatedList)
+            notifSettings = readNotificationSettingsFrom(prefs)
         }
+        ExamReminderScheduler.syncCacheAndReschedule(context, updatedList, notifSettings)
         return updatedList
     }
 
     suspend fun replaceAllExamReminders(exams: List<PenguinExamReminder>) {
         val sorted = exams.sortedBy { it.examDateMillis }
-        context.senseiDataStore.edit {
-            it[Keys.PENGUIN_EXAMS_JSON] = ExamReminderScheduler.encodeExamsToJson(sorted)
+        var notifSettings = PenguinNotificationSettings()
+        context.senseiDataStore.edit { prefs ->
+            prefs[Keys.PENGUIN_EXAMS_JSON] = ExamReminderScheduler.encodeExamsToJson(sorted)
+            notifSettings = readNotificationSettingsFrom(prefs)
         }
+        ExamReminderScheduler.syncCacheAndReschedule(context, sorted, notifSettings)
     }
 
     suspend fun updateNotificationSettings(settings: PenguinNotificationSettings) {
+        var currentExams = emptyList<PenguinExamReminder>()
         context.senseiDataStore.edit { prefs ->
             prefs[Keys.NOTIF_ENABLED] = settings.enabled
             prefs[Keys.NOTIF_7D] = settings.remind7Days
@@ -651,7 +702,21 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.NOTIF_0D] = settings.remindSameDay
             prefs[Keys.NOTIF_HOUR] = settings.reminderHour.coerceIn(0, 23)
             prefs[Keys.NOTIF_MINUTE] = settings.reminderMinute.coerceIn(0, 59)
+            currentExams = ExamReminderScheduler.decodeExamsFromJson(prefs[Keys.PENGUIN_EXAMS_JSON] ?: "[]")
         }
+        ExamReminderScheduler.syncCacheAndReschedule(context, currentExams, settings)
+    }
+
+    suspend fun syncExamRemindersWithSystem() {
+        val exams = penguinExamsFlow.first()
+        val settings = notificationSettingsFlow.first()
+        ExamReminderScheduler.syncCacheAndReschedule(context, exams, settings)
+    }
+
+    fun sendTestExamReminder(nearestExam: PenguinExamReminder?): Boolean {
+        if (!ExamReminderScheduler.hasNotificationPermission(context)) return false
+        ExamReminderScheduler.sendTestNotification(context, nearestExam)
+        return true
     }
 
     suspend fun updateSoundSettings(settings: PenguinSoundSettings) {

@@ -30,8 +30,10 @@ import com.example.model.PdfBatchProgress
 import com.example.model.PdfQueueStatus
 import com.example.model.PdfStatus
 import com.example.model.PenguinAccessory
+import com.example.model.PenguinExamReminder
 import com.example.model.PenguinHat
 import com.example.model.PenguinMascotState
+import com.example.model.PenguinNotificationSettings
 import com.example.model.PenguinOutfit
 import com.example.model.PenguinPhraseBank
 import com.example.model.PenguinReactionMood
@@ -160,6 +162,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     val soundSettings: StateFlow<PenguinSoundSettings> = prefs.soundSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, PenguinSoundSettings())
 
+    val penguinExams: StateFlow<List<PenguinExamReminder>> = prefs.penguinExamsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val notificationSettings: StateFlow<PenguinNotificationSettings> = prefs.notificationSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PenguinNotificationSettings())
+
     val topics: StateFlow<List<TopicEntity>> = dao.observeTopics()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -195,6 +203,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _lastPenguinRewardNotice = MutableStateFlow<String?>(null)
     private val _penguinReaction = MutableStateFlow(PenguinTransientReaction())
+    private val _wokenUpThisSession = MutableStateFlow(false)
     private var liveOralAttemptId: String = UUID.randomUUID().toString()
     private var tapPhraseIndex: Int = 0
 
@@ -202,9 +211,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         prefs.penguinMascotFlow,
         _lastPenguinRewardNotice,
         _penguinReaction,
-        studyPlanOverview
-    ) { mascot, notice, reaction, plan ->
+        studyPlanOverview,
+        _wokenUpThisSession
+    ) { mascot, notice, reaction, plan, wokenUp ->
         val todayKey = SpacedRepetitionPlanner.todayDateKey()
+        val effectiveSleeping = mascot.isSleeping && !wokenUp
         val effectiveMood: PenguinReactionMood
         val effectiveMessage: String?
         if (reaction.mood != PenguinReactionMood.IDLE && !reaction.message.isNullOrBlank()) {
@@ -212,11 +223,16 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             effectiveMessage = reaction.message
         } else {
             effectiveMood = when {
+                effectiveSleeping -> PenguinReactionMood.SLEEPING
+                mascot.lostStreakDaysNotice > 0 -> PenguinReactionMood.SAD_GENTLE
                 mascot.isHungry -> PenguinReactionMood.STUDY_REMINDER
                 plan.totalDueCards > 0 -> PenguinReactionMood.STUDY_REMINDER
                 else -> PenguinReactionMood.IDLE
             }
             effectiveMessage = when {
+                effectiveSleeping -> PenguinPhraseBank.sleepPhrases.first()
+                mascot.lostStreakDaysNotice > 0 ->
+                    PenguinPhraseBank.gentleStreakLostPhrase(mascot.lostStreakDaysNotice)
                 mascot.isHungry -> "¡Tengo hambre! Completa una lección para darme pescaditos 🐟"
                 plan.totalDueCards > 0 && mascot.lastStudyDayKey != todayKey ->
                     "Recordatorio de estudio: tienes ${plan.totalDueCards} tarjetas pendientes hoy. ¡Mantén tu racha!"
@@ -226,6 +242,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             }
         }
         mascot.copy(
+            isSleeping = effectiveSleeping,
             reactionMood = effectiveMood,
             reactionMessage = effectiveMessage,
             reactionNonce = reaction.nonce,
@@ -289,32 +306,38 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
-        // Saludo inicial y comprobación suave de racha / sueño
+        // Saludo inicial, sincronización de recordatorios y comprobación suave de racha / sueño
         viewModelScope.launch {
+            prefs.syncExamRemindersWithSystem()
             val todayKey = SpacedRepetitionPlanner.todayDateKey()
             val yesterdayKey = SpacedRepetitionPlanner.todayDateKey(System.currentTimeMillis() - 86_400_000L)
             val brokenStreak = prefs.detectAndRecordBrokenStreakIfNeeded(todayKey, yesterdayKey)
             val mascotSnapshot = prefs.penguinMascotFlow.first()
+            val launchSoundPrefs = prefs.soundSettingsFlow.first()
+            val playOnLaunch = launchSoundPrefs.greetingSoundOnLaunch
             when {
                 brokenStreak > 0 -> {
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.SAD_GENTLE,
                         message = PenguinPhraseBank.gentleStreakLostPhrase(brokenStreak),
-                        soundOverride = PenguinSoundEffect.SAD_GENTLE
+                        soundOverride = PenguinSoundEffect.SAD_GENTLE,
+                        playSound = playOnLaunch
                     )
                 }
                 mascotSnapshot.isSleeping -> {
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.SLEEPING,
                         message = PenguinPhraseBank.sleepPhrases.random(),
-                        soundOverride = PenguinSoundEffect.SLEEP
+                        soundOverride = PenguinSoundEffect.SLEEP,
+                        playSound = playOnLaunch
                     )
                 }
                 else -> {
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.GREETING,
                         message = PenguinPhraseBank.launchGreetings.random(),
-                        soundOverride = PenguinSoundEffect.GREETING
+                        soundOverride = PenguinSoundEffect.GREETING,
+                        playSound = playOnLaunch
                     )
                 }
             }
@@ -1220,24 +1243,37 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             var grantedFish = 0
             if (oral.questionsAskedCount > 0) {
+                _wokenUpThisSession.value = true
                 dao.insertSession(sessionEntity)
                 val todayKey = SpacedRepetitionPlanner.todayDateKey()
                 val yesterdayKey = SpacedRepetitionPlanner.todayDateKey(System.currentTimeMillis() - 86_400_000L)
                 prefs.markPlanDayCompleted(todayKey)
-                prefs.recordDailyStudyStreak(todayKey, yesterdayKey)
+                val streak = prefs.recordDailyStudyStreak(todayKey, yesterdayKey)
+                val milestoneHit = PenguinPhraseBank.streakMilestones.firstOrNull {
+                    it == streak && it !in penguinState.value.celebratedMilestones
+                }
+                if (milestoneHit != null) {
+                    prefs.markStreakMilestoneCelebrated(milestoneHit)
+                }
                 val (granted, newBalance) = prefs.awardLessonCompletionFish(liveOralAttemptId, lessonFish)
                 if (granted) {
                     grantedFish = lessonFish
-                    _lastPenguinRewardNotice.value =
+                    _lastPenguinRewardNotice.value = if (milestoneHit != null) {
+                        "¡Hito de $milestoneHit días de racha! +$lessonFish pescados para ${penguinState.value.petName} (Saldo: $newBalance)"
+                    } else {
                         "Nota ${formatGrade10(gradeOutOf10)}/10: +$lessonFish pescados para ${penguinState.value.petName} (Saldo: $newBalance)"
+                    }
                 }
                 triggerPenguinReaction(
-                    mood = if (gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
-                    message = if (gradeOutOf10 >= 7.0f) {
-                        "¡Gran examen oral (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados 🐟"
-                    } else {
-                        "Completaste el examen oral (${formatGrade10(gradeOutOf10)}/10) y sumaste +$grantedFish pescados. ¡Vamos a reforzar!"
-                    }
+                    mood = if (milestoneHit != null || gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                    message = when {
+                        milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
+                        gradeOutOf10 >= 7.0f ->
+                            "¡Gran examen oral (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados 🐟"
+                        else ->
+                            "Completaste el examen oral (${formatGrade10(gradeOutOf10)}/10) y sumaste +$grantedFish pescados. ¡Vamos a reforzar!"
+                    },
+                    soundOverride = if (milestoneHit != null) PenguinSoundEffect.STREAK_CELEBRATION else null
                 )
             }
             _studyState.update {
@@ -1684,30 +1720,42 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             failedTopicsSummary = failedSummary
         )
         viewModelScope.launch {
+            _wokenUpThisSession.value = true
             dao.insertSession(sessionEntity)
             val todayKey = SpacedRepetitionPlanner.todayDateKey()
             val yesterdayKey = SpacedRepetitionPlanner.todayDateKey(System.currentTimeMillis() - 86_400_000L)
             prefs.markPlanDayCompleted(todayKey)
             val streak = prefs.recordDailyStudyStreak(todayKey, yesterdayKey)
+            val milestoneHit = PenguinPhraseBank.streakMilestones.firstOrNull {
+                it == streak && it !in penguinState.value.celebratedMilestones
+            }
+            if (milestoneHit != null) {
+                prefs.markStreakMilestoneCelebrated(milestoneHit)
+            }
             var grantedFish = 0
             if (st.examAnswersCorrect.isNotEmpty()) {
                 val (granted, newBalance) = prefs.awardLessonCompletionFish(st.attemptId, lessonFish)
                 if (granted) {
                     grantedFish = lessonFish
-                    _lastPenguinRewardNotice.value =
+                    _lastPenguinRewardNotice.value = if (milestoneHit != null) {
+                        "¡Hito de $milestoneHit días de racha! +$lessonFish pescados para ${penguinState.value.petName} (Saldo: $newBalance)"
+                    } else {
                         "Lección ${formatGrade10(gradeOutOf10)}/10: +$lessonFish pescados para ${penguinState.value.petName} (Saldo: $newBalance)"
+                    }
                 }
             }
             triggerPenguinReaction(
-                mood = if (gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                mood = if (milestoneHit != null || gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
                 message = when {
+                    milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
                     gradeOutOf10 >= 7.0f ->
                         "¡Lección completada con ${formatGrade10(gradeOutOf10)}/10! +$grantedFish pescados y racha de $streak días 🐟"
                     gradeOutOf10 > 5.0f ->
                         "¡Bien hecho (${formatGrade10(gradeOutOf10)}/10)! Sumaste +$grantedFish pescados. Un repaso más y subes de nivel."
                     else ->
                         "¡Gran esfuerzo por terminar (${formatGrade10(gradeOutOf10)}/10)! Ganaste +$grantedFish pescados para seguir practicando."
-                }
+                },
+                soundOverride = if (milestoneHit != null) PenguinSoundEffect.STREAK_CELEBRATION else null
             )
             _studyState.update {
                 it.copy(
@@ -2037,7 +2085,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private fun triggerPenguinReaction(
         mood: PenguinReactionMood,
         message: String,
-        soundOverride: PenguinSoundEffect? = null
+        soundOverride: PenguinSoundEffect? = null,
+        playSound: Boolean = true
     ) {
         _penguinReaction.update { prev ->
             PenguinTransientReaction(
@@ -2047,7 +2096,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             )
         }
         val effect = soundOverride ?: soundEffectForMood(mood)
-        if (effect != null) {
+        if (playSound && effect != null) {
             playMascotSound(effect)
         }
     }
@@ -2069,6 +2118,81 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun updateGreetingSoundOnLaunch(enabled: Boolean) {
+        viewModelScope.launch {
+            val current = soundSettings.value
+            prefs.updateSoundSettings(current.copy(greetingSoundOnLaunch = enabled))
+        }
+    }
+
+    fun setFloatingMascotVisible(visible: Boolean) {
+        viewModelScope.launch {
+            prefs.setFloatingMascotVisible(visible)
+        }
+    }
+
+    fun dismissLostStreakNotice() {
+        viewModelScope.launch {
+            prefs.dismissLostStreakNotice()
+        }
+    }
+
+    // --- Exam Reminders & Notifications ---
+    fun upsertExamReminder(
+        subject: String,
+        examName: String,
+        examDateMillis: Long,
+        examTimeText: String = "",
+        existingId: String? = null
+    ) {
+        val cleanSubject = subject.trim()
+        val cleanExam = examName.trim().ifBlank { cleanSubject }
+        if (cleanSubject.isBlank() || examDateMillis <= 0L) return
+        viewModelScope.launch {
+            val reminder = PenguinExamReminder(
+                id = existingId ?: UUID.randomUUID().toString(),
+                subject = cleanSubject,
+                examName = cleanExam,
+                examDateMillis = examDateMillis,
+                examTimeText = examTimeText.trim()
+            )
+            prefs.upsertExamReminder(reminder)
+            showBanner("Examen '$cleanSubject' guardado. Pingüinito te avisará a tiempo 🐧")
+        }
+    }
+
+    fun deleteExamReminder(examId: String) {
+        viewModelScope.launch {
+            prefs.deleteExamReminder(examId)
+            showBanner("Recordatorio de examen eliminado.")
+        }
+    }
+
+    fun updateNotificationSettings(settings: PenguinNotificationSettings) {
+        viewModelScope.launch {
+            prefs.updateNotificationSettings(settings)
+        }
+    }
+
+    fun sendTestExamNotification() {
+        viewModelScope.launch {
+            val nearest = penguinExams.value.firstOrNull { it.daysUntil() >= 0 }
+                ?: penguinExams.value.firstOrNull()
+            val sent = prefs.sendTestExamReminder(nearest)
+            if (sent) {
+                showBanner("Notificación de prueba enviada 🐧")
+            } else {
+                showBanner("Activa el permiso de notificaciones en tu dispositivo para probar avisos.")
+            }
+        }
+    }
+
+    fun syncExamNotificationsWithSystem() {
+        viewModelScope.launch {
+            prefs.syncExamRemindersWithSystem()
+        }
+    }
+
     private fun formatGrade10(grade: Float): String {
         val rounded = (grade * 10f).roundToInt() / 10f
         return if (rounded % 1f == 0f) rounded.toInt().toString() else String.format(java.util.Locale.US, "%.1f", rounded)
@@ -2086,7 +2210,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun tapPenguin() {
         val current = penguinState.value
         val plan = studyPlanOverview.value
+        if (current.lostStreakDaysNotice > 0) {
+            viewModelScope.launch { prefs.dismissLostStreakNotice() }
+        }
         if (current.isSleeping || current.reactionMood == PenguinReactionMood.SLEEPING) {
+            _wokenUpThisSession.value = true
             triggerPenguinReaction(
                 mood = PenguinReactionMood.WAKING_UP,
                 message = PenguinPhraseBank.wakeUpPhrases.random(),
@@ -2134,6 +2262,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun feedPenguin() {
+        _wokenUpThisSession.value = true
         viewModelScope.launch {
             val res = prefs.feedPenguin(fishCost = 1)
             if (res.isSuccess) {
@@ -2151,6 +2280,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun feedPenguinFeast() {
+        _wokenUpThisSession.value = true
         viewModelScope.launch {
             val res = prefs.feedPenguin(fishCost = 3)
             if (res.isSuccess) {
@@ -2168,6 +2298,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun careForPenguin() {
+        _wokenUpThisSession.value = true
         viewModelScope.launch {
             val happiness = prefs.careForPenguin()
             triggerPenguinReaction(

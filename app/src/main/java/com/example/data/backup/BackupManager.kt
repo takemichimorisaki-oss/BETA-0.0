@@ -12,9 +12,15 @@ import com.example.data.local.SenseiDao
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.StudySessionEntity
 import com.example.data.local.TopicEntity
+import com.example.data.notifications.ExamReminderScheduler
+import com.example.model.AppColorPalette
 import com.example.model.PenguinAccessory
+import com.example.model.PenguinHat
 import com.example.model.PenguinMascotState
+import com.example.model.PenguinNotificationSettings
 import com.example.model.PenguinOutfit
+import com.example.model.PenguinScarf
+import com.example.model.PenguinSoundSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -94,12 +100,18 @@ class BackupManager(
                 val sessions = dao.getAllSessionsOnce()
                 val studyPrefs = prefs.preferencesFlow.first()
                 val mascotState = prefs.penguinMascotFlow.first()
+                val examReminders = prefs.penguinExamsFlow.first()
+                val notifSettings = prefs.notificationSettingsFlow.first()
+                val soundSettings = prefs.soundSettingsFlow.first()
 
                 val root = JSONObject().apply {
-                    put("schemaVersion", 1)
+                    put("schemaVersion", 2)
                     put("appName", "Sensei Pingüi")
                     put("exportedAt", System.currentTimeMillis())
                     put("includesPdfFiles", includePdfFiles)
+                    put("appearance", JSONObject().apply {
+                        put("colorPalette", studyPrefs.colorPalette.id)
+                    })
                     put("studyPlan", JSONObject().apply {
                         put("examTitle", studyPrefs.examTitle)
                         put("examDateMillis", studyPrefs.examDateMillis ?: 0L)
@@ -107,6 +119,21 @@ class BackupManager(
                         put("completedPlanDays", JSONArray().apply {
                             studyPrefs.completedPlanDays.forEach { put(it) }
                         })
+                    })
+                    put("examRemindersJson", ExamReminderScheduler.encodeExamsToJson(examReminders))
+                    put("notificationSettings", JSONObject().apply {
+                        put("enabled", notifSettings.enabled)
+                        put("remind7Days", notifSettings.remind7Days)
+                        put("remind3Days", notifSettings.remind3Days)
+                        put("remind1Day", notifSettings.remind1Day)
+                        put("remindSameDay", notifSettings.remindSameDay)
+                        put("reminderHour", notifSettings.reminderHour)
+                        put("reminderMinute", notifSettings.reminderMinute)
+                    })
+                    put("soundSettings", JSONObject().apply {
+                        put("enabled", soundSettings.enabled)
+                        put("volume", soundSettings.volume.toDouble())
+                        put("greetingSoundOnLaunch", soundSettings.greetingSoundOnLaunch)
                     })
                     put("mascot", JSONObject().apply {
                         put("petName", mascotState.petName)
@@ -118,10 +145,21 @@ class BackupManager(
                         put("lastFedTimestamp", mascotState.lastFedTimestamp)
                         put("equippedOutfit", mascotState.equippedOutfit.id)
                         put("equippedAccessory", mascotState.equippedAccessory.id)
+                        put("equippedHat", mascotState.equippedHat.id)
+                        put("equippedScarf", mascotState.equippedScarf.id)
                         put("unlockedOutfits", JSONArray().apply { mascotState.unlockedOutfits.forEach { put(it) } })
                         put("unlockedAccessories", JSONArray().apply { mascotState.unlockedAccessories.forEach { put(it) } })
+                        put("unlockedHats", JSONArray().apply { mascotState.unlockedHats.forEach { put(it) } })
+                        put("unlockedScarves", JSONArray().apply { mascotState.unlockedScarves.forEach { put(it) } })
                         put("studyStreakDays", mascotState.studyStreakDays)
+                        put("bestStreakDays", mascotState.bestStreakDays)
                         put("lastStudyDayKey", mascotState.lastStudyDayKey)
+                        put("studyHistoryDays", JSONArray().apply { mascotState.studyHistoryDays.forEach { put(it) } })
+                        put("celebratedMilestones", JSONArray().apply { mascotState.celebratedMilestones.forEach { put(it) } })
+                        put("lastStudyTimestamp", mascotState.lastStudyTimestamp)
+                        put("lostStreakDaysNotice", mascotState.lostStreakDaysNotice)
+                        put("floatingMascotVisible", mascotState.floatingMascotVisible)
+                        put("soundEnabled", mascotState.soundEnabled)
                     })
 
                     put("topics", JSONArray().apply {
@@ -554,8 +592,47 @@ class BackupManager(
                     }
                 }
 
+                root.optJSONObject("appearance")?.let { appObj ->
+                    val paletteId = appObj.optString("colorPalette", "").trim()
+                    if (paletteId.isNotEmpty()) {
+                        prefs.setColorPalette(AppColorPalette.fromId(paletteId))
+                    }
+                }
+
+                root.optString("examRemindersJson", "").takeIf { it.isNotBlank() }?.let { rawExams ->
+                    val decoded = ExamReminderScheduler.decodeExamsFromJson(rawExams)
+                    if (decoded.isNotEmpty()) {
+                        prefs.replaceAllExamReminders(decoded)
+                    }
+                }
+
+                root.optJSONObject("notificationSettings")?.let { nObj ->
+                    prefs.updateNotificationSettings(
+                        PenguinNotificationSettings(
+                            enabled = nObj.optBoolean("enabled", true),
+                            remind7Days = nObj.optBoolean("remind7Days", true),
+                            remind3Days = nObj.optBoolean("remind3Days", true),
+                            remind1Day = nObj.optBoolean("remind1Day", true),
+                            remindSameDay = nObj.optBoolean("remindSameDay", true),
+                            reminderHour = nObj.optInt("reminderHour", 9).coerceIn(0, 23),
+                            reminderMinute = nObj.optInt("reminderMinute", 0).coerceIn(0, 59)
+                        )
+                    )
+                }
+
+                root.optJSONObject("soundSettings")?.let { sObj ->
+                    prefs.updateSoundSettings(
+                        PenguinSoundSettings(
+                            enabled = sObj.optBoolean("enabled", true),
+                            volume = sObj.optDouble("volume", 0.70).toFloat().coerceIn(0f, 1f),
+                            greetingSoundOnLaunch = sObj.optBoolean("greetingSoundOnLaunch", false)
+                        )
+                    )
+                }
+
                 root.optJSONObject("mascot")?.let { mObj ->
                     val outfits = buildSet {
+                        add(PenguinOutfit.NATURAL.id)
                         add(PenguinOutfit.CLASSIC_DOJO.id)
                         val arr = mObj.optJSONArray("unlockedOutfits")
                         if (arr != null) {
@@ -569,21 +646,65 @@ class BackupManager(
                             for (i in 0 until arr.length()) add(arr.optString(i))
                         }
                     }
+                    val hats = buildSet {
+                        add(PenguinHat.NONE.id)
+                        val arr = mObj.optJSONArray("unlockedHats")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) add(arr.optString(i))
+                        }
+                    }
+                    val scarves = buildSet {
+                        add(PenguinScarf.NONE.id)
+                        val arr = mObj.optJSONArray("unlockedScarves")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) add(arr.optString(i))
+                        }
+                    }
+                    val historyDays = buildSet {
+                        val arr = mObj.optJSONArray("studyHistoryDays")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val day = arr.optString(i).trim()
+                                if (day.isNotEmpty()) add(day)
+                            }
+                        }
+                    }
+                    val celebrated = buildSet {
+                        val arr = mObj.optJSONArray("celebratedMilestones")
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val m = arr.optInt(i, -1)
+                                if (m > 0) add(m)
+                            }
+                        }
+                    }
+                    val streak = mObj.optInt("studyStreakDays", 0).coerceAtLeast(0)
                     prefs.restoreMascotState(
                         PenguinMascotState(
-                            petName = mObj.optString("petName", "Pingüi"),
+                            petName = mObj.optString("petName", "Pingüinito").ifBlank { "Pingüinito" },
                             fishCount = mObj.optInt("fishCount", 5),
                             totalFishEarned = mObj.optInt("totalFishEarned", 5),
                             hungerLevel = mObj.optInt("hungerLevel", 75),
                             happinessLevel = mObj.optInt("happinessLevel", 80),
                             careInteractionsCount = mObj.optInt("careInteractionsCount", 0),
                             lastFedTimestamp = mObj.optLong("lastFedTimestamp", 0L),
-                            equippedOutfit = PenguinOutfit.fromId(mObj.optString("equippedOutfit", PenguinOutfit.CLASSIC_DOJO.id)),
+                            equippedOutfit = PenguinOutfit.fromId(mObj.optString("equippedOutfit", PenguinOutfit.NATURAL.id)),
                             equippedAccessory = PenguinAccessory.fromId(mObj.optString("equippedAccessory", PenguinAccessory.NONE.id)),
+                            equippedHat = PenguinHat.fromId(mObj.optString("equippedHat", PenguinHat.NONE.id)),
+                            equippedScarf = PenguinScarf.fromId(mObj.optString("equippedScarf", PenguinScarf.NONE.id)),
                             unlockedOutfits = outfits,
                             unlockedAccessories = accessories,
-                            studyStreakDays = mObj.optInt("studyStreakDays", 0),
-                            lastStudyDayKey = mObj.optString("lastStudyDayKey", "")
+                            unlockedHats = hats,
+                            unlockedScarves = scarves,
+                            studyStreakDays = streak,
+                            bestStreakDays = maxOf(mObj.optInt("bestStreakDays", streak), streak),
+                            lastStudyDayKey = mObj.optString("lastStudyDayKey", ""),
+                            studyHistoryDays = historyDays,
+                            celebratedMilestones = celebrated,
+                            lastStudyTimestamp = mObj.optLong("lastStudyTimestamp", 0L),
+                            lostStreakDaysNotice = mObj.optInt("lostStreakDaysNotice", 0).coerceAtLeast(0),
+                            floatingMascotVisible = mObj.optBoolean("floatingMascotVisible", true),
+                            soundEnabled = mObj.optBoolean("soundEnabled", true)
                         )
                     )
                 }

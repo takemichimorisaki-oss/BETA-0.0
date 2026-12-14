@@ -149,8 +149,20 @@ class SenseiTtsManager(context: Context) : TextToSpeech.OnInitListener {
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
-                if (geminiAudioJob?.isActive != true && _activeMessageId.value == utteranceId) {
-                    _activeMessageId.value = null
+                if (geminiAudioJob?.isActive != true) {
+                    val baseId = utteranceId?.substringBefore("_part_")?.substringBefore("_pause_")
+                    if (_activeMessageId.value == utteranceId || _activeMessageId.value == baseId) {
+                        _activeMessageId.value = null
+                    }
+                }
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (geminiAudioJob?.isActive != true) {
+                    val baseId = utteranceId?.substringBefore("_part_")?.substringBefore("_pause_")
+                    if (_activeMessageId.value == utteranceId || _activeMessageId.value == baseId) {
+                        _activeMessageId.value = null
+                    }
                 }
             }
         })
@@ -403,7 +415,7 @@ class SenseiTtsManager(context: Context) : TextToSpeech.OnInitListener {
             activeAudioTrack = track
 
             session.send(
-                "Lee literalmente en voz alta en español con entonación natural y pausas claras:\n${text.take(2800)}",
+                "Lee literalmente en voz alta en español con entonación natural y pausas claras:\n${text.take(4500)}",
                 turnComplete = true
             )
 

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -21,8 +25,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Schedule
@@ -41,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -51,11 +59,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.TopicEntity
+import com.example.data.notifications.ExamReminderScheduler
+import com.example.model.PenguinExamReminder
+import com.example.model.PenguinNotificationSettings
 import com.example.model.StudyMode
 import com.example.model.StudyPlanDay
 import com.example.model.StudyPlanOverview
@@ -81,12 +93,34 @@ fun StudyPlanScreen(
     onStartPlannedSession: (StudyMode, Set<Long>) -> Unit,
     onCreateManualFlashcard: (Long, String, String, String) -> Unit,
     onOpenNewTopicDialog: () -> Unit,
+    examReminders: List<PenguinExamReminder> = emptyList(),
+    notificationSettings: PenguinNotificationSettings = PenguinNotificationSettings(),
+    onUpsertExamReminder: (subject: String, examName: String, examDateMillis: Long, examTimeText: String, existingId: String?) -> Unit = { _, _, _, _, _ -> },
+    onDeleteExamReminder: (String) -> Unit = {},
+    onUpdateNotificationSettings: (PenguinNotificationSettings) -> Unit = {},
+    onSendTestExamNotification: () -> Unit = {},
+    onNotificationPermissionGranted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    val context = LocalContext.current
     var showDatePicker by remember { mutableStateOf(false) }
     var showEditExamTitleDialog by remember { mutableStateOf(false) }
     var addCardForTopic by remember { mutableStateOf<TopicEntity?>(null) }
+    var showAddExamReminderDialog by remember { mutableStateOf(false) }
+    var editingExamReminder by remember { mutableStateOf<PenguinExamReminder?>(null) }
+    var hasNotifPermission by remember {
+        mutableStateOf(ExamReminderScheduler.hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || ExamReminderScheduler.hasNotificationPermission(context)
+        if (granted) {
+            onNotificationPermissionGranted()
+        }
+    }
 
     if (showDatePicker) {
         val initialUtcMillis = remember(overview.examDateMillis) {
@@ -158,6 +192,24 @@ fun StudyPlanScreen(
                 addCardForTopic = null
             },
             onDismiss = { addCardForTopic = null }
+        )
+    }
+
+    if (showAddExamReminderDialog || editingExamReminder != null) {
+        AddOrEditExamReminderDialog(
+            initialReminder = editingExamReminder,
+            onConfirm = { subject, examName, dateMillis, timeText ->
+                onUpsertExamReminder(subject, examName, dateMillis, timeText, editingExamReminder?.id)
+                showAddExamReminderDialog = false
+                editingExamReminder = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            },
+            onDismiss = {
+                showAddExamReminderDialog = false
+                editingExamReminder = null
+            }
         )
     }
 
@@ -293,6 +345,178 @@ fun StudyPlanScreen(
                                     modifier = Modifier.testTag("daily_minutes_$mins")
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Multi-Exam Reminders & Notification Settings Card
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth().testTag("penguin_exam_reminders_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (notificationSettings.enabled) Icons.Default.NotificationsActive else Icons.Default.NotificationsOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column {
+                                Text(
+                                    text = "Recordatorios de exámenes",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Pingüinito calcula los días y te avisa a tiempo",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = notificationSettings.enabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                onUpdateNotificationSettings(notificationSettings.copy(enabled = enabled))
+                            },
+                            modifier = Modifier.testTag("toggle_exam_notifications_switch")
+                        )
+                    }
+
+                    if (notificationSettings.enabled) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = notificationSettings.remind7Days,
+                                onClick = {
+                                    onUpdateNotificationSettings(
+                                        notificationSettings.copy(remind7Days = !notificationSettings.remind7Days)
+                                    )
+                                },
+                                label = { Text("7 días antes") }
+                            )
+                            FilterChip(
+                                selected = notificationSettings.remind3Days,
+                                onClick = {
+                                    onUpdateNotificationSettings(
+                                        notificationSettings.copy(remind3Days = !notificationSettings.remind3Days)
+                                    )
+                                },
+                                label = { Text("3 días") }
+                            )
+                            FilterChip(
+                                selected = notificationSettings.remind1Day,
+                                onClick = {
+                                    onUpdateNotificationSettings(
+                                        notificationSettings.copy(remind1Day = !notificationSettings.remind1Day)
+                                    )
+                                },
+                                label = { Text("1 día") }
+                            )
+                            FilterChip(
+                                selected = notificationSettings.remindSameDay,
+                                onClick = {
+                                    onUpdateNotificationSettings(
+                                        notificationSettings.copy(remindSameDay = !notificationSettings.remindSameDay)
+                                    )
+                                },
+                                label = { Text("Mismo día") }
+                            )
+                        }
+                    }
+
+                    if (examReminders.isEmpty()) {
+                        Text(
+                            text = "Añade asignaturas y fechas para recibir recordatorios automáticos aunque la app esté cerrada.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        examReminders.forEach { reminder ->
+                            val dateFmt = remember(reminder.examDateMillis) {
+                                SimpleDateFormat("dd MMM yyyy", Locale.forLanguageTag("es-ES"))
+                                    .format(Date(reminder.examDateMillis))
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = MaterialTheme.shapes.small,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "${reminder.subject} • ${reminder.examName}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$dateFmt • ${reminder.countdownLabel()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (reminder.daysUntil() in 0..3) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { editingExamReminder = reminder }) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Editar examen", modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { onDeleteExamReminder(reminder.id) }) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Eliminar examen", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { showAddExamReminderDialog = true },
+                            modifier = Modifier.weight(1f).testTag("add_exam_reminder_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Agregar examen")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    onSendTestExamNotification()
+                                }
+                            },
+                            modifier = Modifier.testTag("test_exam_notification_button")
+                        ) {
+                            Text(if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) "Dar permiso" else "Probar aviso")
                         }
                     }
                 }
@@ -661,6 +885,110 @@ private fun CreateManualFlashcardDialog(
                 modifier = Modifier.testTag("save_manual_card_button")
             ) {
                 Text("Guardar tarjeta")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddOrEditExamReminderDialog(
+    initialReminder: PenguinExamReminder?,
+    onConfirm: (subject: String, examName: String, examDateMillis: Long, examTimeText: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var subject by remember(initialReminder) { mutableStateOf(initialReminder?.subject ?: "") }
+    var examName by remember(initialReminder) { mutableStateOf(initialReminder?.examName ?: "") }
+    var examTimeText by remember(initialReminder) { mutableStateOf(initialReminder?.examTimeText ?: "") }
+    var selectedDateMillis by remember(initialReminder) {
+        mutableStateOf(
+            initialReminder?.examDateMillis ?: (System.currentTimeMillis() + 7L * 86_400_000L)
+        )
+    }
+    var showInnerDatePicker by remember { mutableStateOf(false) }
+
+    if (showInnerDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = localMillisToUtcMidnight(selectedDateMillis)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showInnerDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { utc ->
+                            selectedDateMillis = utcMidnightToLocalStartOfDay(utc)
+                        }
+                        showInnerDatePicker = false
+                    }
+                ) {
+                    Text("Elegir fecha")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showInnerDatePicker = false }) {
+                    Text("Cancelar")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    val formattedDate = remember(selectedDateMillis) {
+        SimpleDateFormat("EEE dd 'de' MMM yyyy", Locale.forLanguageTag("es-ES")).format(Date(selectedDateMillis))
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(if (initialReminder == null) "Nuevo recordatorio de examen" else "Editar examen")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = subject,
+                    onValueChange = { subject = it },
+                    label = { Text("Asignatura (ej: Biología)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("reminder_subject_input")
+                )
+                OutlinedTextField(
+                    value = examName,
+                    onValueChange = { examName = it },
+                    label = { Text("Nombre del examen (ej: Parcial 1)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("reminder_exam_name_input")
+                )
+                OutlinedTextField(
+                    value = examTimeText,
+                    onValueChange = { examTimeText = it },
+                    label = { Text("Hora opcional (ej: 09:30)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("reminder_exam_time_input")
+                )
+                OutlinedButton(
+                    onClick = { showInnerDatePicker = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Fecha: $formattedDate")
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(subject, examName, selectedDateMillis, examTimeText) },
+                enabled = subject.isNotBlank(),
+                modifier = Modifier.testTag("save_exam_reminder_button")
+            ) {
+                Text("Guardar")
             }
         },
         dismissButton = {

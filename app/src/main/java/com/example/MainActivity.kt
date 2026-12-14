@@ -122,6 +122,8 @@ private fun SenseiPinguiApp(
     val errorHistory by viewModel.errorHistory.collectAsStateWithLifecycle()
     val recentSessions by viewModel.recentSessions.collectAsStateWithLifecycle()
     val studyPlanOverview by viewModel.studyPlanOverview.collectAsStateWithLifecycle()
+    val penguinExams by viewModel.penguinExams.collectAsStateWithLifecycle()
+    val notificationSettings by viewModel.notificationSettings.collectAsStateWithLifecycle()
     val penguinState by viewModel.penguinState.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val activeProgress by viewModel.activeBatchProgress.collectAsStateWithLifecycle()
@@ -353,6 +355,13 @@ private fun SenseiPinguiApp(
                                 },
                                 onCreateManualFlashcard = viewModel::createManualFlashcard,
                                 onOpenNewTopicDialog = { showNewTopicDialog = true },
+                                examReminders = penguinExams,
+                                notificationSettings = notificationSettings,
+                                onUpsertExamReminder = viewModel::upsertExamReminder,
+                                onDeleteExamReminder = viewModel::deleteExamReminder,
+                                onUpdateNotificationSettings = viewModel::updateNotificationSettings,
+                                onSendTestExamNotification = viewModel::sendTestExamNotification,
+                                onNotificationPermissionGranted = viewModel::syncExamNotificationsWithSystem,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
