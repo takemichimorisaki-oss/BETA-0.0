@@ -151,6 +151,12 @@ interface SenseiDao {
     @Query("UPDATE error_history SET resolved = 1 WHERE id = :id")
     suspend fun markErrorResolved(id: Long)
 
+    @Query("DELETE FROM error_history WHERE id = :id")
+    suspend fun deleteErrorById(id: Long)
+
+    @Query("DELETE FROM error_history")
+    suspend fun deleteAllErrors()
+
     // --- Sessions ---
     @Query("SELECT * FROM study_sessions ORDER BY completedAt DESC LIMIT 30")
     fun observeRecentSessions(): Flow<List<StudySessionEntity>>

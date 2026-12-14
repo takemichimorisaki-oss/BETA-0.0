@@ -16,24 +16,24 @@ enum class AiPersonality(
     STRICT_DRILL(
         id = "STRICT_DRILL",
         characterName = "Toshiro",
-        title = "Toshiro • Profesor implacable",
-        subtitle = "Profesor profesional, firme y muy seguro. Regaña sin filtro y con groserías contra el error cuando fallas (nivel 2 por defecto) y luego explica con claridad el porqué y lo correcto.",
+        title = "Toshiro • Catedrático implacable",
+        subtitle = "Docente universitario de alto nivel: explica por pasos con ejemplos precisos y comprueba que entendiste. En nivel 2 corrige errores con groserías directas y autoridad, sin insultos discriminatorios ni amenazas.",
         badgeText = "Toshiro",
         voiceGenderLabel = "Voz Masculina 1"
     ),
     CALM_MENTOR(
         id = "CALM_MENTOR",
         characterName = "Sofi",
-        title = "Sofi • Tutora paciente",
-        subtitle = "Estudiosa y paciente: explica paso a paso con ejemplos claros y comprueba que entendiste antes de avanzar. Sin groserías.",
+        title = "Sofi • Docente cercana y paciente",
+        subtitle = "Docente universitaria de alto nivel: cercana, cálida y paciente. Explica con precisión paso a paso con ejemplos claros y comprueba que entendiste.",
         badgeText = "Sofi",
         voiceGenderLabel = "Voz Femenina"
     ),
     OPTIMISTIC_COACH(
         id = "OPTIMISTIC_COACH",
         characterName = "Marco",
-        title = "Marco • Profesor motivacional",
-        subtitle = "Calmado, paciente y alentador: anima con sinceridad, explica sin prisa y lo explica de otra forma si no entiendes. Sin groserías.",
+        title = "Marco • Docente calmado y motivador",
+        subtitle = "Docente universitario de alto nivel: calmado y motivador. Explica paso a paso con precisión, ejemplos y enfoques distintos, y comprueba que entendiste.",
         badgeText = "Marco",
         voiceGenderLabel = "Voz Masculina 2"
     );
@@ -175,14 +175,58 @@ enum class AppColorPalette(
 ) {
     SAKURA(
         id = "SAKURA",
-        title = "Sakura",
-        subtitleTag = "Rosa y blanco",
+        title = "Japón • Sakura",
+        subtitleTag = "Rosa y torii",
         description = "Blanco papel de arroz luminoso con rosa flor de cerezo e ink profundo",
         isDarkPalette = false,
         primaryHex = 0xFFBE185DL,
         secondaryHex = 0xFF9D174DL,
         tertiaryHex = 0xFFF472B6L,
         surfacePreviewHex = 0xFFFFF8FAL
+    ),
+    EL_SALVADOR(
+        id = "EL_SALVADOR",
+        title = "El Salvador • Azul y Blanco",
+        subtitleTag = "Celeste y marino",
+        description = "Azul cobalto tradicional con celeste pacífico y blanco claro",
+        isDarkPalette = false,
+        primaryHex = 0xFF0284C7L,
+        secondaryHex = 0xFF1E3A8AL,
+        tertiaryHex = 0xFF38BDF8L,
+        surfacePreviewHex = 0xFFF0F9FFL
+    ),
+    MEXICO(
+        id = "MEXICO",
+        title = "México • 🇲🇽",
+        subtitleTag = "Verde y oro",
+        description = "Verde esmeralda vibrante con rojo estandarte y oro cálido",
+        isDarkPalette = false,
+        primaryHex = 0xFF047857L,
+        secondaryHex = 0xFFDC2626L,
+        tertiaryHex = 0xFFF59E0BL,
+        surfacePreviewHex = 0xFFECFDF5L
+    ),
+    COREA(
+        id = "COREA",
+        title = "Corea • 🇰🇷",
+        subtitleTag = "Azul, rojo y crema",
+        description = "Azul taeguk, rojo real y crema tradicional de pergamino",
+        isDarkPalette = false,
+        primaryHex = 0xFF1D4ED8L,
+        secondaryHex = 0xFFB91C1CL,
+        tertiaryHex = 0xFF3B82F6L,
+        surfacePreviewHex = 0xFFF8FAFCL
+    ),
+    CHINA(
+        id = "CHINA",
+        title = "China • 🇨🇳",
+        subtitleTag = "Rojo imperial y oro",
+        description = "Rojo bermellón dinástico con acentos dorados imperiales",
+        isDarkPalette = true,
+        primaryHex = 0xFFDC2626L,
+        secondaryHex = 0xFFFBBF24L,
+        tertiaryHex = 0xFFEF4444L,
+        surfacePreviewHex = 0xFF181212L
     ),
     INDIGO(
         id = "INDIGO",
@@ -232,6 +276,10 @@ enum class AppColorPalette(
     companion object {
         fun fromId(id: String): AppColorPalette = when (id) {
             "SAKURA", "SAKURA_INDIGO" -> SAKURA
+            "EL_SALVADOR" -> EL_SALVADOR
+            "MEXICO" -> MEXICO
+            "COREA" -> COREA
+            "CHINA" -> CHINA
             "INDIGO", "SOLAR_AMBER" -> INDIGO
             "MATCHA", "JADE_SCHOLAR" -> MATCHA
             "TORII", "BUSHIDO_CRIMSON" -> TORII
@@ -239,6 +287,65 @@ enum class AppColorPalette(
             else -> entries.firstOrNull { it.id == id } ?: KYOTO_NIGHT
         }
     }
+
+    val countryTheme: CountryTheme
+        get() = when (this) {
+            EL_SALVADOR -> CountryTheme.EL_SALVADOR
+            MEXICO -> CountryTheme.MEXICO
+            COREA -> CountryTheme.KOREA
+            CHINA -> CountryTheme.CHINA
+            SAKURA, INDIGO, MATCHA, TORII, KYOTO_NIGHT -> CountryTheme.JAPAN
+        }
+}
+
+enum class CountryTheme(
+    val id: String,
+    val countryName: String,
+    val flagLabel: String,
+    val motifSummary: String,
+    val defaultPalette: AppColorPalette,
+    val signatureOutfit: PenguinOutfit
+) {
+    JAPAN(
+        id = "JAPAN",
+        countryName = "Japón",
+        flagLabel = "🇯🇵",
+        motifSummary = "Flores de cerezo, rosa y torii",
+        defaultPalette = AppColorPalette.SAKURA,
+        signatureOutfit = PenguinOutfit.SAKURA_KIMONO
+    ),
+    EL_SALVADOR(
+        id = "EL_SALVADOR",
+        countryName = "El Salvador",
+        flagLabel = "🇸🇻",
+        motifSummary = "Volcanes, flor de izote, azul y blanco",
+        defaultPalette = AppColorPalette.EL_SALVADOR,
+        signatureOutfit = PenguinOutfit.EL_SALVADOR_GUAYABERA
+    ),
+    MEXICO(
+        id = "MEXICO",
+        countryName = "México",
+        flagLabel = "🇲🇽",
+        motifSummary = "Papel picado, cempasúchil, verde y oro",
+        defaultPalette = AppColorPalette.MEXICO,
+        signatureOutfit = PenguinOutfit.MEXICO_CHARRO_PONCHO
+    ),
+    KOREA(
+        id = "KOREA",
+        countryName = "Corea",
+        flagLabel = "🇰🇷",
+        motifSummary = "Hanok, mugunghwa y taeguk azul-rojo",
+        defaultPalette = AppColorPalette.COREA,
+        signatureOutfit = PenguinOutfit.KOREA_HANBOK
+    ),
+    CHINA(
+        id = "CHINA",
+        countryName = "China",
+        flagLabel = "🇨🇳",
+        motifSummary = "Farolillos imperiales, pagoda, rojo y oro",
+        defaultPalette = AppColorPalette.CHINA,
+        signatureOutfit = PenguinOutfit.CHINA_TANG_SUIT
+    )
 }
 
 data class EvaluationFeedback(
@@ -405,6 +512,41 @@ enum class PenguinOutfit(
         description = "Túnica ceremonial nocturna con bordes dorados.",
         costFish = 25,
         category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    SAKURA_KIMONO(
+        id = "SAKURA_KIMONO",
+        title = "Kimono Sakura (Japón)",
+        description = "Kimono rosa cerezo con obi carmesí y pétalos de sakura.",
+        costFish = 0,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    EL_SALVADOR_GUAYABERA(
+        id = "EL_SALVADOR_GUAYABERA",
+        title = "Guayabera Azul y Blanco (El Salvador)",
+        description = "Camisa festiva blanca con banda celeste cobalto tradicional.",
+        costFish = 0,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    MEXICO_CHARRO_PONCHO(
+        id = "MEXICO_CHARRO_PONCHO",
+        title = "Sarape Tricolor (México)",
+        description = "Poncho tradicional verde, blanco y rojo con bordado dorado.",
+        costFish = 0,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    KOREA_HANBOK(
+        id = "KOREA_HANBOK",
+        title = "Hanbok Real (Corea)",
+        description = "Túnica coreana azul taeguk con cintas rojas y bordes crema.",
+        costFish = 0,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
+    ),
+    CHINA_TANG_SUIT(
+        id = "CHINA_TANG_SUIT",
+        title = "Traje Tang Imperial (China)",
+        description = "Chaqueta bermellón ceremonial con broches y cuello dorados.",
+        costFish = 0,
+        category = WardrobeCategory.DISFRACES_TEMATICOS
     );
 
     companion object {
@@ -532,6 +674,7 @@ data class PenguinMascotState(
     val isSleeping: Boolean = false,
     val animationAction: PenguinAnimationAction = PenguinAnimationAction.SITTING,
     val floatingMascotVisible: Boolean = true,
+    val soundEnabled: Boolean = true,
     val reactionMood: PenguinReactionMood = PenguinReactionMood.IDLE,
     val reactionMessage: String? = null,
     val reactionNonce: Long = 0L,

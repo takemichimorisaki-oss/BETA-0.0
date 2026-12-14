@@ -3,8 +3,10 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,8 +23,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -49,10 +53,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.backup.BackupExportSummary
 import com.example.data.local.UserStudyPreferences
 import com.example.data.pdf.PdfVaultManager
+import com.example.model.CountryTheme
 import com.example.model.StorageStats
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.SakuraBlossomMotifIcon
@@ -73,6 +79,7 @@ fun BackupAndSettingsScreen(
     onPrepareExportPreview: (includePdfFiles: Boolean) -> Unit,
     onExportBackup: (uri: Uri, includePdfFiles: Boolean) -> Unit,
     onRestoreBackup: (uri: Uri) -> Unit,
+    onSelectCountryTheme: (CountryTheme) -> Unit,
     onOpenPaletteSheet: () -> Unit,
     onOpenPersonalitySheet: () -> Unit,
     onOpenDiagnosticLogs: () -> Unit,
@@ -168,6 +175,105 @@ fun BackupAndSettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 SeigaihaWaveDivider()
+            }
+        }
+
+        // Country Theme Selector Card (Japón, El Salvador, México, Corea, China)
+        item {
+            val activeCountry = preferences.colorPalette.countryTheme
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Public, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Temática por país", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                "Cambia colores, fondos, decoraciones originales y ropa tradicional de Pingüinito.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    CountryTheme.entries.forEach { country ->
+                        val selected = country == activeCountry
+                        val palette = country.defaultPalette
+                        Surface(
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectCountryTheme(country) }
+                                .testTag("country_theme_${country.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(country.flagLabel, style = MaterialTheme.typography.titleLarge)
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = country.countryName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = country.motifSummary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(palette.primaryHex))
+                                            .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                    )
+                                    Box(
+                                        Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(palette.secondaryHex))
+                                            .border(0.8.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                    )
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "Temática activa",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

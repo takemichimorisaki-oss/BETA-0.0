@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.model.AppColorPalette
+import com.example.model.CountryTheme
 
 @Immutable
 data class SenseiSemanticColors(
@@ -29,6 +30,7 @@ data class SenseiSemanticColors(
 )
 
 val LocalSenseiSemanticColors = staticCompositionLocalOf { SenseiSemanticColors() }
+val LocalCountryTheme = staticCompositionLocalOf { CountryTheme.JAPAN }
 
 private fun buildSemanticColors(palette: AppColorPalette): SenseiSemanticColors = when (palette) {
     AppColorPalette.SAKURA -> SenseiSemanticColors(
@@ -38,6 +40,38 @@ private fun buildSemanticColors(palette: AppColorPalette): SenseiSemanticColors 
         sakuraAccent = Color(0xFFDB2777),
         lanternGlow = Color(0xFFB45309),
         isDark = false
+    )
+    AppColorPalette.EL_SALVADOR -> SenseiSemanticColors(
+        success = Color(0xFF047857),
+        gold = Color(0xFFB45309),
+        toriiAccent = Color(0xFF0284C7),
+        sakuraAccent = Color(0xFF38BDF8),
+        lanternGlow = Color(0xFFF59E0B),
+        isDark = false
+    )
+    AppColorPalette.MEXICO -> SenseiSemanticColors(
+        success = Color(0xFF047857),
+        gold = Color(0xFFB45309),
+        toriiAccent = Color(0xFFDC2626),
+        sakuraAccent = Color(0xFF10B981),
+        lanternGlow = Color(0xFFF59E0B),
+        isDark = false
+    )
+    AppColorPalette.COREA -> SenseiSemanticColors(
+        success = Color(0xFF047857),
+        gold = Color(0xFFB45309),
+        toriiAccent = Color(0xFF1D4ED8),
+        sakuraAccent = Color(0xFFB91C1C),
+        lanternGlow = Color(0xFF3B82F6),
+        isDark = false
+    )
+    AppColorPalette.CHINA -> SenseiSemanticColors(
+        success = Color(0xFF34D399),
+        gold = Color(0xFFFBBF24),
+        toriiAccent = Color(0xFFDC2626),
+        sakuraAccent = Color(0xFFEF4444),
+        lanternGlow = Color(0xFFFBBF24),
+        isDark = true
     )
     AppColorPalette.INDIGO -> SenseiSemanticColors(
         success = Color(0xFF047857),
@@ -97,6 +131,106 @@ private fun buildPaletteColorScheme(palette: AppColorPalette): ColorScheme = whe
         outline = Color(0xFFE5B8C8),
         error = Color(0xFFB91C1C),
         onError = Color.White
+    )
+
+    AppColorPalette.EL_SALVADOR -> lightColorScheme(
+        primary = Color(0xFF0369A1),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFE0F2FE),
+        onPrimaryContainer = Color(0xFF082F49),
+        secondary = Color(0xFF1E3A8A),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFDBEAFE),
+        onSecondaryContainer = Color(0xFF172554),
+        tertiary = Color(0xFF0284C7),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFF0F9FF),
+        onTertiaryContainer = Color(0xFF0C4A6E),
+        background = Color(0xFFF4FAFF),
+        onBackground = Color(0xFF0B192C),
+        surface = Color(0xFFFFFFFF),
+        onSurface = Color(0xFF0B192C),
+        surfaceVariant = Color(0xFFE6F0FA),
+        onSurfaceVariant = Color(0xFF1E3A5F),
+        surfaceContainerHigh = Color(0xFFD5E6F7),
+        outline = Color(0xFF93B4D7),
+        error = Color(0xFFB91C1C),
+        onError = Color.White
+    )
+
+    AppColorPalette.MEXICO -> lightColorScheme(
+        primary = Color(0xFF047857),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFECFDF5),
+        onPrimaryContainer = Color(0xFF052E16),
+        secondary = Color(0xFFB91C1C),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFFEE2E2),
+        onSecondaryContainer = Color(0xFF450A0A),
+        tertiary = Color(0xFFB45309),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFFEF3C7),
+        onTertiaryContainer = Color(0xFF451A03),
+        background = Color(0xFFF4FBF7),
+        onBackground = Color(0xFF072B1F),
+        surface = Color(0xFFFFFFFF),
+        onSurface = Color(0xFF072B1F),
+        surfaceVariant = Color(0xFFE0F5EA),
+        onSurfaceVariant = Color(0xFF134E3A),
+        surfaceContainerHigh = Color(0xFFCAEDD9),
+        outline = Color(0xFF6EE7B7),
+        error = Color(0xFFB91C1C),
+        onError = Color.White
+    )
+
+    AppColorPalette.COREA -> lightColorScheme(
+        primary = Color(0xFF1D4ED8),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFFDBEAFE),
+        onPrimaryContainer = Color(0xFF172554),
+        secondary = Color(0xFFB91C1C),
+        onSecondary = Color.White,
+        secondaryContainer = Color(0xFFFEE2E2),
+        onSecondaryContainer = Color(0xFF450A0A),
+        tertiary = Color(0xFF2563EB),
+        onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFEFF6FF),
+        onTertiaryContainer = Color(0xFF1E3A8A),
+        background = Color(0xFFF8FAFC),
+        onBackground = Color(0xFF0F172A),
+        surface = Color(0xFFFFFFFF),
+        onSurface = Color(0xFF0F172A),
+        surfaceVariant = Color(0xFFEEF2F8),
+        onSurfaceVariant = Color(0xFF334155),
+        surfaceContainerHigh = Color(0xFFE2E8F0),
+        outline = Color(0xFFCBD5E1),
+        error = Color(0xFFB91C1C),
+        onError = Color.White
+    )
+
+    AppColorPalette.CHINA -> darkColorScheme(
+        primary = Color(0xFFEF4444),
+        onPrimary = Color.White,
+        primaryContainer = Color(0xFF7F1D1D),
+        onPrimaryContainer = Color(0xFFFEE2E2),
+        secondary = Color(0xFFFBBF24),
+        onSecondary = Color(0xFF1C1104),
+        secondaryContainer = Color(0xFF78350F),
+        onSecondaryContainer = Color(0xFFFEF3C7),
+        tertiary = Color(0xFFF87171),
+        onTertiary = Color(0xFF1F0909),
+        tertiaryContainer = Color(0xFF991B1B),
+        onTertiaryContainer = Color(0xFFFFE4E6),
+        background = Color(0xFF181010),
+        onBackground = Color(0xFFFEF2F2),
+        surface = Color(0xFF241515),
+        onSurface = Color(0xFFFEF2F2),
+        surfaceVariant = Color(0xFF361D1D),
+        onSurfaceVariant = Color(0xFFF3C6C6),
+        surfaceContainerHigh = Color(0xFF472424),
+        outline = Color(0xFF7D4343),
+        error = Color(0xFFFF6B81),
+        onError = Color(0xFF120B0E)
     )
 
     AppColorPalette.INDIGO -> lightColorScheme(
@@ -226,7 +360,10 @@ fun SenseiPinguiTheme(
         }
     }
 
-    CompositionLocalProvider(LocalSenseiSemanticColors provides semanticColors) {
+    CompositionLocalProvider(
+        LocalSenseiSemanticColors provides semanticColors,
+        LocalCountryTheme provides colorPalette.countryTheme
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SenseiTypography,

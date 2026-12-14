@@ -22,6 +22,7 @@ import com.example.data.pdf.PdfBatchOutcome
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
+import com.example.model.CountryTheme
 import com.example.model.EvaluationFeedback
 import com.example.model.FlashcardRating
 import com.example.model.InteractiveVisualGuide
@@ -29,15 +30,21 @@ import com.example.model.PdfBatchProgress
 import com.example.model.PdfQueueStatus
 import com.example.model.PdfStatus
 import com.example.model.PenguinAccessory
+import com.example.model.PenguinHat
 import com.example.model.PenguinMascotState
 import com.example.model.PenguinOutfit
+import com.example.model.PenguinPhraseBank
 import com.example.model.PenguinReactionMood
+import com.example.model.PenguinScarf
+import com.example.model.PenguinSoundEffect
+import com.example.model.PenguinSoundSettings
 import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StorageStats
 import com.example.model.StudyMode
 import com.example.model.StudyPlanOverview
 import com.example.model.TtsVoiceProfile
 import com.example.model.TutorChatMessage
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -95,7 +102,8 @@ data class StudySessionUiState(
     val chatMessages: List<TutorChatMessage> = emptyList(),
     val chatInput: String = "",
     val isChatReplying: Boolean = false,
-    val activePdfContextSummary: String = ""
+    val activePdfContextSummary: String = "",
+    val retryErrorEntryId: Long? = null
 )
 
 private data class PenguinTransientReaction(
@@ -145,8 +153,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val liveOral = container.liveOralExamManager
     private val vault = container.pdfVault
     private val tts = container.ttsManager
+    private val penguinSound = container.penguinSoundManager
     private val backup = container.backupManager
     private val network = container.networkMonitor
+
+    val soundSettings: StateFlow<PenguinSoundSettings> = prefs.soundSettingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PenguinSoundSettings())
 
     val topics: StateFlow<List<TopicEntity>> = dao.observeTopics()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -267,12 +279,69 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     init {
         refreshStorageStats()
         ensureQueueWorkerStarted()
+        // Nunca reproducir sonidos de la mascota mientras habla un tutor (TTS o Examen Oral en vivo)
+        viewModelScope.launch {
+            combine(tts.activeMessageId, liveOral.uiState) { ttsId, oral ->
+                ttsId != null || oral.isModelSpeaking
+            }.collect { tutorSpeaking ->
+                if (tutorSpeaking) {
+                    penguinSound.stop()
+                }
+            }
+        }
+        // Saludo inicial y comprobación suave de racha / sueño
+        viewModelScope.launch {
+            val todayKey = SpacedRepetitionPlanner.todayDateKey()
+            val yesterdayKey = SpacedRepetitionPlanner.todayDateKey(System.currentTimeMillis() - 86_400_000L)
+            val brokenStreak = prefs.detectAndRecordBrokenStreakIfNeeded(todayKey, yesterdayKey)
+            val mascotSnapshot = prefs.penguinMascotFlow.first()
+            when {
+                brokenStreak > 0 -> {
+                    triggerPenguinReaction(
+                        mood = PenguinReactionMood.SAD_GENTLE,
+                        message = PenguinPhraseBank.gentleStreakLostPhrase(brokenStreak),
+                        soundOverride = PenguinSoundEffect.SAD_GENTLE
+                    )
+                }
+                mascotSnapshot.isSleeping -> {
+                    triggerPenguinReaction(
+                        mood = PenguinReactionMood.SLEEPING,
+                        message = PenguinPhraseBank.sleepPhrases.random(),
+                        soundOverride = PenguinSoundEffect.SLEEP
+                    )
+                }
+                else -> {
+                    triggerPenguinReaction(
+                        mood = PenguinReactionMood.GREETING,
+                        message = PenguinPhraseBank.launchGreetings.random(),
+                        soundOverride = PenguinSoundEffect.GREETING
+                    )
+                }
+            }
+        }
     }
 
-    // --- Dynamic Color Palette ---
+    // --- Dynamic Color Palette & Country Themes ---
     fun setColorPalette(palette: AppColorPalette) {
         viewModelScope.launch {
             prefs.setColorPalette(palette)
+            triggerPenguinReaction(
+                mood = PenguinReactionMood.CELEBRATING,
+                message = "¡Tema ${palette.title} activado! Mira mi atuendo nuevo ✨",
+                soundOverride = PenguinSoundEffect.UNLOCK_ACCESSORY
+            )
+        }
+    }
+
+    fun setCountryTheme(country: CountryTheme) {
+        viewModelScope.launch {
+            prefs.setCountryTheme(country)
+            triggerPenguinReaction(
+                mood = PenguinReactionMood.CELEBRATING,
+                message = "¡Viajamos a ${country.countryName}! ${country.flagLabel} Estrenando ${country.signatureOutfit.title} ✨",
+                soundOverride = PenguinSoundEffect.UNLOCK_ACCESSORY
+            )
+            showBanner("Temática de ${country.countryName} aplicada con su atuendo tradicional.")
         }
     }
 
@@ -882,7 +951,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val firstQ = sessionQuestions.first()
                 val p = preferences.value
                 if (p.ttsEnabled && p.autoReadFeedback && mode == StudyMode.ACTIVE_STUDY) {
-                    tts.speak("question_${firstQ.id}", firstQ.questionText, p.voiceProfile, p.ttsSpeechRate)
+                    tts.speak(
+                        messageId = "question_${firstQ.id}",
+                        text = firstQ.questionText,
+                        voiceProfile = p.voiceProfile,
+                        userRate = p.ttsSpeechRate,
+                        isOnline = isOnline.value
+                    )
                 }
             }
         }
@@ -1009,7 +1084,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     )
                 }
                 if (p.ttsEnabled && p.autoReadFeedback) {
-                    tts.speak(botEntry.id, botEntry.text, p.voiceProfile, p.ttsSpeechRate)
+                    tts.speak(
+                        messageId = botEntry.id,
+                        text = botEntry.text,
+                        voiceProfile = p.voiceProfile,
+                        userRate = p.ttsSpeechRate,
+                        isOnline = isOnline.value
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1314,6 +1395,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val updatedExamMap = st.examAnswersCorrect + (question.id to feedback.isCorrect)
                 val updatedFailedTopics = if (feedback.isCorrect) st.failedTopicIdsInSession else st.failedTopicIdsInSession + question.topicId
 
+                val retryErrorId = st.retryErrorEntryId
+                if (feedback.isCorrect && retryErrorId != null) {
+                    dao.markErrorResolved(retryErrorId)
+                }
+
                 // Exact Fish Economy: +1 fish per first-time correct answer
                 val earnedFish = if (question.id !in st.rewardedQuestionIds && feedback.isCorrect) 1 else 0
                 if (earnedFish > 0) {
@@ -1321,8 +1407,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }
                 if (feedback.isCorrect) {
                     triggerPenguinReaction(
-                        PenguinReactionMood.CELEBRATING,
-                        "¡Excelente acierto! Cada respuesta firme acerca la meta 🐟"
+                        mood = PenguinReactionMood.CELEBRATING,
+                        message = if (retryErrorId != null) {
+                            "¡Error corregido y dominado! ¡Excelente esfuerzo! 🐟✨"
+                        } else {
+                            "¡Excelente acierto! Cada respuesta firme acerca la meta 🐟"
+                        }
                     )
                 } else {
                     triggerPenguinReaction(
@@ -1338,7 +1428,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         feedback = feedback,
                         examAnswersCorrect = updatedExamMap,
                         failedTopicIdsInSession = updatedFailedTopics,
-                        rewardedQuestionIds = if (earnedFish > 0) it.rewardedQuestionIds + question.id else it.rewardedQuestionIds
+                        rewardedQuestionIds = if (earnedFish > 0) it.rewardedQuestionIds + question.id else it.rewardedQuestionIds,
+                        retryErrorEntryId = if (feedback.isCorrect) null else it.retryErrorEntryId
                     )
                 }
 
@@ -1354,7 +1445,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         }
                         append(feedback.followUpQuestion)
                     }
-                    tts.speak("feedback_${question.id}", spokenText, p.voiceProfile, p.ttsSpeechRate)
+                    tts.speak(
+                        messageId = "feedback_${question.id}",
+                        text = spokenText,
+                        voiceProfile = p.voiceProfile,
+                        userRate = p.ttsSpeechRate,
+                        isOnline = isOnline.value
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1705,7 +1802,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         _studyState.update { it.copy(isVideoPlaying = nextPlaying) }
         val p = preferences.value
         if (nextPlaying && p.ttsEnabled) {
-            tts.speak("video_step_${step.stepNumber}", "${step.title}. ${step.narration}", p.voiceProfile, p.ttsSpeechRate)
+            tts.speak(
+                messageId = "video_step_${step.stepNumber}",
+                text = "${step.title}. ${step.narration}",
+                voiceProfile = p.voiceProfile,
+                userRate = p.ttsSpeechRate,
+                isOnline = isOnline.value
+            )
         } else {
             tts.stop()
         }
@@ -1828,21 +1931,141 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             showBanner("Activa el audio TTS en el panel de voces para escuchar en voz alta.")
             return
         }
-        tts.speak(messageId, text, p.voiceProfile, p.ttsSpeechRate)
+        penguinSound.stop()
+        tts.speak(
+            messageId = messageId,
+            text = text,
+            voiceProfile = p.voiceProfile,
+            userRate = p.ttsSpeechRate,
+            isOnline = isOnline.value
+        )
     }
 
     fun markErrorResolved(errorId: Long) {
         viewModelScope.launch { dao.markErrorResolved(errorId) }
     }
 
-    // --- Independent Penguin Mascot, Feeding & Care Actions ---
-    private fun triggerPenguinReaction(mood: PenguinReactionMood, message: String) {
+    fun repeatErrorQuestion(entry: ErrorHistoryEntity) {
+        viewModelScope.launch {
+            val allQs = dao.getAllQuestionsOnce()
+            val matched = entry.questionId?.let { qId -> allQs.firstOrNull { it.id == qId } }
+                ?: allQs.firstOrNull {
+                    it.topicId == entry.topicId &&
+                        it.questionText.equals(entry.questionText, ignoreCase = true)
+                }
+            val targetQuestion = matched ?: StudyQuestionEntity(
+                id = entry.questionId ?: -entry.id,
+                topicId = entry.topicId,
+                pdfId = entry.pdfId,
+                chunkId = null,
+                questionText = entry.questionText,
+                questionType = "OPEN",
+                correctAnswer = entry.howToFix.ifBlank { entry.whyIsWrong },
+                keyConcept = entry.topicName.ifBlank { "Repaso de error" },
+                sourceHint = "Error guardado • ${entry.topicName}",
+                errorCount = 1,
+                lastResult = "WRONG"
+            )
+            _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
+            _studyState.value = StudySessionUiState(
+                isActive = true,
+                attemptId = UUID.randomUUID().toString(),
+                mode = StudyMode.ACTIVE_STUDY,
+                selectedTopicIds = setOf(entry.topicId),
+                questions = listOf(targetQuestion),
+                currentIndex = 0,
+                retryErrorEntryId = entry.id
+            )
+            val p = preferences.value
+            if (p.ttsEnabled && p.autoReadFeedback) {
+                tts.speak(
+                    messageId = "question_${targetQuestion.id}",
+                    text = targetQuestion.questionText,
+                    voiceProfile = p.voiceProfile,
+                    userRate = p.ttsSpeechRate,
+                    isOnline = isOnline.value
+                )
+            }
+        }
+    }
+
+    fun deleteErrorEntry(errorId: Long) {
+        viewModelScope.launch {
+            dao.deleteErrorById(errorId)
+            showBanner("Error eliminado del historial.")
+        }
+    }
+
+    fun deleteAllErrors() {
+        viewModelScope.launch {
+            dao.deleteAllErrors()
+            showBanner("Historial de errores limpiado.")
+        }
+    }
+
+    // --- Independent Penguin Mascot, Sound, Feeding & Care Actions ---
+    private fun isTutorSpeakingNow(): Boolean =
+        tts.activeMessageId.value != null || liveOral.uiState.value.isModelSpeaking
+
+    private fun playMascotSound(effect: PenguinSoundEffect) {
+        val s = soundSettings.value
+        if (!s.enabled || isTutorSpeakingNow()) {
+            penguinSound.stop()
+            return
+        }
+        penguinSound.play(effect = effect, enabled = s.enabled, volume = s.volume)
+    }
+
+    private fun soundEffectForMood(mood: PenguinReactionMood): PenguinSoundEffect? = when (mood) {
+        PenguinReactionMood.IDLE,
+        PenguinReactionMood.WALKING,
+        PenguinReactionMood.LOOKING_AT_USER -> null
+        PenguinReactionMood.GREETING,
+        PenguinReactionMood.TAPPED -> PenguinSoundEffect.GREETING
+        PenguinReactionMood.CELEBRATING,
+        PenguinReactionMood.DANCING,
+        PenguinReactionMood.CLAPPING,
+        PenguinReactionMood.JUMPING -> PenguinSoundEffect.STREAK_CELEBRATION
+        PenguinReactionMood.ENCOURAGING,
+        PenguinReactionMood.STUDY_REMINDER -> PenguinSoundEffect.HAPPY
+        PenguinReactionMood.FED -> PenguinSoundEffect.EAT_FISH
+        PenguinReactionMood.SLEEPING -> PenguinSoundEffect.SLEEP
+        PenguinReactionMood.WAKING_UP -> PenguinSoundEffect.WAKE_UP
+        PenguinReactionMood.SAD_GENTLE -> PenguinSoundEffect.SAD_GENTLE
+    }
+
+    private fun triggerPenguinReaction(
+        mood: PenguinReactionMood,
+        message: String,
+        soundOverride: PenguinSoundEffect? = null
+    ) {
         _penguinReaction.update { prev ->
             PenguinTransientReaction(
                 mood = mood,
                 message = message,
                 nonce = prev.nonce + 1L
             )
+        }
+        val effect = soundOverride ?: soundEffectForMood(mood)
+        if (effect != null) {
+            playMascotSound(effect)
+        }
+    }
+
+    fun togglePenguinSoundMute() {
+        viewModelScope.launch {
+            val current = soundSettings.value
+            val nextEnabled = !current.enabled
+            prefs.updateSoundSettings(current.copy(enabled = nextEnabled))
+            if (!nextEnabled) {
+                penguinSound.stop()
+                showBanner("Sonidos de Pingüinito silenciados.")
+            } else {
+                if (!isTutorSpeakingNow()) {
+                    penguinSound.play(PenguinSoundEffect.HAPPY, enabled = true, volume = current.volume)
+                }
+                showBanner("Sonidos de Pingüinito activados.")
+            }
         }
     }
 
@@ -1863,6 +2086,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun tapPenguin() {
         val current = penguinState.value
         val plan = studyPlanOverview.value
+        if (current.isSleeping || current.reactionMood == PenguinReactionMood.SLEEPING) {
+            triggerPenguinReaction(
+                mood = PenguinReactionMood.WAKING_UP,
+                message = PenguinPhraseBank.wakeUpPhrases.random(),
+                soundOverride = PenguinSoundEffect.WAKE_UP
+            )
+            viewModelScope.launch { prefs.petTapCare() }
+            return
+        }
         val lines = buildList {
             if (current.isHungry) {
                 add("¡Pío! Tengo hambre... dame 1 pescadito 🐟")
@@ -1873,12 +2105,16 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (current.studyStreakDays > 0) {
                 add("¡Llevas ${current.studyStreakDays} días de racha! No la dejemos caer 🔥")
             }
-            add("¡Pío pío! Estoy listo para acompañarte en el estudio.")
+            addAll(PenguinPhraseBank.launchGreetings)
             add("Con mi ${current.equippedOutfit.title} me siento invencible.")
             add("Nota 7 o más en una lección = +5 pescados 🐟")
         }
         val line = lines[(tapPhraseIndex++) % lines.size]
-        triggerPenguinReaction(PenguinReactionMood.TAPPED, line)
+        triggerPenguinReaction(
+            mood = PenguinReactionMood.GREETING,
+            message = line,
+            soundOverride = PenguinSoundEffect.GREETING
+        )
         viewModelScope.launch {
             prefs.petTapCare()
         }
@@ -1889,7 +2125,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         if (clean.isBlank()) return
         viewModelScope.launch {
             prefs.renamePenguin(clean)
-            triggerPenguinReaction(PenguinReactionMood.TAPPED, "¡Ahora me llamo $clean! ♥")
+            triggerPenguinReaction(
+                mood = PenguinReactionMood.TAPPED,
+                message = "¡Ahora me llamo $clean! ♥",
+                soundOverride = PenguinSoundEffect.HAPPY
+            )
         }
     }
 
@@ -1899,8 +2139,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (res.isSuccess) {
                 val st = res.getOrThrow()
                 triggerPenguinReaction(
-                    PenguinReactionMood.FED,
-                    "¡Ñam! Qué rico pescadito. Saciedad ${st.hungerLevel}% 🐟"
+                    mood = PenguinReactionMood.FED,
+                    message = "¡Ñam! Qué rico pescadito. Saciedad ${st.hungerLevel}% 🐟",
+                    soundOverride = PenguinSoundEffect.EAT_FISH
                 )
                 _lastPenguinRewardNotice.value = "¡${st.petName} comió 1 pez! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
             } else {
@@ -1915,8 +2156,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (res.isSuccess) {
                 val st = res.getOrThrow()
                 triggerPenguinReaction(
-                    PenguinReactionMood.FED,
-                    "¡Banquete completo! Tengo energía de sobra para estudiar 💪🐟"
+                    mood = PenguinReactionMood.FED,
+                    message = "¡Banquete completo! Tengo energía de sobra para estudiar 💪🐟",
+                    soundOverride = PenguinSoundEffect.EAT_FISH
                 )
                 _lastPenguinRewardNotice.value = "¡Banquete servido a ${st.petName}! Saciedad ${st.hungerLevel}% • Felicidad ${st.happinessLevel}%"
             } else {
@@ -1929,8 +2171,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val happiness = prefs.careForPenguin()
             triggerPenguinReaction(
-                PenguinReactionMood.TAPPED,
-                "¡Gracias por el mimo! Felicidad al $happiness% ♥"
+                mood = PenguinReactionMood.TAPPED,
+                message = "${PenguinPhraseBank.petPhrases.random()} Felicidad al $happiness%",
+                soundOverride = PenguinSoundEffect.PET
             )
             _lastPenguinRewardNotice.value = "Cuidaste a ${penguinState.value.petName} ♥ Felicidad al $happiness%"
         }
@@ -1946,8 +2189,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (res.isSuccess) {
                 val bought = res.getOrDefault(false)
                 triggerPenguinReaction(
-                    PenguinReactionMood.CELEBRATING,
-                    if (bought) "¡Estrenando '${outfit.title}'! Me queda genial ✨" else "¡Me puse '${outfit.title}'!"
+                    mood = PenguinReactionMood.CELEBRATING,
+                    message = if (bought) "¡Estrenando '${outfit.title}'! Me queda genial ✨" else "¡Me puse '${outfit.title}'!",
+                    soundOverride = if (bought) PenguinSoundEffect.UNLOCK_ACCESSORY else PenguinSoundEffect.HAPPY
                 )
                 showBanner(
                     if (bought) "¡Desbloqueaste y equipaste '${outfit.title}'!"
@@ -1965,8 +2209,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (res.isSuccess) {
                 val bought = res.getOrDefault(false)
                 triggerPenguinReaction(
-                    PenguinReactionMood.CELEBRATING,
-                    if (bought) "¡Nuevo accesorio '${accessory.title}' desbloqueado! ✨" else "¡Equipado '${accessory.title}'!"
+                    mood = PenguinReactionMood.CELEBRATING,
+                    message = if (bought) "¡Nuevo accesorio '${accessory.title}' desbloqueado! ✨" else "¡Equipado '${accessory.title}'!",
+                    soundOverride = if (bought) PenguinSoundEffect.UNLOCK_ACCESSORY else PenguinSoundEffect.HAPPY
                 )
                 showBanner(
                     if (bought) "¡Desbloqueaste y equipaste '${accessory.title}'!"
@@ -1975,6 +2220,58 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar el accesorio.")
             }
+        }
+    }
+
+    fun buyOrEquipHat(hat: PenguinHat) {
+        viewModelScope.launch {
+            val res = prefs.buyOrEquipHat(hat)
+            if (res.isSuccess) {
+                val bought = res.getOrDefault(false)
+                triggerPenguinReaction(
+                    mood = PenguinReactionMood.CELEBRATING,
+                    message = if (bought) "¡Nuevo gorro '${hat.title}' desbloqueado! ✨" else "¡Equipado '${hat.title}'!",
+                    soundOverride = if (bought) PenguinSoundEffect.UNLOCK_ACCESSORY else PenguinSoundEffect.HAPPY
+                )
+                showBanner(
+                    if (bought) "¡Desbloqueaste y equipaste '${hat.title}'!"
+                    else "Ahora usa '${hat.title}'."
+                )
+            } else {
+                showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar el gorro.")
+            }
+        }
+    }
+
+    fun buyOrEquipScarf(scarf: PenguinScarf) {
+        viewModelScope.launch {
+            val res = prefs.buyOrEquipScarf(scarf)
+            if (res.isSuccess) {
+                val bought = res.getOrDefault(false)
+                triggerPenguinReaction(
+                    mood = PenguinReactionMood.CELEBRATING,
+                    message = if (bought) "¡Nueva bufanda '${scarf.title}' desbloqueada! ✨" else "¡Equipada '${scarf.title}'!",
+                    soundOverride = if (bought) PenguinSoundEffect.UNLOCK_ACCESSORY else PenguinSoundEffect.HAPPY
+                )
+                showBanner(
+                    if (bought) "¡Desbloqueaste y equipaste '${scarf.title}'!"
+                    else "Ahora usa '${scarf.title}'."
+                )
+            } else {
+                showBanner(res.exceptionOrNull()?.message ?: "No se pudo equipar la bufanda.")
+            }
+        }
+    }
+
+    fun resetMascotAppearance() {
+        viewModelScope.launch {
+            prefs.resetMascotToOriginalAppearance()
+            triggerPenguinReaction(
+                mood = PenguinReactionMood.TAPPED,
+                message = "¡De vuelta a mi plumaje azul original! 🐧",
+                soundOverride = PenguinSoundEffect.HAPPY
+            )
+            showBanner("Pingüinito volvió a su apariencia original.")
         }
     }
 
@@ -2022,6 +2319,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         super.onCleared()
         liveOral.release()
         tts.release()
+        penguinSound.release()
     }
 
     companion object {

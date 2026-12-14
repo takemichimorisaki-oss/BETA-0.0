@@ -30,6 +30,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Checkroom
@@ -37,6 +39,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.SetMeal
 import androidx.compose.material.icons.filled.Visibility
@@ -73,6 +76,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -84,10 +88,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.model.CountryTheme
 import com.example.model.PenguinAccessory
+import com.example.model.PenguinHat
 import com.example.model.PenguinMascotState
 import com.example.model.PenguinOutfit
 import com.example.model.PenguinReactionMood
+import com.example.model.PenguinScarf
+import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.theme.LocalSenseiSemanticColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -96,15 +104,19 @@ data class PenguinMascotActions(
     val onOpenWardrobe: () -> Unit = {},
     val onSelectOutfit: (PenguinOutfit) -> Unit = {},
     val onSelectAccessory: (PenguinAccessory) -> Unit = {},
+    val onSelectHat: (PenguinHat) -> Unit = {},
+    val onSelectScarf: (PenguinScarf) -> Unit = {},
     val onFeedPenguin: () -> Unit = {},
     val onFeedFeast: () -> Unit = {},
     val onCareForPenguin: () -> Unit = {},
     val onTapPenguin: () -> Unit = {},
-    val onRenamePenguin: (String) -> Unit = {}
+    val onRenamePenguin: (String) -> Unit = {},
+    val onToggleSoundMute: () -> Unit = {},
+    val onResetAppearance: () -> Unit = {}
 )
 
 /**
- * Estado global independiente para la mascota Pingüi (completamente separada de Toshiro y las personalidades de voz).
+ * Estado global independiente para la mascota Pingüinito (separada de los tutores IA).
  */
 val LocalPenguinMascotState = compositionLocalOf { PenguinMascotState() }
 val LocalPenguinMascotActions = compositionLocalOf { PenguinMascotActions() }
@@ -148,6 +160,8 @@ fun PenguinFishPill(
 fun PenguinMascotCanvas(
     outfit: PenguinOutfit,
     accessory: PenguinAccessory,
+    hat: PenguinHat = LocalPenguinMascotState.current.equippedHat,
+    scarf: PenguinScarf = LocalPenguinMascotState.current.equippedScarf,
     happinessLevel: Int = 80,
     hungerLevel: Int = 75,
     mood: PenguinReactionMood = PenguinReactionMood.IDLE,
@@ -157,14 +171,27 @@ fun PenguinMascotCanvas(
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    val country = LocalCountryTheme.current
     val ringColor = MaterialTheme.colorScheme.primary
     val accentColor = when (mood) {
-        PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> semantics.success
-        PenguinReactionMood.ENCOURAGING -> semantics.gold
-        PenguinReactionMood.STUDY_REMINDER -> MaterialTheme.colorScheme.tertiary
-        PenguinReactionMood.TAPPED -> semantics.sakuraAccent
-        PenguinReactionMood.IDLE -> ringColor
-        else -> ringColor
+        PenguinReactionMood.CELEBRATING,
+        PenguinReactionMood.FED,
+        PenguinReactionMood.DANCING,
+        PenguinReactionMood.CLAPPING,
+        PenguinReactionMood.JUMPING -> semantics.success
+        PenguinReactionMood.ENCOURAGING, PenguinReactionMood.WAKING_UP -> semantics.gold
+        PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.SAD_GENTLE -> MaterialTheme.colorScheme.tertiary
+        PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING -> semantics.sakuraAccent
+        PenguinReactionMood.SLEEPING -> MaterialTheme.colorScheme.secondary
+        PenguinReactionMood.IDLE, PenguinReactionMood.WALKING, PenguinReactionMood.LOOKING_AT_USER -> ringColor
+    }
+
+    val medallionBg = when (country) {
+        CountryTheme.JAPAN -> Color(0xFF2B1829)
+        CountryTheme.EL_SALVADOR -> Color(0xFF0E294B)
+        CountryTheme.MEXICO -> Color(0xFF0B3227)
+        CountryTheme.KOREA -> Color(0xFF172554)
+        CountryTheme.CHINA -> Color(0xFF341212)
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "penguin_idle")
@@ -173,7 +200,11 @@ fun PenguinMascotCanvas(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (mood == PenguinReactionMood.CELEBRATING) 550 else 1500,
+                durationMillis = when (mood) {
+                    PenguinReactionMood.CELEBRATING, PenguinReactionMood.DANCING -> 520
+                    PenguinReactionMood.SLEEPING -> 2200
+                    else -> 1500
+                },
                 easing = FastOutSlowInEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -185,7 +216,13 @@ fun PenguinMascotCanvas(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (mood == PenguinReactionMood.CELEBRATING || mood == PenguinReactionMood.TAPPED) 260 else 1300,
+                durationMillis = if (
+                    mood == PenguinReactionMood.CELEBRATING ||
+                    mood == PenguinReactionMood.TAPPED ||
+                    mood == PenguinReactionMood.GREETING ||
+                    mood == PenguinReactionMood.DANCING ||
+                    mood == PenguinReactionMood.CLAPPING
+                ) 260 else 1300,
                 easing = FastOutSlowInEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -202,7 +239,6 @@ fun PenguinMascotCanvas(
         label = "sparkle_spin"
     )
 
-    // Natural eye blink every ~3.4s
     var isBlinking by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -213,7 +249,6 @@ fun PenguinMascotCanvas(
         }
     }
 
-    // Spring reaction jump & sparkle burst on taps, celebrations, errors, or reminders
     val jumpOffset = remember { Animatable(0f) }
     val popScale = remember { Animatable(1f) }
     val tiltDeg = remember { Animatable(0f) }
@@ -222,24 +257,30 @@ fun PenguinMascotCanvas(
     LaunchedEffect(reactionNonce, mood) {
         if (reactionNonce == 0L && mood == PenguinReactionMood.IDLE) return@LaunchedEffect
         val targetJump = when (mood) {
-            PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> -0.11f
-            PenguinReactionMood.TAPPED -> -0.09f
-            PenguinReactionMood.STUDY_REMINDER -> -0.06f
+            PenguinReactionMood.CELEBRATING,
+            PenguinReactionMood.FED,
+            PenguinReactionMood.JUMPING,
+            PenguinReactionMood.DANCING -> -0.11f
+            PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING, PenguinReactionMood.WAKING_UP -> -0.09f
+            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.CLAPPING -> -0.06f
             PenguinReactionMood.ENCOURAGING -> -0.03f
-            PenguinReactionMood.IDLE -> 0f
-            else -> 0f
+            PenguinReactionMood.SLEEPING, PenguinReactionMood.SAD_GENTLE -> 0.01f
+            PenguinReactionMood.IDLE, PenguinReactionMood.WALKING, PenguinReactionMood.LOOKING_AT_USER -> 0f
         }
         val targetScale = when (mood) {
-            PenguinReactionMood.CELEBRATING, PenguinReactionMood.TAPPED, PenguinReactionMood.FED -> 1.11f
-            PenguinReactionMood.STUDY_REMINDER -> 1.07f
-            PenguinReactionMood.ENCOURAGING -> 1.04f
-            PenguinReactionMood.IDLE -> 1f
+            PenguinReactionMood.CELEBRATING,
+            PenguinReactionMood.TAPPED,
+            PenguinReactionMood.GREETING,
+            PenguinReactionMood.FED,
+            PenguinReactionMood.DANCING -> 1.11f
+            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.WAKING_UP, PenguinReactionMood.CLAPPING -> 1.07f
+            PenguinReactionMood.ENCOURAGING, PenguinReactionMood.JUMPING -> 1.04f
             else -> 1f
         }
         val targetTilt = when (mood) {
-            PenguinReactionMood.ENCOURAGING -> -7f
-            PenguinReactionMood.STUDY_REMINDER -> 7f
-            PenguinReactionMood.TAPPED -> -5f
+            PenguinReactionMood.ENCOURAGING, PenguinReactionMood.SAD_GENTLE -> -7f
+            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.GREETING -> 7f
+            PenguinReactionMood.TAPPED, PenguinReactionMood.DANCING -> -6f
             else -> 0f
         }
         launch {
@@ -252,8 +293,8 @@ fun PenguinMascotCanvas(
         }
         launch {
             tiltDeg.animateTo(targetTilt, tween(160))
-            if (mood == PenguinReactionMood.STUDY_REMINDER) {
-                tiltDeg.animateTo(-7f, tween(160))
+            if (mood == PenguinReactionMood.STUDY_REMINDER || mood == PenguinReactionMood.DANCING) {
+                tiltDeg.animateTo(-targetTilt, tween(160))
             }
             tiltDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
         }
@@ -269,7 +310,7 @@ fun PenguinMascotCanvas(
         modifier
             .size(size)
             .clickable(role = Role.Button, onClick = onTap)
-            .semantics { contentDescription = "Mascota interactiva Pingüi. Toca para saludar" }
+            .semantics { contentDescription = "Mascota interactiva Pingüinito. Toca para saludar" }
     } else {
         modifier.size(size)
     }
@@ -278,14 +319,14 @@ fun PenguinMascotCanvas(
         val w = this.size.width
         val h = this.size.height
 
-        // Circular dojo backdrop
+        // Circular country-tinted backdrop
         drawCircle(
-            color = Color(0xFF1E293B),
+            color = medallionBg,
             radius = w * 0.48f,
             center = Offset(w * 0.5f, h * 0.52f)
         )
         drawCircle(
-            color = accentColor.copy(alpha = 0.50f),
+            color = accentColor.copy(alpha = 0.55f),
             radius = w * 0.48f,
             center = Offset(w * 0.5f, h * 0.52f),
             style = Stroke(width = w * 0.03f)
@@ -293,14 +334,14 @@ fun PenguinMascotCanvas(
 
         // Celebratory / reaction sparkles inside ring
         val burstAlpha = particleAlpha.value.coerceAtLeast(
-            if (mood == PenguinReactionMood.CELEBRATING) 0.55f else 0f
+            if (mood == PenguinReactionMood.CELEBRATING || mood == PenguinReactionMood.DANCING) 0.55f else 0f
         )
-        if (burstAlpha > 0.05f) {
+        if (burstAlpha > 0.05f && mood != PenguinReactionMood.SLEEPING) {
             rotate(degrees = sparkleSpin * 0.25f, pivot = Offset(w * 0.5f, h * 0.5f)) {
                 val sparkColor = when (mood) {
-                    PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> Color(0xFFFBBF24)
-                    PenguinReactionMood.TAPPED -> Color(0xFFF472B6)
-                    PenguinReactionMood.ENCOURAGING -> Color(0xFF38BDF8)
+                    PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED, PenguinReactionMood.DANCING -> Color(0xFFFBBF24)
+                    PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING -> Color(0xFFF472B6)
+                    PenguinReactionMood.ENCOURAGING, PenguinReactionMood.SAD_GENTLE -> Color(0xFF38BDF8)
                     else -> Color(0xFFF59E0B)
                 }.copy(alpha = burstAlpha)
                 drawCircle(sparkColor, radius = w * 0.025f, center = Offset(w * 0.16f, h * 0.22f))
@@ -318,7 +359,7 @@ fun PenguinMascotCanvas(
             scale(scaleX = scale, scaleY = scale, pivot = Offset(w * 0.5f, h * 0.58f))
             rotate(degrees = tiltDeg.value, pivot = Offset(w * 0.5f, h * 0.58f))
         }) {
-            // Optional Wooden Katana behind right shoulder
+            // Back accessories (Wooden Katana or Calligraphy Brush)
             if (accessory == PenguinAccessory.WOODEN_KATANA) {
                 drawLine(
                     color = Color(0xFFB45309),
@@ -336,9 +377,7 @@ fun PenguinMascotCanvas(
                 )
             }
 
-            // Optional Calligraphy Brush behind/across body
             if (accessory == PenguinAccessory.CALLIGRAPHY_BRUSH) {
-                // Wooden handle
                 drawLine(
                     color = Color(0xFF92400E),
                     start = Offset(w * 0.88f, h * 0.78f),
@@ -346,7 +385,6 @@ fun PenguinMascotCanvas(
                     strokeWidth = w * 0.048f,
                     cap = StrokeCap.Round
                 )
-                // Gold ferrule
                 drawLine(
                     color = Color(0xFFFBBF24),
                     start = Offset(w * 0.26f, h * 0.30f),
@@ -354,7 +392,6 @@ fun PenguinMascotCanvas(
                     strokeWidth = w * 0.06f,
                     cap = StrokeCap.Round
                 )
-                // Soft ink brush tip + mystic purple glow
                 drawCircle(
                     color = Color(0xFFA855F7).copy(alpha = 0.35f),
                     radius = w * 0.095f,
@@ -374,221 +411,123 @@ fun PenguinMascotCanvas(
                 )
             }
 
-            // Yellow penguin feet
-            drawOval(
-                color = Color(0xFFF59E0B),
-                topLeft = Offset(w * 0.28f, h * 0.83f),
-                size = Size(w * 0.18f, h * 0.09f)
-            )
-            drawOval(
-                color = Color(0xFFF59E0B),
-                topLeft = Offset(w * 0.54f, h * 0.83f),
-                size = Size(w * 0.18f, h * 0.09f)
-            )
+            // Penguin feet
+            drawOval(color = Color(0xFFF59E0B), topLeft = Offset(w * 0.28f, h * 0.83f), size = Size(w * 0.18f, h * 0.09f))
+            drawOval(color = Color(0xFFF59E0B), topLeft = Offset(w * 0.54f, h * 0.83f), size = Size(w * 0.18f, h * 0.09f))
 
             // Animated Flippers
             val wingLift = when (mood) {
-                PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> -18f + (wingFlutter * 12f)
-                PenguinReactionMood.TAPPED -> -12f + (wingFlutter * 10f)
+                PenguinReactionMood.CELEBRATING,
+                PenguinReactionMood.FED,
+                PenguinReactionMood.DANCING,
+                PenguinReactionMood.CLAPPING,
+                PenguinReactionMood.JUMPING -> -18f + (wingFlutter * 12f)
+                PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING, PenguinReactionMood.WAKING_UP -> -13f + (wingFlutter * 10f)
                 PenguinReactionMood.STUDY_REMINDER -> -10f + (wingFlutter * 8f)
+                PenguinReactionMood.SLEEPING -> 6f
                 else -> wingFlutter * 4f
             }
+            val flipperColor = Color(0xFF1E3A5F)
             rotate(degrees = -wingLift, pivot = Offset(w * 0.22f, h * 0.48f)) {
-                drawOval(
-                    color = Color(0xFF0F172A),
-                    topLeft = Offset(w * 0.12f, h * 0.44f),
-                    size = Size(w * 0.13f, h * 0.30f)
-                )
+                drawOval(color = flipperColor, topLeft = Offset(w * 0.12f, h * 0.44f), size = Size(w * 0.13f, h * 0.30f))
             }
             rotate(degrees = wingLift, pivot = Offset(w * 0.78f, h * 0.48f)) {
-                drawOval(
-                    color = Color(0xFF0F172A),
-                    topLeft = Offset(w * 0.75f, h * 0.44f),
-                    size = Size(w * 0.13f, h * 0.30f)
-                )
+                drawOval(color = flipperColor, topLeft = Offset(w * 0.75f, h * 0.44f), size = Size(w * 0.13f, h * 0.30f))
             }
 
-            // Penguin torso
-            drawOval(
-                color = Color(0xFF0F172A),
-                topLeft = Offset(w * 0.20f, h * 0.36f),
-                size = Size(w * 0.60f, h * 0.52f)
-            )
+            // Fluffy round kawaii torso
+            drawOval(color = Color(0xFF1E3A5F), topLeft = Offset(w * 0.20f, h * 0.36f), size = Size(w * 0.60f, h * 0.52f))
+            // Soft cream-white belly
+            drawOval(color = Color(0xFFF8FAFC), topLeft = Offset(w * 0.30f, h * 0.45f), size = Size(w * 0.40f, h * 0.38f))
 
-            // White belly
-            drawOval(
-                color = Color(0xFFF8FAFC),
-                topLeft = Offset(w * 0.30f, h * 0.45f),
-                size = Size(w * 0.40f, h * 0.38f)
-            )
+            // ALL 17 Outfit Layers over Torso (no outfit left undrawn!)
+            drawPenguinOutfit(outfit = outfit, w = w, h = h)
 
-            // Outfit layer over torso
-            when (outfit) {
-                PenguinOutfit.CLASSIC_DOJO -> {
-                    drawRoundRect(
-                        color = Color(0xFFE2E8F0),
-                        topLeft = Offset(w * 0.24f, h * 0.47f),
-                        size = Size(w * 0.52f, h * 0.32f),
-                        cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
-                    )
-                    drawLine(
-                        color = Color(0xFF0F172A),
-                        start = Offset(w * 0.35f, h * 0.47f),
-                        end = Offset(w * 0.55f, h * 0.66f),
-                        strokeWidth = w * 0.025f
-                    )
-                    drawLine(
-                        color = Color(0xFF0F172A),
-                        start = Offset(w * 0.65f, h * 0.47f),
-                        end = Offset(w * 0.45f, h * 0.66f),
-                        strokeWidth = w * 0.025f
-                    )
-                    drawRect(
-                        color = Color(0xFF1E293B),
-                        topLeft = Offset(w * 0.24f, h * 0.65f),
-                        size = Size(w * 0.52f, h * 0.06f)
-                    )
-                }
-                PenguinOutfit.SCHOLAR_HOODIE -> {
-                    drawRoundRect(
-                        color = Color(0xFF2563EB),
-                        topLeft = Offset(w * 0.23f, h * 0.46f),
-                        size = Size(w * 0.54f, h * 0.35f),
-                        cornerRadius = CornerRadius(w * 0.10f, w * 0.10f)
-                    )
-                    drawRoundRect(
-                        color = Color(0xFF60A5FA),
-                        topLeft = Offset(w * 0.36f, h * 0.62f),
-                        size = Size(w * 0.28f, h * 0.12f),
-                        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
-                    )
-                }
-                PenguinOutfit.SAMURAI_ARMOR -> {
-                    drawRoundRect(
-                        color = Color(0xFF991B1B),
-                        topLeft = Offset(w * 0.22f, h * 0.46f),
-                        size = Size(w * 0.56f, h * 0.35f),
-                        cornerRadius = CornerRadius(w * 0.06f, w * 0.06f)
-                    )
-                    drawRoundRect(
-                        color = Color(0xFFF59E0B),
-                        topLeft = Offset(w * 0.15f, h * 0.44f),
-                        size = Size(w * 0.16f, h * 0.10f),
-                        cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
-                    )
-                    drawRoundRect(
-                        color = Color(0xFFF59E0B),
-                        topLeft = Offset(w * 0.69f, h * 0.44f),
-                        size = Size(w * 0.16f, h * 0.10f),
-                        cornerRadius = CornerRadius(w * 0.03f, w * 0.03f)
-                    )
-                    drawRect(
-                        color = Color(0xFFFBBF24),
-                        topLeft = Offset(w * 0.22f, h * 0.64f),
-                        size = Size(w * 0.56f, h * 0.055f)
-                    )
-                }
-                PenguinOutfit.MASTER_HAORI -> {
-                    drawRoundRect(
-                        color = Color(0xFF312E81),
-                        topLeft = Offset(w * 0.22f, h * 0.46f),
-                        size = Size(w * 0.56f, h * 0.36f),
-                        cornerRadius = CornerRadius(w * 0.08f, w * 0.08f)
-                    )
-                    drawLine(
-                        color = Color(0xFFFBBF24),
-                        start = Offset(w * 0.44f, h * 0.46f),
-                        end = Offset(w * 0.44f, h * 0.81f),
-                        strokeWidth = w * 0.035f
-                    )
-                    drawLine(
-                        color = Color(0xFFFBBF24),
-                        start = Offset(w * 0.56f, h * 0.46f),
-                        end = Offset(w * 0.56f, h * 0.81f),
-                        strokeWidth = w * 0.035f
-                    )
-                }
-                else -> Unit // ropa nueva: falta su dibujo
+            // Scarf Layer (equippedScarf OR legacy accessory RED_SCARF)
+            val effectiveScarf = when {
+                scarf != PenguinScarf.NONE -> scarf
+                accessory == PenguinAccessory.RED_SCARF -> PenguinScarf.RED_DOJO_SCARF
+                else -> PenguinScarf.NONE
             }
+            drawPenguinScarf(scarf = effectiveScarf, w = w, h = h)
 
-            // Optional Red Dojo Scarf wrapped around neck
-            if (accessory == PenguinAccessory.RED_SCARF) {
-                // Flowing tails
-                drawLine(
-                    color = Color(0xFFB91C1C),
-                    start = Offset(w * 0.64f, h * 0.46f),
-                    end = Offset(w * 0.86f, h * 0.52f),
-                    strokeWidth = w * 0.06f,
-                    cap = StrokeCap.Round
-                )
-                drawLine(
-                    color = Color(0xFFDC2626),
-                    start = Offset(w * 0.36f, h * 0.46f),
-                    end = Offset(w * 0.16f, h * 0.54f),
-                    strokeWidth = w * 0.055f,
-                    cap = StrokeCap.Round
-                )
-                drawRoundRect(
-                    color = Color(0xFFEF4444),
-                    topLeft = Offset(w * 0.28f, h * 0.41f),
-                    size = Size(w * 0.44f, h * 0.085f),
-                    cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
-                )
-            }
-
-            // Penguin Head
-            drawCircle(
-                color = Color(0xFF0F172A),
-                radius = w * 0.24f,
-                center = Offset(w * 0.50f, h * 0.30f)
-            )
-            // White face patch for expressive look
+            // Slightly large kawaii Penguin Head
+            drawCircle(color = Color(0xFF1E3A5F), radius = w * 0.25f, center = Offset(w * 0.50f, h * 0.30f))
+            // Fluffy white face patch
             drawOval(
-                color = Color(0xFFF8FAFC).copy(alpha = 0.94f),
-                topLeft = Offset(w * 0.33f, h * 0.21f),
-                size = Size(w * 0.34f, h * 0.22f)
+                color = Color(0xFFF8FAFC).copy(alpha = 0.96f),
+                topLeft = Offset(w * 0.32f, h * 0.20f),
+                size = Size(w * 0.36f, h * 0.23f)
             )
 
-            // Eyes based on mood & blink state
-            val joyfulEyes = mood == PenguinReactionMood.CELEBRATING || mood == PenguinReactionMood.FED || mood == PenguinReactionMood.TAPPED
+            // Expressive Eyes based on mood & blink state
+            val joyfulEyes = mood == PenguinReactionMood.CELEBRATING ||
+                mood == PenguinReactionMood.FED ||
+                mood == PenguinReactionMood.TAPPED ||
+                mood == PenguinReactionMood.GREETING ||
+                mood == PenguinReactionMood.DANCING ||
+                mood == PenguinReactionMood.CLAPPING ||
+                mood == PenguinReactionMood.WAKING_UP
+
             when {
-                isBlinking -> {
+                mood == PenguinReactionMood.SLEEPING || isBlinking -> {
                     drawLine(
                         color = Color(0xFF0F172A),
-                        start = Offset(w * 0.37f, h * 0.28f),
-                        end = Offset(w * 0.45f, h * 0.28f),
-                        strokeWidth = w * 0.024f,
+                        start = Offset(w * 0.36f, h * 0.285f),
+                        end = Offset(w * 0.45f, h * 0.285f),
+                        strokeWidth = w * 0.025f,
                         cap = StrokeCap.Round
                     )
                     drawLine(
                         color = Color(0xFF0F172A),
-                        start = Offset(w * 0.55f, h * 0.28f),
-                        end = Offset(w * 0.63f, h * 0.28f),
-                        strokeWidth = w * 0.024f,
+                        start = Offset(w * 0.55f, h * 0.285f),
+                        end = Offset(w * 0.64f, h * 0.285f),
+                        strokeWidth = w * 0.025f,
                         cap = StrokeCap.Round
                     )
                 }
                 joyfulEyes -> {
                     val leftArc = Path().apply {
                         moveTo(w * 0.365f, h * 0.295f)
-                        quadraticTo(w * 0.41f, h * 0.24f, w * 0.455f, h * 0.295f)
+                        quadraticTo(w * 0.41f, h * 0.235f, w * 0.455f, h * 0.295f)
                     }
                     val rightArc = Path().apply {
                         moveTo(w * 0.545f, h * 0.295f)
-                        quadraticTo(w * 0.59f, h * 0.24f, w * 0.635f, h * 0.295f)
+                        quadraticTo(w * 0.59f, h * 0.235f, w * 0.635f, h * 0.295f)
                     }
-                    drawPath(leftArc, color = Color(0xFF0F172A), style = Stroke(width = w * 0.026f, cap = StrokeCap.Round))
-                    drawPath(rightArc, color = Color(0xFF0F172A), style = Stroke(width = w * 0.026f, cap = StrokeCap.Round))
+                    drawPath(leftArc, color = Color(0xFF0F172A), style = Stroke(width = w * 0.027f, cap = StrokeCap.Round))
+                    drawPath(rightArc, color = Color(0xFF0F172A), style = Stroke(width = w * 0.027f, cap = StrokeCap.Round))
                 }
                 else -> {
-                    drawCircle(color = Color.White, radius = w * 0.052f, center = Offset(w * 0.41f, h * 0.28f))
-                    drawCircle(color = Color.White, radius = w * 0.052f, center = Offset(w * 0.59f, h * 0.28f))
-                    drawCircle(color = Color(0xFF020617), radius = w * 0.027f, center = Offset(w * 0.415f, h * 0.28f))
-                    drawCircle(color = Color(0xFF020617), radius = w * 0.027f, center = Offset(w * 0.585f, h * 0.28f))
-                    drawCircle(color = Color.White, radius = w * 0.009f, center = Offset(w * 0.422f, h * 0.27f))
-                    drawCircle(color = Color.White, radius = w * 0.009f, center = Offset(w * 0.592f, h * 0.27f))
-                    if (hungerLevel < 35) {
-                        // Slightly sleepy/hungry upper lids
+                    drawCircle(color = Color.White, radius = w * 0.056f, center = Offset(w * 0.41f, h * 0.28f))
+                    drawCircle(color = Color.White, radius = w * 0.056f, center = Offset(w * 0.59f, h * 0.28f))
+                    drawCircle(color = Color(0xFF020617), radius = w * 0.031f, center = Offset(w * 0.415f, h * 0.28f))
+                    drawCircle(color = Color(0xFF020617), radius = w * 0.031f, center = Offset(w * 0.585f, h * 0.28f))
+                    drawCircle(color = Color.White, radius = w * 0.011f, center = Offset(w * 0.425f, h * 0.268f))
+                    drawCircle(color = Color.White, radius = w * 0.011f, center = Offset(w * 0.595f, h * 0.268f))
+
+                    if (mood == PenguinReactionMood.SAD_GENTLE) {
+                        // Gentle worried eyebrows & small teardrop
+                        drawLine(
+                            color = Color(0xFF0F172A),
+                            start = Offset(w * 0.35f, h * 0.235f),
+                            end = Offset(w * 0.45f, h * 0.215f),
+                            strokeWidth = w * 0.019f,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color(0xFF0F172A),
+                            start = Offset(w * 0.55f, h * 0.215f),
+                            end = Offset(w * 0.65f, h * 0.235f),
+                            strokeWidth = w * 0.019f,
+                            cap = StrokeCap.Round
+                        )
+                        drawOval(
+                            color = Color(0xFF38BDF8),
+                            topLeft = Offset(w * 0.62f, h * 0.31f),
+                            size = Size(w * 0.032f, h * 0.05f)
+                        )
+                    } else if (hungerLevel < 35) {
                         drawLine(
                             color = Color(0xFF0F172A),
                             start = Offset(w * 0.36f, h * 0.245f),
@@ -607,135 +546,386 @@ fun PenguinMascotCanvas(
                 }
             }
 
-            // Happy blush cheeks when cared for or reacting
-            if (happinessLevel >= 70 || joyfulEyes || mood == PenguinReactionMood.ENCOURAGING) {
+            // Rosy kawaii cheeks
+            if (happinessLevel >= 65 || joyfulEyes || mood == PenguinReactionMood.ENCOURAGING) {
                 drawOval(
-                    color = Color(0xFFF472B6).copy(alpha = 0.52f),
-                    topLeft = Offset(w * 0.31f, h * 0.32f),
-                    size = Size(w * 0.07f, h * 0.04f)
+                    color = Color(0xFFF472B6).copy(alpha = 0.56f),
+                    topLeft = Offset(w * 0.305f, h * 0.32f),
+                    size = Size(w * 0.075f, h * 0.042f)
                 )
                 drawOval(
-                    color = Color(0xFFF472B6).copy(alpha = 0.52f),
+                    color = Color(0xFFF472B6).copy(alpha = 0.56f),
                     topLeft = Offset(w * 0.62f, h * 0.32f),
-                    size = Size(w * 0.07f, h * 0.04f)
+                    size = Size(w * 0.075f, h * 0.042f)
                 )
             }
 
-            // Beak
+            // Cute rounded beak
             val beak = Path().apply {
-                moveTo(w * 0.435f, h * 0.33f)
-                lineTo(w * 0.565f, h * 0.33f)
-                lineTo(w * 0.50f, h * 0.405f)
+                moveTo(w * 0.438f, h * 0.325f)
+                lineTo(w * 0.562f, h * 0.325f)
+                quadraticTo(w * 0.50f, h * 0.415f, w * 0.438f, h * 0.325f)
                 close()
             }
             drawPath(beak, color = Color(0xFFF59E0B))
 
+            // Sleep Zzz bubbles
+            if (mood == PenguinReactionMood.SLEEPING) {
+                drawSleepZzz(w, h, Color(0xFF93C5FD))
+            }
+
+            // Pet heart accent
+            if (mood == PenguinReactionMood.TAPPED) {
+                drawCircle(color = Color(0xFFF43F5E), radius = w * 0.028f, center = Offset(w * 0.77f, h * 0.18f))
+                drawCircle(color = Color(0xFFF43F5E), radius = w * 0.028f, center = Offset(w * 0.82f, h * 0.18f))
+                val heartBottom = Path().apply {
+                    moveTo(w * 0.743f, h * 0.19f)
+                    lineTo(w * 0.847f, h * 0.19f)
+                    lineTo(w * 0.795f, h * 0.255f)
+                    close()
+                }
+                drawPath(heartBottom, color = Color(0xFFF43F5E))
+            }
+
             // Head & face accessories
-            when (accessory) {
-                PenguinAccessory.NONE,
-                PenguinAccessory.RED_SCARF,
-                PenguinAccessory.WOODEN_KATANA,
-                PenguinAccessory.CALLIGRAPHY_BRUSH -> Unit
+            drawPenguinAccessory(accessory = accessory, w = w, h = h)
 
-                PenguinAccessory.HEADBAND -> {
-                    drawRoundRect(
-                        color = Color(0xFFEF4444),
-                        topLeft = Offset(w * 0.27f, h * 0.17f),
-                        size = Size(w * 0.46f, h * 0.055f),
-                        cornerRadius = CornerRadius(w * 0.02f, w * 0.02f)
-                    )
-                    drawLine(
-                        color = Color(0xFFEF4444),
-                        start = Offset(w * 0.72f, h * 0.19f),
-                        end = Offset(w * 0.84f, h * 0.24f),
-                        strokeWidth = w * 0.035f,
-                        cap = StrokeCap.Round
-                    )
-                }
+            // Dedicated Hats Layer (PenguinHat)
+            drawPenguinHat(hat = hat, w = w, h = h)
+        }
+    }
+}
 
-                PenguinAccessory.ROUND_GLASSES -> {
-                    drawCircle(
-                        color = Color(0xFF38BDF8),
-                        radius = w * 0.072f,
-                        center = Offset(w * 0.41f, h * 0.28f),
-                        style = Stroke(width = w * 0.024f)
-                    )
-                    drawCircle(
-                        color = Color(0xFF38BDF8),
-                        radius = w * 0.072f,
-                        center = Offset(w * 0.59f, h * 0.28f),
-                        style = Stroke(width = w * 0.024f)
-                    )
-                    drawLine(
-                        color = Color(0xFF38BDF8),
-                        start = Offset(w * 0.482f, h * 0.28f),
-                        end = Offset(w * 0.518f, h * 0.28f),
-                        strokeWidth = w * 0.024f
-                    )
-                }
+private fun DrawScope.drawPenguinOutfit(outfit: PenguinOutfit, w: Float, h: Float) {
+    when (outfit) {
+        PenguinOutfit.NATURAL -> Unit
 
-                PenguinAccessory.STRAW_KASA -> {
-                    val kasa = Path().apply {
-                        moveTo(w * 0.16f, h * 0.22f)
-                        lineTo(w * 0.50f, h * 0.04f)
-                        lineTo(w * 0.84f, h * 0.22f)
-                        quadraticTo(w * 0.50f, h * 0.255f, w * 0.16f, h * 0.22f)
-                        close()
-                    }
-                    drawPath(kasa, color = Color(0xFFD97706))
-                    drawPath(
-                        kasa,
-                        color = Color(0xFFFDE68A).copy(alpha = 0.55f),
-                        style = Stroke(width = w * 0.018f)
-                    )
-                    drawLine(
-                        color = Color(0xFF92400E),
-                        start = Offset(w * 0.33f, h * 0.145f),
-                        end = Offset(w * 0.67f, h * 0.145f),
-                        strokeWidth = w * 0.018f
-                    )
-                }
+        PenguinOutfit.CLASSIC_DOJO -> {
+            drawRoundRect(color = Color(0xFFE2E8F0), topLeft = Offset(w * 0.24f, h * 0.47f), size = Size(w * 0.52f, h * 0.32f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawLine(color = Color(0xFF0F172A), start = Offset(w * 0.35f, h * 0.47f), end = Offset(w * 0.55f, h * 0.66f), strokeWidth = w * 0.025f)
+            drawLine(color = Color(0xFF0F172A), start = Offset(w * 0.65f, h * 0.47f), end = Offset(w * 0.45f, h * 0.66f), strokeWidth = w * 0.025f)
+            drawRect(color = Color(0xFF1E293B), topLeft = Offset(w * 0.24f, h * 0.65f), size = Size(w * 0.52f, h * 0.06f))
+        }
 
-                PenguinAccessory.GOLDEN_CROWN -> {
-                    val crown = Path().apply {
-                        moveTo(w * 0.35f, h * 0.13f)
-                        lineTo(w * 0.39f, h * 0.04f)
-                        lineTo(w * 0.46f, h * 0.10f)
-                        lineTo(w * 0.50f, h * 0.02f)
-                        lineTo(w * 0.54f, h * 0.10f)
-                        lineTo(w * 0.61f, h * 0.04f)
-                        lineTo(w * 0.65f, h * 0.13f)
-                        close()
-                    }
-                    drawPath(crown, color = Color(0xFFFBBF24))
-                    drawCircle(
-                        color = Color(0xFFEF4444),
-                        radius = w * 0.018f,
-                        center = Offset(w * 0.50f, h * 0.095f)
-                    )
-                }
-                PenguinAccessory.LOFI_HEADPHONES -> {
-                    val celeste = Color(0xFF38BDF8)
-                    drawArc(
-                        color = celeste,
-                        startAngle = 180f,
-                        sweepAngle = 180f,
-                        useCenter = false,
-                        topLeft = Offset(w * 0.27f, h * 0.10f),
-                        size = Size(w * 0.46f, h * 0.34f),
-                        style = Stroke(width = w * 0.035f, cap = StrokeCap.Round)
-                    )
-                    drawOval(color = celeste, topLeft = Offset(w * 0.22f, h * 0.23f), size = Size(w * 0.10f, h * 0.13f))
-                    drawOval(color = celeste, topLeft = Offset(w * 0.68f, h * 0.23f), size = Size(w * 0.10f, h * 0.13f))
-                }
+        PenguinOutfit.WHITE_SCHOOL_SHIRT -> {
+            drawRoundRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.24f, h * 0.46f), size = Size(w * 0.52f, h * 0.34f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            val tie = Path().apply {
+                moveTo(w * 0.50f, h * 0.46f)
+                lineTo(w * 0.53f, h * 0.58f)
+                lineTo(w * 0.50f, h * 0.68f)
+                lineTo(w * 0.47f, h * 0.58f)
+                close()
+            }
+            drawPath(tie, color = Color(0xFF1E3A8A))
+        }
+
+        PenguinOutfit.ACADEMIC_POLO -> {
+            drawRoundRect(color = Color(0xFF38BDF8), topLeft = Offset(w * 0.23f, h * 0.46f), size = Size(w * 0.54f, h * 0.34f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawLine(color = Color(0xFF0F172A), start = Offset(w * 0.42f, h * 0.46f), end = Offset(w * 0.50f, h * 0.54f), strokeWidth = w * 0.022f)
+            drawLine(color = Color(0xFF0F172A), start = Offset(w * 0.58f, h * 0.46f), end = Offset(w * 0.50f, h * 0.54f), strokeWidth = w * 0.022f)
+        }
+
+        PenguinOutfit.COZY_STRIPED_SWEATER -> {
+            drawRoundRect(color = Color(0xFFF472B6), topLeft = Offset(w * 0.23f, h * 0.46f), size = Size(w * 0.54f, h * 0.35f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.23f, h * 0.52f), size = Size(w * 0.54f, h * 0.04f))
+            drawRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.23f, h * 0.62f), size = Size(w * 0.54f, h * 0.04f))
+            drawRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.23f, h * 0.72f), size = Size(w * 0.54f, h * 0.04f))
+        }
+
+        PenguinOutfit.VARSITY_CARDIGAN -> {
+            drawRoundRect(color = Color(0xFF1E3A8A), topLeft = Offset(w * 0.23f, h * 0.46f), size = Size(w * 0.54f, h * 0.35f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawLine(color = Color(0xFFFEF3C7), start = Offset(w * 0.40f, h * 0.46f), end = Offset(w * 0.50f, h * 0.65f), strokeWidth = w * 0.03f)
+            drawLine(color = Color(0xFFFEF3C7), start = Offset(w * 0.60f, h * 0.46f), end = Offset(w * 0.50f, h * 0.65f), strokeWidth = w * 0.03f)
+        }
+
+        PenguinOutfit.SCHOLAR_HOODIE -> {
+            drawRoundRect(color = Color(0xFF2563EB), topLeft = Offset(w * 0.23f, h * 0.46f), size = Size(w * 0.54f, h * 0.35f), cornerRadius = CornerRadius(w * 0.10f, w * 0.10f))
+            drawRoundRect(color = Color(0xFF60A5FA), topLeft = Offset(w * 0.36f, h * 0.62f), size = Size(w * 0.28f, h * 0.12f), cornerRadius = CornerRadius(w * 0.04f, w * 0.04f))
+        }
+
+        PenguinOutfit.ASTRONAUT_SUIT -> {
+            drawRoundRect(color = Color(0xFFF8FAFC), topLeft = Offset(w * 0.22f, h * 0.45f), size = Size(w * 0.56f, h * 0.37f), cornerRadius = CornerRadius(w * 0.12f, w * 0.12f))
+            drawCircle(color = Color(0xFF38BDF8), radius = w * 0.06f, center = Offset(w * 0.50f, h * 0.58f))
+            drawCircle(color = Color(0xFFFBBF24), radius = w * 0.03f, center = Offset(w * 0.38f, h * 0.52f))
+        }
+
+        PenguinOutfit.DETECTIVE_COAT -> {
+            drawRoundRect(color = Color(0xFFD97706), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawLine(color = Color(0xFFB45309), start = Offset(w * 0.35f, h * 0.46f), end = Offset(w * 0.42f, h * 0.65f), strokeWidth = w * 0.03f)
+            drawLine(color = Color(0xFFB45309), start = Offset(w * 0.65f, h * 0.46f), end = Offset(w * 0.58f, h * 0.65f), strokeWidth = w * 0.03f)
+        }
+
+        PenguinOutfit.CHEF_COSTUME -> {
+            drawRoundRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawCircle(color = Color(0xFFDC2626), radius = w * 0.06f, center = Offset(w * 0.50f, h * 0.48f))
+            drawCircle(color = Color(0xFF0F172A), radius = w * 0.015f, center = Offset(w * 0.44f, h * 0.58f))
+            drawCircle(color = Color(0xFF0F172A), radius = w * 0.015f, center = Offset(w * 0.56f, h * 0.58f))
+            drawCircle(color = Color(0xFF0F172A), radius = w * 0.015f, center = Offset(w * 0.44f, h * 0.68f))
+            drawCircle(color = Color(0xFF0F172A), radius = w * 0.015f, center = Offset(w * 0.56f, h * 0.68f))
+        }
+
+        PenguinOutfit.SAMURAI_ARMOR -> {
+            drawRoundRect(color = Color(0xFF991B1B), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.35f), cornerRadius = CornerRadius(w * 0.06f, w * 0.06f))
+            drawRoundRect(color = Color(0xFFF59E0B), topLeft = Offset(w * 0.15f, h * 0.44f), size = Size(w * 0.16f, h * 0.10f), cornerRadius = CornerRadius(w * 0.03f, w * 0.03f))
+            drawRoundRect(color = Color(0xFFF59E0B), topLeft = Offset(w * 0.69f, h * 0.44f), size = Size(w * 0.16f, h * 0.10f), cornerRadius = CornerRadius(w * 0.03f, w * 0.03f))
+            drawRect(color = Color(0xFFFBBF24), topLeft = Offset(w * 0.22f, h * 0.64f), size = Size(w * 0.56f, h * 0.055f))
+        }
+
+        PenguinOutfit.MASTER_HAORI -> {
+            drawRoundRect(color = Color(0xFF312E81), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.44f, h * 0.46f), end = Offset(w * 0.44f, h * 0.81f), strokeWidth = w * 0.035f)
+            drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.56f, h * 0.46f), end = Offset(w * 0.56f, h * 0.81f), strokeWidth = w * 0.035f)
+        }
+
+        // Country Theme Outfits (FASE 4 & FASE 5)
+        PenguinOutfit.SAKURA_KIMONO -> {
+            drawRoundRect(color = Color(0xFFFBCFE8), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.09f, w * 0.09f))
+            drawLine(color = Color(0xFFBE185D), start = Offset(w * 0.36f, h * 0.46f), end = Offset(w * 0.54f, h * 0.62f), strokeWidth = w * 0.026f)
+            drawLine(color = Color(0xFFBE185D), start = Offset(w * 0.64f, h * 0.46f), end = Offset(w * 0.46f, h * 0.62f), strokeWidth = w * 0.026f)
+            drawRect(color = Color(0xFFBE185D), topLeft = Offset(w * 0.22f, h * 0.62f), size = Size(w * 0.56f, h * 0.075f))
+            drawCircle(color = Color(0xFFFDF2F8), radius = w * 0.03f, center = Offset(w * 0.35f, h * 0.56f))
+            drawCircle(color = Color(0xFFF472B6), radius = w * 0.025f, center = Offset(w * 0.64f, h * 0.74f))
+        }
+
+        PenguinOutfit.EL_SALVADOR_GUAYABERA -> {
+            drawRoundRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.23f, h * 0.46f), size = Size(w * 0.54f, h * 0.35f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            // Vertical cobalt embroidery panels
+            drawRect(color = Color(0xFF0369A1), topLeft = Offset(w * 0.34f, h * 0.46f), size = Size(w * 0.055f, h * 0.35f))
+            drawRect(color = Color(0xFF0369A1), topLeft = Offset(w * 0.605f, h * 0.46f), size = Size(w * 0.055f, h * 0.35f))
+            drawCircle(color = Color(0xFF0284C7), radius = w * 0.015f, center = Offset(w * 0.50f, h * 0.54f))
+            drawCircle(color = Color(0xFF0284C7), radius = w * 0.015f, center = Offset(w * 0.50f, h * 0.63f))
+            drawCircle(color = Color(0xFF0284C7), radius = w * 0.015f, center = Offset(w * 0.50f, h * 0.72f))
+        }
+
+        PenguinOutfit.MEXICO_CHARRO_PONCHO -> {
+            val poncho = Path().apply {
+                moveTo(w * 0.26f, h * 0.46f)
+                lineTo(w * 0.74f, h * 0.46f)
+                lineTo(w * 0.84f, h * 0.80f)
+                lineTo(w * 0.50f, h * 0.86f)
+                lineTo(w * 0.16f, h * 0.80f)
+                close()
+            }
+            drawPath(poncho, color = Color(0xFF047857))
+            drawRect(color = Color(0xFFFFFFFF), topLeft = Offset(w * 0.28f, h * 0.56f), size = Size(w * 0.44f, h * 0.07f))
+            drawRect(color = Color(0xFFDC2626), topLeft = Offset(w * 0.23f, h * 0.63f), size = Size(w * 0.54f, h * 0.07f))
+            drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.24f, h * 0.74f), end = Offset(w * 0.76f, h * 0.74f), strokeWidth = w * 0.022f)
+        }
+
+        PenguinOutfit.KOREA_HANBOK -> {
+            drawRoundRect(color = Color(0xFF1D4ED8), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.10f, w * 0.10f))
+            // Cream collar (Dongjeong)
+            drawLine(color = Color(0xFFFEF3C7), start = Offset(w * 0.37f, h * 0.46f), end = Offset(w * 0.50f, h * 0.57f), strokeWidth = w * 0.032f, cap = StrokeCap.Round)
+            drawLine(color = Color(0xFFFEF3C7), start = Offset(w * 0.63f, h * 0.46f), end = Offset(w * 0.50f, h * 0.57f), strokeWidth = w * 0.032f, cap = StrokeCap.Round)
+            // Crimson Otgoreum tie ribbon
+            drawLine(color = Color(0xFFDC2626), start = Offset(w * 0.56f, h * 0.56f), end = Offset(w * 0.66f, h * 0.74f), strokeWidth = w * 0.038f, cap = StrokeCap.Round)
+            drawLine(color = Color(0xFFDC2626), start = Offset(w * 0.56f, h * 0.56f), end = Offset(w * 0.46f, h * 0.68f), strokeWidth = w * 0.032f, cap = StrokeCap.Round)
+        }
+
+        PenguinOutfit.CHINA_TANG_SUIT -> {
+            drawRoundRect(color = Color(0xFFB91C1C), topLeft = Offset(w * 0.22f, h * 0.46f), size = Size(w * 0.56f, h * 0.36f), cornerRadius = CornerRadius(w * 0.08f, w * 0.08f))
+            // Golden mandarin collar & frog clasps
+            drawRect(color = Color(0xFFFBBF24), topLeft = Offset(w * 0.38f, h * 0.45f), size = Size(w * 0.24f, h * 0.045f))
+            drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.50f, h * 0.49f), end = Offset(w * 0.50f, h * 0.80f), strokeWidth = w * 0.018f)
+            listOf(0.55f, 0.63f, 0.71f).forEach { yFrac ->
+                drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.44f, h * yFrac), end = Offset(w * 0.56f, h * yFrac), strokeWidth = w * 0.02f, cap = StrokeCap.Round)
             }
         }
     }
 }
 
+private fun DrawScope.drawPenguinScarf(scarf: PenguinScarf, w: Float, h: Float) {
+    if (scarf == PenguinScarf.NONE) return
+    val (mainColor, tailColor, stripeColor) = when (scarf) {
+        PenguinScarf.NONE -> return
+        PenguinScarf.RED_DOJO_SCARF -> Triple(Color(0xFFEF4444), Color(0xFFB91C1C), Color(0xFFDC2626))
+        PenguinScarf.SKY_WINTER_SCARF -> Triple(Color(0xFF38BDF8), Color(0xFF0284C7), Color(0xFFFFFFFF))
+        PenguinScarf.SAKURA_SCARF -> Triple(Color(0xFFF9A8D4), Color(0xFFDB2777), Color(0xFFFDF2F8))
+        PenguinScarf.GOLD_HONOR_SCARF -> Triple(Color(0xFFFBBF24), Color(0xFFD97706), Color(0xFFFEF3C7))
+    }
+    drawLine(
+        color = tailColor,
+        start = Offset(w * 0.64f, h * 0.46f),
+        end = Offset(w * 0.86f, h * 0.53f),
+        strokeWidth = w * 0.06f,
+        cap = StrokeCap.Round
+    )
+    drawLine(
+        color = stripeColor,
+        start = Offset(w * 0.36f, h * 0.46f),
+        end = Offset(w * 0.16f, h * 0.54f),
+        strokeWidth = w * 0.055f,
+        cap = StrokeCap.Round
+    )
+    drawRoundRect(
+        color = mainColor,
+        topLeft = Offset(w * 0.28f, h * 0.41f),
+        size = Size(w * 0.44f, h * 0.085f),
+        cornerRadius = CornerRadius(w * 0.04f, w * 0.04f)
+    )
+}
+
+private fun DrawScope.drawPenguinAccessory(accessory: PenguinAccessory, w: Float, h: Float) {
+    when (accessory) {
+        PenguinAccessory.NONE,
+        PenguinAccessory.RED_SCARF,
+        PenguinAccessory.WOODEN_KATANA,
+        PenguinAccessory.CALLIGRAPHY_BRUSH -> Unit
+
+        PenguinAccessory.HEADBAND -> {
+            drawRoundRect(color = Color(0xFFEF4444), topLeft = Offset(w * 0.27f, h * 0.17f), size = Size(w * 0.46f, h * 0.055f), cornerRadius = CornerRadius(w * 0.02f, w * 0.02f))
+            drawLine(color = Color(0xFFEF4444), start = Offset(w * 0.72f, h * 0.19f), end = Offset(w * 0.84f, h * 0.24f), strokeWidth = w * 0.035f, cap = StrokeCap.Round)
+        }
+
+        PenguinAccessory.ROUND_GLASSES -> {
+            drawCircle(color = Color(0xFF38BDF8), radius = w * 0.072f, center = Offset(w * 0.41f, h * 0.28f), style = Stroke(width = w * 0.024f))
+            drawCircle(color = Color(0xFF38BDF8), radius = w * 0.072f, center = Offset(w * 0.59f, h * 0.28f), style = Stroke(width = w * 0.024f))
+            drawLine(color = Color(0xFF38BDF8), start = Offset(w * 0.482f, h * 0.28f), end = Offset(w * 0.518f, h * 0.28f), strokeWidth = w * 0.024f)
+        }
+
+        PenguinAccessory.STRAW_KASA -> {
+            val kasa = Path().apply {
+                moveTo(w * 0.16f, h * 0.22f)
+                lineTo(w * 0.50f, h * 0.04f)
+                lineTo(w * 0.84f, h * 0.22f)
+                quadraticTo(w * 0.50f, h * 0.255f, w * 0.16f, h * 0.22f)
+                close()
+            }
+            drawPath(kasa, color = Color(0xFFD97706))
+            drawPath(kasa, color = Color(0xFFFDE68A).copy(alpha = 0.55f), style = Stroke(width = w * 0.018f))
+            drawLine(color = Color(0xFF92400E), start = Offset(w * 0.33f, h * 0.145f), end = Offset(w * 0.67f, h * 0.145f), strokeWidth = w * 0.018f)
+        }
+
+        PenguinAccessory.GOLDEN_CROWN -> {
+            val crown = Path().apply {
+                moveTo(w * 0.35f, h * 0.13f)
+                lineTo(w * 0.39f, h * 0.04f)
+                lineTo(w * 0.46f, h * 0.10f)
+                lineTo(w * 0.50f, h * 0.02f)
+                lineTo(w * 0.54f, h * 0.10f)
+                lineTo(w * 0.61f, h * 0.04f)
+                lineTo(w * 0.65f, h * 0.13f)
+                close()
+            }
+            drawPath(crown, color = Color(0xFFFBBF24))
+            drawCircle(color = Color(0xFFEF4444), radius = w * 0.018f, center = Offset(w * 0.50f, h * 0.095f))
+        }
+
+        PenguinAccessory.LOFI_HEADPHONES -> {
+            val celeste = Color(0xFF38BDF8)
+            drawArc(
+                color = celeste,
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = Offset(w * 0.27f, h * 0.10f),
+                size = Size(w * 0.46f, h * 0.34f),
+                style = Stroke(width = w * 0.035f, cap = StrokeCap.Round)
+            )
+            drawOval(color = celeste, topLeft = Offset(w * 0.22f, h * 0.23f), size = Size(w * 0.10f, h * 0.13f))
+            drawOval(color = celeste, topLeft = Offset(w * 0.68f, h * 0.23f), size = Size(w * 0.10f, h * 0.13f))
+        }
+    }
+}
+
+private fun DrawScope.drawPenguinHat(hat: PenguinHat, w: Float, h: Float) {
+    when (hat) {
+        PenguinHat.NONE -> Unit
+
+        PenguinHat.KNIT_BEANIE -> {
+            drawArc(
+                color = Color(0xFF38BDF8),
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = true,
+                topLeft = Offset(w * 0.26f, h * 0.06f),
+                size = Size(w * 0.48f, h * 0.24f)
+            )
+            drawRoundRect(
+                color = Color(0xFF0284C7),
+                topLeft = Offset(w * 0.25f, h * 0.145f),
+                size = Size(w * 0.50f, h * 0.06f),
+                cornerRadius = CornerRadius(w * 0.025f, w * 0.025f)
+            )
+        }
+
+        PenguinHat.POMPOM_WINTER -> {
+            drawArc(
+                color = Color(0xFFFB7185),
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = true,
+                topLeft = Offset(w * 0.26f, h * 0.07f),
+                size = Size(w * 0.48f, h * 0.23f)
+            )
+            drawRoundRect(
+                color = Color(0xFFFDF2F8),
+                topLeft = Offset(w * 0.25f, h * 0.15f),
+                size = Size(w * 0.50f, h * 0.055f),
+                cornerRadius = CornerRadius(w * 0.025f, w * 0.025f)
+            )
+            drawCircle(color = Color.White, radius = w * 0.052f, center = Offset(w * 0.50f, h * 0.065f))
+        }
+
+        PenguinHat.SLEEP_CAP -> {
+            val cap = Path().apply {
+                moveTo(w * 0.28f, h * 0.18f)
+                quadraticTo(w * 0.52f, h * 0.01f, w * 0.78f, h * 0.16f)
+                lineTo(w * 0.68f, h * 0.20f)
+                close()
+            }
+            drawPath(cap, color = Color(0xFFA78BFA))
+            drawCircle(color = Color(0xFFFEF3C7), radius = w * 0.036f, center = Offset(w * 0.78f, h * 0.16f))
+            drawCircle(color = Color(0xFFFBBF24), radius = w * 0.022f, center = Offset(w * 0.50f, h * 0.12f))
+        }
+
+        PenguinHat.STUDY_BERET -> {
+            rotate(degrees = -10f, pivot = Offset(w * 0.50f, h * 0.14f)) {
+                drawOval(
+                    color = Color(0xFF881337),
+                    topLeft = Offset(w * 0.24f, h * 0.065f),
+                    size = Size(w * 0.52f, h * 0.14f)
+                )
+            }
+            drawLine(
+                color = Color(0xFF881337),
+                start = Offset(w * 0.50f, h * 0.07f),
+                end = Offset(w * 0.52f, h * 0.035f),
+                strokeWidth = w * 0.022f,
+                cap = StrokeCap.Round
+            )
+        }
+
+        PenguinHat.GRADUATION_CAP -> {
+            val board = Path().apply {
+                moveTo(w * 0.50f, h * 0.02f)
+                lineTo(w * 0.78f, h * 0.105f)
+                lineTo(w * 0.50f, h * 0.18f)
+                lineTo(w * 0.22f, h * 0.105f)
+                close()
+            }
+            drawPath(board, color = Color(0xFF0F172A))
+            drawRect(color = Color(0xFF1E293B), topLeft = Offset(w * 0.34f, h * 0.135f), size = Size(w * 0.32f, h * 0.05f))
+            drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.50f, h * 0.105f), end = Offset(w * 0.74f, h * 0.18f), strokeWidth = w * 0.018f)
+            drawLine(color = Color(0xFFFBBF24), start = Offset(w * 0.74f, h * 0.18f), end = Offset(w * 0.74f, h * 0.26f), strokeWidth = w * 0.024f, cap = StrokeCap.Round)
+        }
+    }
+}
+
+private fun DrawScope.drawSleepZzz(w: Float, h: Float, color: Color) {
+    val sw = w * 0.016f
+    // Upper Z
+    drawLine(color, Offset(w * 0.72f, h * 0.12f), Offset(w * 0.80f, h * 0.12f), strokeWidth = sw, cap = StrokeCap.Round)
+    drawLine(color, Offset(w * 0.80f, h * 0.12f), Offset(w * 0.72f, h * 0.19f), strokeWidth = sw, cap = StrokeCap.Round)
+    drawLine(color, Offset(w * 0.72f, h * 0.19f), Offset(w * 0.80f, h * 0.19f), strokeWidth = sw, cap = StrokeCap.Round)
+    // Lower z
+    drawLine(color, Offset(w * 0.82f, h * 0.21f), Offset(w * 0.88f, h * 0.21f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+    drawLine(color, Offset(w * 0.88f, h * 0.21f), Offset(w * 0.82f, h * 0.26f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+    drawLine(color, Offset(w * 0.82f, h * 0.26f), Offset(w * 0.88f, h * 0.26f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
+}
+
 /**
- * Compañero animado Pingüi durante las sesiones (aciertos, ánimo tras fallos y toques).
- * Totalmente independiente de Toshiro, Sofi y Marco.
+ * Compañero animado Pingüinito durante las sesiones (aciertos, ánimo tras fallos y toques).
  */
 @Composable
 fun PenguinCompanionReactionBanner(
@@ -757,7 +947,7 @@ fun PenguinCompanionReactionBanner(
         val borderColor = when (mascot.reactionMood) {
             PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> semantics.success
             PenguinReactionMood.ENCOURAGING -> semantics.gold
-            PenguinReactionMood.STUDY_REMINDER -> MaterialTheme.colorScheme.tertiary
+            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.SAD_GENTLE -> MaterialTheme.colorScheme.tertiary
             else -> MaterialTheme.colorScheme.primary
         }
         Card(
@@ -777,6 +967,8 @@ fun PenguinCompanionReactionBanner(
                 PenguinMascotCanvas(
                     outfit = mascot.equippedOutfit,
                     accessory = mascot.equippedAccessory,
+                    hat = mascot.equippedHat,
+                    scarf = mascot.equippedScarf,
                     happinessLevel = mascot.happinessLevel,
                     hungerLevel = mascot.hungerLevel,
                     mood = mascot.reactionMood,
@@ -813,11 +1005,16 @@ fun PenguinWardrobeSheet(
 
     var previewOutfit by remember(mascot.equippedOutfit) { mutableStateOf(mascot.equippedOutfit) }
     var previewAccessory by remember(mascot.equippedAccessory) { mutableStateOf(mascot.equippedAccessory) }
+    var previewHat by remember(mascot.equippedHat) { mutableStateOf(mascot.equippedHat) }
+    var previewScarf by remember(mascot.equippedScarf) { mutableStateOf(mascot.equippedScarf) }
     var previewTapNonce by remember { mutableLongStateOf(0L) }
     var showRenameDialog by remember { mutableStateOf(false) }
 
     val isPreviewingDifferent =
-        previewOutfit != mascot.equippedOutfit || previewAccessory != mascot.equippedAccessory
+        previewOutfit != mascot.equippedOutfit ||
+            previewAccessory != mascot.equippedAccessory ||
+            previewHat != mascot.equippedHat ||
+            previewScarf != mascot.equippedScarf
 
     if (showRenameDialog) {
         var nameInput by remember(mascot.petName) { mutableStateOf(mascot.petName) }
@@ -828,7 +1025,7 @@ fun PenguinWardrobeSheet(
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { nameInput = it },
-                    label = { Text("Ej: Pingüi, Mochi, Kumo") },
+                    label = { Text("Ej: Pingüinito, Mochi, Kumo") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("rename_penguin_input")
                 )
@@ -892,27 +1089,43 @@ fun PenguinWardrobeSheet(
                             }
                         }
                         Text(
-                            "Mascota del estudio • Independiente de los tutores IA",
+                            "Mascota del estudio • Sonidos ${if (mascot.soundEnabled) "activos" else "silenciados"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                Surface(
-                    color = semantics.gold.copy(alpha = 0.16f),
-                    shape = MaterialTheme.shapes.small
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    IconButton(
+                        onClick = actions.onToggleSoundMute,
+                        modifier = Modifier.size(36.dp).testTag("wardrobe_mute_sound_button")
                     ) {
-                        Icon(Icons.Default.SetMeal, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(16.dp))
-                        Text(
-                            "${mascot.fishCount} peces",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = semantics.gold
+                        Icon(
+                            imageVector = if (mascot.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                            contentDescription = if (mascot.soundEnabled) "Silenciar sonidos" else "Activar sonidos",
+                            tint = if (mascot.soundEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
+                    }
+                    Surface(
+                        color = semantics.gold.copy(alpha = 0.16f),
+                        shape = MaterialTheme.shapes.small
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.SetMeal, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(16.dp))
+                            Text(
+                                "${mascot.fishCount} peces",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = semantics.gold
+                            )
+                        }
                     }
                 }
             }
@@ -935,7 +1148,7 @@ fun PenguinWardrobeSheet(
                                 shape = MaterialTheme.shapes.extraSmall
                             ) {
                                 Text(
-                                    text = "Vista previa: ${previewOutfit.title} + ${previewAccessory.title}",
+                                    text = "Vista previa: ${previewOutfit.title}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = semantics.gold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -944,6 +1157,8 @@ fun PenguinWardrobeSheet(
                             TextButton(onClick = {
                                 previewOutfit = mascot.equippedOutfit
                                 previewAccessory = mascot.equippedAccessory
+                                previewHat = mascot.equippedHat
+                                previewScarf = mascot.equippedScarf
                             }) {
                                 Text("Restablecer")
                             }
@@ -958,6 +1173,8 @@ fun PenguinWardrobeSheet(
                             PenguinMascotCanvas(
                                 outfit = previewOutfit,
                                 accessory = previewAccessory,
+                                hat = previewHat,
+                                scarf = previewScarf,
                                 happinessLevel = mascot.happinessLevel,
                                 hungerLevel = mascot.hungerLevel,
                                 mood = if (previewTapNonce > 0L) PenguinReactionMood.TAPPED else mascot.reactionMood,
@@ -972,8 +1189,9 @@ fun PenguinWardrobeSheet(
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(mascot.moodLabel, style = MaterialTheme.typography.titleMedium)
-                            Text("Ropa: ${previewOutfit.title}", style = MaterialTheme.typography.bodyMedium)
-                            Text("Accesorio: ${previewAccessory.title}", style = MaterialTheme.typography.bodyMedium)
+                            Text("Ropa: ${previewOutfit.title}", style = MaterialTheme.typography.bodySmall)
+                            Text("Gorro: ${previewHat.title} • Bufanda: ${previewScarf.title}", style = MaterialTheme.typography.bodySmall)
+                            Text("Accesorio: ${previewAccessory.title}", style = MaterialTheme.typography.bodySmall)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -983,7 +1201,7 @@ fun PenguinWardrobeSheet(
                                     Text("Racha ${mascot.studyStreakDays}d", style = MaterialTheme.typography.labelSmall, color = semantics.gold)
                                 }
                                 Text(
-                                    "Cuidados: ${mascot.careInteractionsCount}",
+                                    "Mejor: ${mascot.bestStreakDays}d • Cuidados: ${mascot.careInteractionsCount}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = semantics.success
                                 )
@@ -1044,13 +1262,29 @@ fun PenguinWardrobeSheet(
                             Text("Banquete (-3 🐟)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    OutlinedButton(
-                        onClick = actions.onCareForPenguin,
-                        modifier = Modifier.fillMaxWidth().testTag("care_penguin_button")
-                    ) {
-                        Icon(Icons.Default.Favorite, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Mimar a ${mascot.petName} (+10 ánimo)")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = actions.onCareForPenguin,
+                            modifier = Modifier.weight(1f).testTag("care_penguin_button")
+                        ) {
+                            Icon(Icons.Default.Favorite, contentDescription = null, tint = Color(0xFFF43F5E), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Mimar (+10)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                previewOutfit = PenguinOutfit.NATURAL
+                                previewAccessory = PenguinAccessory.NONE
+                                previewHat = PenguinHat.NONE
+                                previewScarf = PenguinScarf.NONE
+                                actions.onResetAppearance()
+                            },
+                            modifier = Modifier.weight(1f).testTag("reset_penguin_appearance_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Original", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
@@ -1072,9 +1306,63 @@ fun PenguinWardrobeSheet(
                 }
             }
 
-            Text("Atuendos desbloqueables", style = MaterialTheme.typography.titleLarge)
+            Text("Gorros y Sombreros", style = MaterialTheme.typography.titleLarge)
+            PenguinHat.entries.forEach { hat ->
+                val unlocked = hat.id in mascot.unlockedHats || hat.costFish == 0
+                val equipped = mascot.equippedHat == hat
+                val isPreviewing = previewHat == hat && isPreviewingDifferent
+                WardrobeItemCard(
+                    title = hat.title,
+                    description = hat.description,
+                    costFish = hat.costFish,
+                    unlocked = unlocked,
+                    equipped = equipped,
+                    isPreviewing = isPreviewing,
+                    canAfford = mascot.fishCount >= hat.costFish,
+                    onPreview = {
+                        previewHat = hat
+                        previewTapNonce++
+                    },
+                    onClick = {
+                        previewHat = hat
+                        actions.onSelectHat(hat)
+                    },
+                    testTag = "hat_card_${hat.id}"
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text("Bufandas", style = MaterialTheme.typography.titleLarge)
+            PenguinScarf.entries.forEach { scarf ->
+                val unlocked = scarf.id in mascot.unlockedScarves || scarf.costFish == 0
+                val equipped = mascot.equippedScarf == scarf
+                val isPreviewing = previewScarf == scarf && isPreviewingDifferent
+                WardrobeItemCard(
+                    title = scarf.title,
+                    description = scarf.description,
+                    costFish = scarf.costFish,
+                    unlocked = unlocked,
+                    equipped = equipped,
+                    isPreviewing = isPreviewing,
+                    canAfford = mascot.fishCount >= scarf.costFish,
+                    onPreview = {
+                        previewScarf = scarf
+                        previewTapNonce++
+                    },
+                    onClick = {
+                        previewScarf = scarf
+                        actions.onSelectScarf(scarf)
+                    },
+                    testTag = "scarf_card_${scarf.id}"
+                )
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text("Atuendos y Trajes por País", style = MaterialTheme.typography.titleLarge)
             PenguinOutfit.entries.forEach { outfit ->
-                val unlocked = outfit.id in mascot.unlockedOutfits
+                val unlocked = outfit.id in mascot.unlockedOutfits || outfit.costFish == 0
                 val equipped = mascot.equippedOutfit == outfit
                 val isPreviewing = previewOutfit == outfit && isPreviewingDifferent
                 WardrobeItemCard(
@@ -1099,9 +1387,9 @@ fun PenguinWardrobeSheet(
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-            Text("Accesorios", style = MaterialTheme.typography.titleLarge)
+            Text("Accesorios Especiales", style = MaterialTheme.typography.titleLarge)
             PenguinAccessory.entries.forEach { accessory ->
-                val unlocked = accessory.id in mascot.unlockedAccessories
+                val unlocked = accessory.id in mascot.unlockedAccessories || accessory.costFish == 0
                 val equipped = mascot.equippedAccessory == accessory
                 val isPreviewing = previewAccessory == accessory && isPreviewingDifferent
                 WardrobeItemCard(

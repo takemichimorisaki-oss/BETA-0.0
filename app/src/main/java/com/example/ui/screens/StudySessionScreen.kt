@@ -201,6 +201,8 @@ fun StudySessionScreen(
             onFinishOralExam = onFinishLiveOralExam,
             onOpenConnectivityDialog = onOpenConnectivityDialog,
             onExitSession = onExitSession,
+            ttsActiveMessageId = ttsActiveMessageId,
+            onToggleSpeak = onToggleSpeak,
             modifier = modifier
         )
         return

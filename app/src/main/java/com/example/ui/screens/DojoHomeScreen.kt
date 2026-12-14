@@ -20,8 +20,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.Favorite
@@ -31,21 +34,29 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -101,9 +112,68 @@ fun DojoHomeScreen(
     onOpenLibraryTab: () -> Unit,
     onOpenPlanTab: () -> Unit,
     onMarkErrorResolved: (Long) -> Unit,
+    onRepeatError: (ErrorHistoryEntity) -> Unit,
+    onDeleteError: (Long) -> Unit,
+    onDeleteAllErrors: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    var errorPendingDelete by remember { mutableStateOf<ErrorHistoryEntity?>(null) }
+    var showDeleteAllErrorsConfirm by remember { mutableStateOf(false) }
+
+    errorPendingDelete?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { errorPendingDelete = null },
+            title = { Text("Eliminar error") },
+            text = {
+                Text("¿Deseas borrar este error de \"${pending.topicName}\" del historial? Esta acción no se puede deshacer.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteError(pending.id)
+                        errorPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_error_button")
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { errorPendingDelete = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showDeleteAllErrorsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllErrorsConfirm = false },
+            title = { Text("Borrar todos los errores") },
+            text = {
+                Text("¿Seguro que deseas eliminar los ${errorHistory.size} registros del historial de errores?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteAllErrors()
+                        showDeleteAllErrorsConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_all_errors_button")
+                ) {
+                    Text("Borrar todos")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteAllErrorsConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -311,6 +381,8 @@ fun DojoHomeScreen(
                         PenguinMascotCanvas(
                             outfit = mascot.equippedOutfit,
                             accessory = mascot.equippedAccessory,
+                            hat = mascot.equippedHat,
+                            scarf = mascot.equippedScarf,
                             happinessLevel = mascot.happinessLevel,
                             hungerLevel = mascot.hungerLevel,
                             mood = mascot.reactionMood,
@@ -334,27 +406,57 @@ fun DojoHomeScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Surface(
-                                    color = semantics.gold.copy(alpha = 0.16f),
-                                    shape = MaterialTheme.shapes.extraSmall
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    IconButton(
+                                        onClick = mascotActions.onToggleSoundMute,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("penguin_mute_sound_button")
                                     ) {
                                         Icon(
-                                            Icons.Default.LocalFireDepartment,
-                                            contentDescription = "Racha de estudio",
-                                            tint = semantics.gold,
-                                            modifier = Modifier.size(13.dp)
+                                            imageVector = if (mascot.soundEnabled) {
+                                                Icons.AutoMirrored.Filled.VolumeUp
+                                            } else {
+                                                Icons.AutoMirrored.Filled.VolumeOff
+                                            },
+                                            contentDescription = if (mascot.soundEnabled) {
+                                                "Silenciar sonidos de Pingüinito"
+                                            } else {
+                                                "Activar sonidos de Pingüinito"
+                                            },
+                                            tint = if (mascot.soundEnabled) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                        Text(
-                                            text = "${mascot.studyStreakDays}d",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = semantics.gold
-                                        )
+                                    }
+                                    Surface(
+                                        color = semantics.gold.copy(alpha = 0.16f),
+                                        shape = MaterialTheme.shapes.extraSmall
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.LocalFireDepartment,
+                                                contentDescription = "Racha de estudio",
+                                                tint = semantics.gold,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "${mascot.studyStreakDays}d",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = semantics.gold
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -665,8 +767,28 @@ fun DojoHomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Historial de errores (${errorHistory.count { !it.resolved }} pendientes)", style = MaterialTheme.typography.titleLarge)
-                Text("Local", style = MaterialTheme.typography.labelSmall, color = semantics.success)
+                Text(
+                    text = "Historial de errores (${errorHistory.count { !it.resolved }} pendientes)",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                if (errorHistory.isNotEmpty()) {
+                    TextButton(
+                        onClick = { showDeleteAllErrorsConfirm = true },
+                        modifier = Modifier.testTag("delete_all_errors_button")
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteOutline,
+                            contentDescription = "Borrar todos los errores",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Borrar todos", color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    Text("Local", style = MaterialTheme.typography.labelSmall, color = semantics.success)
+                }
             }
         }
 
@@ -679,8 +801,13 @@ fun DojoHomeScreen(
                 )
             }
         } else {
-            items(errorHistory.take(8), key = { "err_${it.id}" }) { entry ->
-                ErrorHistoryCard(entry = entry, onMarkResolved = { onMarkErrorResolved(entry.id) })
+            items(errorHistory.take(15), key = { "err_${it.id}" }) { entry ->
+                ErrorHistoryCard(
+                    entry = entry,
+                    onRepeat = { onRepeatError(entry) },
+                    onMarkResolved = { onMarkErrorResolved(entry.id) },
+                    onRequestDelete = { errorPendingDelete = entry }
+                )
             }
         }
 
@@ -736,7 +863,9 @@ private fun StudyModeLaunchCard(
 @Composable
 private fun ErrorHistoryCard(
     entry: ErrorHistoryEntity,
-    onMarkResolved: () -> Unit
+    onRepeat: () -> Unit,
+    onMarkResolved: () -> Unit,
+    onRequestDelete: () -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val dateStr = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(entry.timestamp))
@@ -747,31 +876,73 @@ private fun ErrorHistoryCard(
             else MaterialTheme.colorScheme.surface
         )
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         imageVector = if (entry.resolved) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
                         contentDescription = null,
                         tint = if (entry.resolved) semantics.success else MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text("${entry.topicName} • $dateStr", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        "${entry.topicName} • $dateStr",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                if (!entry.resolved) {
-                    OutlinedButton(onClick = onMarkResolved) {
-                        Text("Dominado", style = MaterialTheme.typography.labelSmall)
-                    }
+                IconButton(
+                    onClick = onRequestDelete,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("delete_error_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Eliminar este error",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
             Text(entry.questionText, style = MaterialTheme.typography.titleMedium)
             Text("a) Qué falló: ${entry.whatIsWrong}", style = MaterialTheme.typography.bodyMedium)
             Text("b) Por qué: ${entry.whyIsWrong}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text("c) Correcto: ${entry.howToFix}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onRepeat,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("repeat_error_${entry.id}")
+                ) {
+                    Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Repetir")
+                }
+                if (!entry.resolved) {
+                    OutlinedButton(
+                        onClick = onMarkResolved,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("resolve_error_${entry.id}")
+                    ) {
+                        Text("Dominado")
+                    }
+                }
+            }
         }
     }
 }

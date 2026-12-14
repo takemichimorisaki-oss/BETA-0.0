@@ -71,9 +71,9 @@ fun ColorPaletteSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column {
-                    Text("Paletas del Dojo Japonés", style = MaterialTheme.typography.headlineSmall)
+                    Text("Temáticas por País y Paletas", style = MaterialTheme.typography.headlineSmall)
                     Text(
-                        text = "Toca una paleta para ver la vista previa antes de aplicarla a toda la app y a la pizarra.",
+                        text = "Toca una temática o paleta para ver la vista previa en vivo antes de aplicarla a la app, los fondos y Pingüinito.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

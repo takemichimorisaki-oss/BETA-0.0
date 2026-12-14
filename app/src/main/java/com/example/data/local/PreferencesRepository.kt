@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.notifications.ExamReminderScheduler
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
+import com.example.model.CountryTheme
 import com.example.model.PenguinAccessory
 import com.example.model.PenguinExamReminder
 import com.example.model.PenguinFoodItem
@@ -135,7 +136,13 @@ class PreferencesRepository(private val context: Context) {
 
     val penguinMascotFlow: Flow<PenguinMascotState> = context.senseiDataStore.data.map { prefs ->
         val unlockedOutfits = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) +
-            PenguinOutfit.NATURAL.id + PenguinOutfit.CLASSIC_DOJO.id
+            PenguinOutfit.NATURAL.id +
+            PenguinOutfit.CLASSIC_DOJO.id +
+            PenguinOutfit.SAKURA_KIMONO.id +
+            PenguinOutfit.EL_SALVADOR_GUAYABERA.id +
+            PenguinOutfit.MEXICO_CHARRO_PONCHO.id +
+            PenguinOutfit.KOREA_HANBOK.id +
+            PenguinOutfit.CHINA_TANG_SUIT.id
         val unlockedAccessories = (prefs[Keys.PENGUIN_UNLOCKED_ACCESSORIES] ?: emptySet()) + PenguinAccessory.NONE.id
         val unlockedHats = (prefs[Keys.PENGUIN_UNLOCKED_HATS] ?: emptySet()) + PenguinHat.NONE.id
         val unlockedScarves = (prefs[Keys.PENGUIN_UNLOCKED_SCARVES] ?: emptySet()) + PenguinScarf.NONE.id
@@ -171,7 +178,8 @@ class PreferencesRepository(private val context: Context) {
             celebratedMilestones = milestones,
             lastStudyTimestamp = prefs[Keys.PENGUIN_LAST_STUDY_TS] ?: 0L,
             lostStreakDaysNotice = (prefs[Keys.PENGUIN_LOST_STREAK_NOTICE] ?: 0).coerceAtLeast(0),
-            floatingMascotVisible = prefs[Keys.PENGUIN_FLOATING_VISIBLE] ?: true
+            floatingMascotVisible = prefs[Keys.PENGUIN_FLOATING_VISIBLE] ?: true,
+            soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true
         )
     }
 
@@ -238,7 +246,24 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setColorPalette(palette: AppColorPalette) {
-        context.senseiDataStore.edit { it[Keys.COLOR_PALETTE] = palette.id }
+        context.senseiDataStore.edit { prefs ->
+            prefs[Keys.COLOR_PALETTE] = palette.id
+            val country = palette.countryTheme
+            val unlocked = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) +
+                PenguinOutfit.NATURAL.id + PenguinOutfit.CLASSIC_DOJO.id + country.signatureOutfit.id
+            prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] = unlocked
+            prefs[Keys.PENGUIN_OUTFIT] = country.signatureOutfit.id
+        }
+    }
+
+    suspend fun setCountryTheme(country: CountryTheme) {
+        context.senseiDataStore.edit { prefs ->
+            prefs[Keys.COLOR_PALETTE] = country.defaultPalette.id
+            val unlocked = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) +
+                PenguinOutfit.NATURAL.id + PenguinOutfit.CLASSIC_DOJO.id + country.signatureOutfit.id
+            prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] = unlocked
+            prefs[Keys.PENGUIN_OUTFIT] = country.signatureOutfit.id
+        }
     }
 
     suspend fun recordBackupTimestamp(timestamp: Long = System.currentTimeMillis()) {
@@ -495,7 +520,13 @@ class PreferencesRepository(private val context: Context) {
         var errorMsg: String? = null
         context.senseiDataStore.edit { prefs ->
             val unlocked = (prefs[Keys.PENGUIN_UNLOCKED_OUTFITS] ?: emptySet()) +
-                PenguinOutfit.NATURAL.id + PenguinOutfit.CLASSIC_DOJO.id
+                PenguinOutfit.NATURAL.id +
+                PenguinOutfit.CLASSIC_DOJO.id +
+                PenguinOutfit.SAKURA_KIMONO.id +
+                PenguinOutfit.EL_SALVADOR_GUAYABERA.id +
+                PenguinOutfit.MEXICO_CHARRO_PONCHO.id +
+                PenguinOutfit.KOREA_HANBOK.id +
+                PenguinOutfit.CHINA_TANG_SUIT.id
             val currentFish = (prefs[Keys.PENGUIN_FISH_COUNT] ?: 5).coerceAtLeast(0)
             if (outfit.id in unlocked) {
                 prefs[Keys.PENGUIN_OUTFIT] = outfit.id

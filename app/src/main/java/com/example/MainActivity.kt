@@ -160,11 +160,15 @@ private fun SenseiPinguiApp(
             onOpenWardrobe = { showPenguinWardrobe = true },
             onSelectOutfit = viewModel::buyOrEquipOutfit,
             onSelectAccessory = viewModel::buyOrEquipAccessory,
+            onSelectHat = viewModel::buyOrEquipHat,
+            onSelectScarf = viewModel::buyOrEquipScarf,
             onFeedPenguin = viewModel::feedPenguin,
             onFeedFeast = viewModel::feedPenguinFeast,
             onCareForPenguin = viewModel::careForPenguin,
             onTapPenguin = viewModel::tapPenguin,
-            onRenamePenguin = viewModel::renamePenguin
+            onRenamePenguin = viewModel::renamePenguin,
+            onToggleSoundMute = viewModel::togglePenguinSoundMute,
+            onResetAppearance = viewModel::resetMascotAppearance
         )
     }
 
@@ -305,6 +309,12 @@ private fun SenseiPinguiApp(
                                 onOpenLibraryTab = { currentTab = AppTab.LIBRARY },
                                 onOpenPlanTab = { currentTab = AppTab.PLAN },
                                 onMarkErrorResolved = viewModel::markErrorResolved,
+                                onRepeatError = { entry ->
+                                    viewModel.repeatErrorQuestion(entry)
+                                    currentTab = AppTab.STUDY
+                                },
+                                onDeleteError = viewModel::deleteErrorEntry,
+                                onDeleteAllErrors = viewModel::deleteAllErrors,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -400,6 +410,7 @@ private fun SenseiPinguiApp(
                                 onPrepareExportPreview = viewModel::prepareExportPreview,
                                 onExportBackup = viewModel::exportBackup,
                                 onRestoreBackup = viewModel::restoreBackup,
+                                onSelectCountryTheme = viewModel::setCountryTheme,
                                 onOpenPaletteSheet = { showColorPaletteSheet = true },
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
                                 onOpenDiagnosticLogs = { showDiagnosticLogsDialog = true },
