@@ -164,6 +164,7 @@ fun PenguinMascotCanvas(
         PenguinReactionMood.STUDY_REMINDER -> MaterialTheme.colorScheme.tertiary
         PenguinReactionMood.TAPPED -> semantics.sakuraAccent
         PenguinReactionMood.IDLE -> ringColor
+        else -> ringColor
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "penguin_idle")
@@ -226,12 +227,14 @@ fun PenguinMascotCanvas(
             PenguinReactionMood.STUDY_REMINDER -> -0.06f
             PenguinReactionMood.ENCOURAGING -> -0.03f
             PenguinReactionMood.IDLE -> 0f
+            else -> 0f
         }
         val targetScale = when (mood) {
             PenguinReactionMood.CELEBRATING, PenguinReactionMood.TAPPED, PenguinReactionMood.FED -> 1.11f
             PenguinReactionMood.STUDY_REMINDER -> 1.07f
             PenguinReactionMood.ENCOURAGING -> 1.04f
             PenguinReactionMood.IDLE -> 1f
+            else -> 1f
         }
         val targetTilt = when (mood) {
             PenguinReactionMood.ENCOURAGING -> -7f
@@ -505,6 +508,7 @@ fun PenguinMascotCanvas(
                         strokeWidth = w * 0.035f
                     )
                 }
+                else -> Unit // ropa nueva: falta su dibujo
             }
 
             // Optional Red Dojo Scarf wrapped around neck
@@ -709,6 +713,20 @@ fun PenguinMascotCanvas(
                         radius = w * 0.018f,
                         center = Offset(w * 0.50f, h * 0.095f)
                     )
+                }
+                PenguinAccessory.LOFI_HEADPHONES -> {
+                    val celeste = Color(0xFF38BDF8)
+                    drawArc(
+                        color = celeste,
+                        startAngle = 180f,
+                        sweepAngle = 180f,
+                        useCenter = false,
+                        topLeft = Offset(w * 0.27f, h * 0.10f),
+                        size = Size(w * 0.46f, h * 0.34f),
+                        style = Stroke(width = w * 0.035f, cap = StrokeCap.Round)
+                    )
+                    drawOval(color = celeste, topLeft = Offset(w * 0.22f, h * 0.23f), size = Size(w * 0.10f, h * 0.13f))
+                    drawOval(color = celeste, topLeft = Offset(w * 0.68f, h * 0.23f), size = Size(w * 0.10f, h * 0.13f))
                 }
             }
         }
