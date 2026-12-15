@@ -1,5 +1,20 @@
 package com.example.ui.guidedclass
 
+import com.example.model.AiPersonality
+import com.example.model.TtsVoiceProfile
+
+fun AiPersonality.toClassVoiceProfile(): TtsVoiceProfile = when (this) {
+    AiPersonality.STRICT_DRILL -> TtsVoiceProfile.STRICT_TUTOR
+    AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
+    AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
+}
+
+fun AiPersonality.guidedClassStylePhrase(): String = when (this) {
+    AiPersonality.STRICT_DRILL -> "Exigente, directo y con rigor paso a paso"
+    AiPersonality.CALM_MENTOR -> "Cercana, paciente y muy clara con ejemplos"
+    AiPersonality.OPTIMISTIC_COACH -> "Calmado, motivador y con analogías distintas"
+}
+
 enum class GuidedClassDiagramType(val id: String) {
     NONE("NONE"),
     FLOW_STEPS("FLOW_STEPS"),
@@ -49,7 +64,8 @@ data class GuidedClassPlan(
     val totalPages: Int,
     val steps: List<GuidedClassStep>,
     val generatedWithAi: Boolean,
-    val warningBanner: String? = null
+    val warningBanner: String? = null,
+    val instructor: AiPersonality = AiPersonality.STRICT_DRILL
 )
 
 data class GuidedClassSavedProgress(

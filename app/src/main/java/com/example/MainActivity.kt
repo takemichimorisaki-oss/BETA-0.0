@@ -13,15 +13,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.EventNote
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.EventNote
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -40,16 +43,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ai.configureAppCheck
 import com.example.data.local.UserStudyPreferences
+import com.example.model.AiPersonality
 import com.example.model.StudyMode
 import com.example.ui.SenseiViewModel
 import com.example.ui.components.ColorPaletteSheet
 import com.example.ui.components.CreateTopicDialog
 import com.example.ui.components.DiagnosticLogsDialog
+import com.example.ui.components.FloatingNavItem
+import com.example.ui.components.FloatingSenseiBottomBar
 import com.example.ui.components.JapaneseDojoBackdrop
 import com.example.ui.components.LocalPenguinMascotActions
 import com.example.ui.components.LocalPenguinMascotState
@@ -63,18 +71,24 @@ import com.example.ui.screens.DojoHomeScreen
 import com.example.ui.screens.PdfVaultScreen
 import com.example.ui.screens.StudyPlanScreen
 import com.example.ui.screens.StudySessionScreen
+import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SenseiPinguiTheme
 
-private enum class AppTab(val route: String, val label: String, val icon: ImageVector) {
-    DOJO("dojo", "Dojo", Icons.Default.Home),
-    LIBRARY("library", "Biblioteca", Icons.Default.MenuBook),
-    PLAN("plan", "Plan", Icons.Default.EventNote),
-    STUDY("study", "Estudiar", Icons.Default.School),
-    BACKUP("backup", "Respaldo", Icons.Default.Backup)
+private enum class AppTab(
+    val route: String,
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    DOJO("dojo", "Dojo", Icons.Filled.Home, Icons.Outlined.Home),
+    LIBRARY("library", "Biblioteca", Icons.AutoMirrored.Filled.LibraryBooks, Icons.AutoMirrored.Outlined.LibraryBooks),
+    PLAN("plan", "Plan", Icons.AutoMirrored.Filled.EventNote, Icons.AutoMirrored.Outlined.EventNote),
+    STUDY("study", "Estudiar", Icons.Filled.School, Icons.Outlined.School),
+    BACKUP("backup", "Respaldo", Icons.Filled.Backup, Icons.Outlined.Backup)
 }
 
 class MainActivity : ComponentActivity() {
-    private val appContainer by lazy { AppContainer(applicationContext) }
+    private val appContainer by lazy { AppContainer.getInstance(applicationContext) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -112,7 +126,7 @@ private fun SenseiPinguiApp(
     preferences: UserStudyPreferences
 ) {
     var currentTab by remember { mutableStateOf(AppTab.DOJO) }
-    var guidedClassTargetTopicIds by remember { mutableStateOf<Set<Long>?>(null) }
+    var guidedClassLaunchArgs by remember { mutableStateOf<Pair<Long, AiPersonality>?>(null) }
     var showPersonalitySheet by remember { mutableStateOf(false) }
     var showColorPaletteSheet by remember { mutableStateOf(false) }
     var showPenguinWardrobe by remember { mutableStateOf(false) }
@@ -249,6 +263,17 @@ private fun SenseiPinguiApp(
 
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useNavigationRail = maxWidth >= 640.dp
+            val navItems = remember {
+                AppTab.entries.map { tab ->
+                    FloatingNavItem(
+                        tab = tab,
+                        route = tab.route,
+                        label = tab.label,
+                        selectedIcon = tab.selectedIcon,
+                        unselectedIcon = tab.unselectedIcon
+                    )
+                }
+            }
 
             JapaneseDojoBackdrop(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
@@ -258,17 +283,11 @@ private fun SenseiPinguiApp(
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         if (!useNavigationRail) {
-                            NavigationBar {
-                                AppTab.entries.forEach { tab ->
-                                    NavigationBarItem(
-                                        selected = currentTab == tab,
-                                        onClick = { currentTab = tab },
-                                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                        label = { Text(tab.label) },
-                                        modifier = Modifier.testTag("nav_${tab.route}")
-                                    )
-                                }
-                            }
+                            FloatingSenseiBottomBar(
+                                items = navItems,
+                                selectedTab = currentTab,
+                                onSelectTab = { currentTab = it }
+                            )
                         }
                     }
                 ) { innerPadding ->
@@ -278,13 +297,27 @@ private fun SenseiPinguiApp(
                         .padding(innerPadding)
                 ) {
                     if (useNavigationRail) {
-                        NavigationRail {
+                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)) {
                             AppTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
                                 NavigationRailItem(
-                                    selected = currentTab == tab,
+                                    selected = selected,
                                     onClick = { currentTab = tab },
-                                    icon = { Icon(tab.icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = tab.label
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag("rail_${tab.route}")
                                 )
                             }
@@ -321,12 +354,8 @@ private fun SenseiPinguiApp(
                                 },
                                 onDeleteError = viewModel::deleteErrorEntry,
                                 onDeleteAllErrors = viewModel::deleteAllErrors,
-                                onOpenGuidedClass = { topicId ->
-                                    guidedClassTargetTopicIds = if (topicId != null) {
-                                        setOf(topicId)
-                                    } else {
-                                        selectedTopicIds
-                                    }
+                                onOpenGuidedClass = { topicId, tutor ->
+                                    guidedClassLaunchArgs = topicId to tutor
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -442,25 +471,26 @@ private fun SenseiPinguiApp(
             }
             }
 
-            guidedClassTargetTopicIds?.let { targetTopicIds ->
+            guidedClassLaunchArgs?.let { (targetTopicId, initialTutor) ->
                 GuidedClassHost(
                     appContainer = appContainer,
-                    initialSelectedTopicIds = targetTopicIds,
+                    initialSelectedTopicIds = setOf(targetTopicId),
+                    initialTutor = initialTutor,
                     onLaunchOralExam = { topicId ->
-                        guidedClassTargetTopicIds = null
+                        guidedClassLaunchArgs = null
                         viewModel.startStudySession(StudyMode.LIVE_ORAL_EXAM, overrideTopicIds = setOf(topicId))
                         currentTab = AppTab.STUDY
                     },
                     onLaunchActiveStudy = { topicId ->
-                        guidedClassTargetTopicIds = null
+                        guidedClassLaunchArgs = null
                         viewModel.startStudySession(StudyMode.ACTIVE_STUDY, overrideTopicIds = setOf(topicId))
                         currentTab = AppTab.STUDY
                     },
                     onOpenLibrary = {
-                        guidedClassTargetTopicIds = null
+                        guidedClassLaunchArgs = null
                         currentTab = AppTab.LIBRARY
                     },
-                    onExit = { guidedClassTargetTopicIds = null }
+                    onExit = { guidedClassLaunchArgs = null }
                 )
             }
         }

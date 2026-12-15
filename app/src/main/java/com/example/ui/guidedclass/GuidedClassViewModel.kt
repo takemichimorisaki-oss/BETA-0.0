@@ -7,8 +7,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.data.local.PdfDocumentEntity
+import com.example.model.AiPersonality
 import com.example.model.PdfStatus
-import com.example.model.TtsVoiceProfile
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,7 +44,8 @@ data class GuidedClassUiState(
     val boardOverlay: ClassBoardOverlay? = null,
     val completedCheckpointSteps: Set<Int> = emptySet(),
     val rewardedCheckpointSteps: Set<Int> = emptySet(),
-    val fishRewardNotice: String? = null
+    val fishRewardNotice: String? = null,
+    val activeTutor: AiPersonality = AiPersonality.STRICT_DRILL
 ) {
     val currentStep: GuidedClassStep?
         get() = activePlan?.steps?.getOrNull(currentStepIndex)
@@ -53,7 +54,8 @@ data class GuidedClassUiState(
 class GuidedClassViewModel(
     applicationContext: Context,
     private val container: AppContainer,
-    initialSelectedTopicIds: Set<Long>
+    initialSelectedTopicIds: Set<Long>,
+    initialTutor: AiPersonality = AiPersonality.STRICT_DRILL
 ) : ViewModel() {
 
     private val appContext = applicationContext.applicationContext
@@ -77,7 +79,7 @@ class GuidedClassViewModel(
     )
 
     private val _progressRefreshTick = MutableStateFlow(0L)
-    private val _uiState = MutableStateFlow(GuidedClassUiState())
+    private val _uiState = MutableStateFlow(GuidedClassUiState(activeTutor = initialTutor))
     val uiState: StateFlow<GuidedClassUiState> = _uiState.asStateFlow()
 
     val voiceState: StateFlow<GuidedClassVoiceState> = voiceInput.state
@@ -190,10 +192,33 @@ class GuidedClassViewModel(
         stopPlaybackAndAnimation()
         _uiState.update {
             GuidedClassUiState(
-                voiceMutedInClass = it.voiceMutedInClass
+                voiceMutedInClass = it.voiceMutedInClass,
+                activeTutor = it.activeTutor
             )
         }
         _progressRefreshTick.value++
+    }
+
+    fun switchClassTutor(newTutor: AiPersonality) {
+        val st = _uiState.value
+        if (st.activeTutor == newTutor) return
+        val wasSpeakingLecture = ttsActiveMessageId.value?.startsWith("guided_class_step_") == true
+        tts.stop()
+        _uiState.update {
+            it.copy(
+                activeTutor = newTutor,
+                activePlan = it.activePlan?.copy(instructor = newTutor)
+            )
+        }
+        val step = st.currentStep
+        if (step != null &&
+            !st.isClassCompleted &&
+            st.interactionMode == ClassInteractionMode.NONE &&
+            !st.isPaused &&
+            wasSpeakingLecture
+        ) {
+            speakStepIfEnabled(step)
+        }
     }
 
     fun startClassForPdf(
@@ -218,12 +243,13 @@ class GuidedClassViewModel(
                 return@launch
             }
 
+            val currentTutor = _uiState.value.activeTutor
             _uiState.update {
                 it.copy(
                     selectedTopic = topic,
                     showPdfPicker = false,
                     isLoading = true,
-                    loadingMessage = "Toshiro está preparando el pizarrón con \"${pdf.title}\"...",
+                    loadingMessage = "${currentTutor.characterName} está preparando el pizarrón con \"${pdf.title}\"...",
                     errorMessage = null,
                     errorPdf = null,
                     activePlan = null,
@@ -240,6 +266,7 @@ class GuidedClassViewModel(
                 topicId = topic.topicId,
                 topicName = topic.name,
                 pdf = pdf,
+                tutor = currentTutor,
                 profanityIntensity = prefs.profanityIntensity,
                 isOnline = isOnline.value,
                 forceRegenerate = forceRegenerate
@@ -521,6 +548,7 @@ class GuidedClassViewModel(
 
         viewModelScope.launch {
             val profanity = preferences.value.profanityIntensity
+            val currentTutor = _uiState.value.activeTutor
             when (st.interactionMode) {
                 ClassInteractionMode.CHECKPOINT_QUESTION -> {
                     val eval = generator.evaluateClassCheckpointAnswer(
@@ -529,6 +557,7 @@ class GuidedClassViewModel(
                         pdfTitle = plan.pdfTitle,
                         step = step,
                         studentAnswer = clean,
+                        tutor = currentTutor,
                         profanityIntensity = profanity,
                         isOnline = isOnline.value
                     )
@@ -587,6 +616,7 @@ class GuidedClassViewModel(
                         pdfTitle = plan.pdfTitle,
                         currentStep = step,
                         studentQuestion = clean,
+                        tutor = currentTutor,
                         profanityIntensity = profanity,
                         isOnline = isOnline.value
                     )
@@ -825,7 +855,7 @@ class GuidedClassViewModel(
         tts.speak(
             messageId = messageId,
             text = text,
-            voiceProfile = TtsVoiceProfile.STRICT_TUTOR,
+            voiceProfile = _uiState.value.activeTutor.toClassVoiceProfile(),
             userRate = p.ttsSpeechRate,
             isOnline = isOnline.value
         )
@@ -849,11 +879,17 @@ class GuidedClassViewModel(
         fun provideFactory(
             context: Context,
             container: AppContainer,
-            initialSelectedTopicIds: Set<Long>
+            initialSelectedTopicIds: Set<Long>,
+            initialTutor: AiPersonality = AiPersonality.STRICT_DRILL
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return GuidedClassViewModel(context.applicationContext, container, initialSelectedTopicIds) as T
+                return GuidedClassViewModel(
+                    applicationContext = context.applicationContext,
+                    container = container,
+                    initialSelectedTopicIds = initialSelectedTopicIds,
+                    initialTutor = initialTutor
+                ) as T
             }
         }
     }

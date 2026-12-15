@@ -138,6 +138,9 @@ interface SenseiDao {
     @Update
     suspend fun updateQuestion(question: StudyQuestionEntity)
 
+    @Query("DELETE FROM study_questions WHERE chunkId = :chunkId")
+    suspend fun deleteQuestionsForChunk(chunkId: Long)
+
     // --- Error History ---
     @Query("SELECT * FROM error_history ORDER BY timestamp DESC")
     fun observeErrorHistory(): Flow<List<ErrorHistoryEntity>>

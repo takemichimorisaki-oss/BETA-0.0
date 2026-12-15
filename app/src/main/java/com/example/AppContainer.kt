@@ -13,7 +13,7 @@ import com.example.data.tts.SenseiTtsManager
 import com.example.data.util.NetworkMonitor
 
 class AppContainer(context: Context) {
-    private val appContext = context.applicationContext
+    val appContext: Context = context.applicationContext
 
     val database: SenseiDatabase by lazy { SenseiDatabase.getInstance(appContext) }
     val dao: SenseiDao by lazy { database.senseiDao() }
@@ -25,4 +25,15 @@ class AppContainer(context: Context) {
     val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext) }
     val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager(appContext) }
     val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }
+
+    companion object {
+        @Volatile
+        private var INSTANCE: AppContainer? = null
+
+        fun getInstance(context: Context): AppContainer {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: AppContainer(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+    }
 }

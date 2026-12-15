@@ -12,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.model.AiPersonality
@@ -69,11 +71,12 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 @Composable
 fun GuidedClassInteractiveQaPanel(
     mode: ClassInteractionMode,
+    activeTutor: AiPersonality,
     step: GuidedClassStep,
     voiceState: GuidedClassVoiceState,
     typedText: String,
     isEvaluating: Boolean,
-    isToshiroSpeaking: Boolean,
+    isTutorSpeaking: Boolean,
     checkpointEvaluation: GuidedClassAnswerEvaluation?,
     studentQuestionReply: GuidedClassStudentQuestionReply?,
     fishRewardNotice: String?,
@@ -137,13 +140,13 @@ fun GuidedClassInteractiveQaPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CharacterAvatarBadge(personality = AiPersonality.STRICT_DRILL, size = 38.dp)
+                CharacterAvatarBadge(personality = activeTutor, size = 38.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (mode == ClassInteractionMode.CHECKPOINT_QUESTION) {
-                            "Comprobación en clase • Prof. Toshiro"
+                            "Comprobación en clase • Prof. ${activeTutor.characterName}"
                         } else {
-                            "Tu pregunta para Toshiro"
+                            "Tu pregunta para ${activeTutor.characterName}"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
@@ -152,11 +155,11 @@ fun GuidedClassInteractiveQaPanel(
                         text = when {
                             isEvaluating -> "Revisando tu PDF..."
                             voiceState.isListening -> "Modo vivo activo: escuchando..."
-                            isToshiroSpeaking -> "Toshiro respondiendo con voz..."
+                            isTutorSpeaking -> "${activeTutor.characterName} respondiendo con voz..."
                             else -> "Clase pausada hasta continuar"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (voiceState.isListening || isToshiroSpeaking) semantics.success else semantics.gold
+                        color = if (voiceState.isListening || isTutorSpeaking) semantics.success else semantics.gold
                     )
                 }
             }
@@ -178,7 +181,7 @@ fun GuidedClassInteractiveQaPanel(
                 }
             }
 
-            // Toshiro's Prompt Question
+            // Tutor's Prompt Question
             if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && step.checkpointQuestion.isNotBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
@@ -206,7 +209,7 @@ fun GuidedClassInteractiveQaPanel(
                 }
             } else if (mode == ClassInteractionMode.STUDENT_QUESTION && studentQuestionReply == null) {
                 Text(
-                    text = "Pregunta lo que necesites sobre \"${step.title}\". Toshiro responderá usando tus PDFs y retomará la clase aquí.",
+                    text = "Pregunta lo que necesites sobre \"${step.title}\". ${activeTutor.characterName} responderá usando tus PDFs y retomará la clase aquí.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -275,18 +278,20 @@ fun GuidedClassInteractiveQaPanel(
                     if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT) {
                         OutlinedButton(
                             onClick = onRetryCheckpoint,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                             modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_qa_retry_btn")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Reintentar")
+                            Text("Reintentar", maxLines = 2, textAlign = TextAlign.Center)
                         }
                     }
                     Button(
                         onClick = onContinueAfterCheckpoint,
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_qa_continue_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.2f).minimumInteractiveComponentSize().testTag("guided_qa_continue_btn")
                     ) {
-                        Text("Continuar clase")
+                        Text("Continuar clase", maxLines = 2, textAlign = TextAlign.Center)
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
@@ -351,15 +356,17 @@ fun GuidedClassInteractiveQaPanel(
                 ) {
                     OutlinedButton(
                         onClick = onAskAnotherDoubt,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
                     ) {
-                        Text("Otra duda")
+                        Text("Otra duda", maxLines = 2, textAlign = TextAlign.Center)
                     }
                     Button(
                         onClick = onResumeAfterStudentQuestion,
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_qa_resume_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.2f).minimumInteractiveComponentSize().testTag("guided_qa_resume_btn")
                     ) {
-                        Text("Retomar clase")
+                        Text("Retomar clase", maxLines = 2, textAlign = TextAlign.Center)
                         Spacer(Modifier.width(4.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
@@ -376,7 +383,7 @@ fun GuidedClassInteractiveQaPanel(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Toshiro está consultando tus PDFs...",
+                        text = "${activeTutor.characterName} está consultando tus PDFs...",
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }

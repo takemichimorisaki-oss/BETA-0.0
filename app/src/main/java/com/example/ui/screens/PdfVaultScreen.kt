@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -25,9 +27,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -61,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +76,7 @@ import com.example.R
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfWithTopics
 import com.example.data.local.TopicEntity
+import com.example.data.pdf.PdfIndexingWorkScheduler
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.PdfBatchProgress
 import com.example.model.PdfQueueStatus
@@ -108,11 +114,26 @@ fun PdfVaultScreen(
     onOpenDiagnosticLogs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val semantics = LocalSenseiSemanticColors.current
     var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var replaceTargetPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var editTopicsForPdf by remember { mutableStateOf<PdfWithTopics?>(null) }
     var showLimitWarningDialog by remember { mutableStateOf(false) }
+    var batteryPromptDismissed by remember { mutableStateOf(false) }
+    var hasNotifPermission by remember {
+        mutableStateOf(PdfIndexingWorkScheduler.hasNotificationPermission(context))
+    }
+    var pendingPostNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPermission = granted || PdfIndexingWorkScheduler.hasNotificationPermission(context)
+        val action = pendingPostNotificationAction
+        pendingPostNotificationAction = null
+        action?.invoke()
+    }
 
     val multiPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -146,17 +167,30 @@ fun PdfVaultScreen(
             replacingPdf = replaceTargetPdf,
             onOpenNewTopic = onOpenNewTopicDialog,
             onConfirm = { chosenTopicIds, startP, endP, useAi, createTopicPerPdf ->
-                onImportPdfs(
-                    pendingImportUris,
-                    chosenTopicIds,
-                    startP,
-                    endP,
-                    useAi,
-                    createTopicPerPdf,
-                    replaceTargetPdf?.id
-                )
+                val urisSnapshot = pendingImportUris
+                val replaceIdSnapshot = replaceTargetPdf?.id
+                val startImport = {
+                    onImportPdfs(
+                        urisSnapshot,
+                        chosenTopicIds,
+                        startP,
+                        endP,
+                        useAi,
+                        createTopicPerPdf,
+                        replaceIdSnapshot
+                    )
+                }
                 pendingImportUris = emptyList()
                 replaceTargetPdf = null
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !PdfIndexingWorkScheduler.hasNotificationPermission(context)
+                ) {
+                    pendingPostNotificationAction = startImport
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    startImport()
+                }
             },
             onDismiss = {
                 pendingImportUris = emptyList()
@@ -193,6 +227,17 @@ fun PdfVaultScreen(
                 TextButton(onClick = { showLimitWarningDialog = false }) { Text("Entendido") }
             }
         )
+    }
+
+    val isAnyIndexing = activeProgress.isNotEmpty() ||
+        importQueue.any {
+            it.status == PdfQueueStatus.QUEUED ||
+                it.status == PdfQueueStatus.PROCESSING ||
+                it.status == PdfQueueStatus.RETRYING
+        } ||
+        pdfsWithTopics.any { it.pdf.status == PdfStatus.PROCESSING.id }
+    val ignoringBattery = remember(isAnyIndexing, batteryPromptDismissed) {
+        PdfIndexingWorkScheduler.isIgnoringBatteryOptimizations(context)
     }
 
     LazyColumn(
@@ -272,6 +317,69 @@ fun PdfVaultScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        if (isAnyIndexing && !ignoringBattery && !batteryPromptDismissed) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier.fillMaxWidth().testTag("battery_optimization_prompt_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.BatteryChargingFull,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Evitar pausas en segundo plano",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        Text(
+                            text = "Tu teléfono tiene optimización de batería activa. Si estás indexando muchos PDFs, configura Sensei Pingüi en \"Sin restricciones\" para que WorkManager no se detenga al apagar la pantalla.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            PdfIndexingWorkScheduler.buildBatteryOptimizationSettingsIntent()
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("open_battery_settings_button")
+                            ) {
+                                Text("Ajustar batería")
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifPermission) {
+                                OutlinedButton(
+                                    onClick = {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                ) {
+                                    Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Notificaciones")
+                                }
+                            }
+                            TextButton(onClick = { batteryPromptDismissed = true }) {
+                                Text("Ocultar")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -514,7 +622,7 @@ private fun ImportQueueStatusCard(
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        "Procesamiento uno por uno • $completedCount listo(s)" +
+                        "Segundo plano (WorkManager) + Flash-Lite • $completedCount listo(s)" +
                             if (failedCount > 0) " • $failedCount con error/pausa" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

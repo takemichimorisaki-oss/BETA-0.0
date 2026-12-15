@@ -9,6 +9,7 @@ import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.SenseiDao
 import com.example.data.pdf.PdfVaultManager
 import com.example.data.util.AppDiagnosticLogger
+import com.example.model.AiPersonality
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
@@ -26,6 +27,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -33,8 +35,9 @@ import org.json.JSONObject
 import java.io.File
 
 private const val TAG = "GuidedClassGenerator"
-private const val PRIMARY_CLASS_TIMEOUT_MS = 32_000L
-private const val FALLBACK_CLASS_TIMEOUT_MS = 40_000L
+private const val PRIMARY_CLASS_TIMEOUT_MS = 38_000L
+private const val FALLBACK_CLASS_TIMEOUT_MS = 45_000L
+private const val MAX_JSON_RETRIES = 2
 
 class GuidedClassGenerator(
     private val appContext: Context,
@@ -86,7 +89,7 @@ class GuidedClassGenerator(
                             ),
                             "sourcePage1Based" to Schema.integer("Número de página 1-based del PDF al que corresponde esta parte"),
                             "hasVisualInPdf" to Schema.boolean("true si esa página del PDF contiene una figura, gráfica, tabla o diagrama útil para mostrar directamente en el pizarrón"),
-                            "toshiroExplanation" to Schema.string("Explicación completa del Prof. Toshiro en español: didáctica, paso a paso, con ejemplo concreto del PDF"),
+                            "toshiroExplanation" to Schema.string("Explicación completa del docente en español: didáctica, paso a paso, de lo simple a lo complejo, con ejemplo o analogía concreta del PDF"),
                             "checkpointQuestion" to Schema.string("Pregunta de verificación breve basada SOLO en esta parte del PDF para pausar y comprobar si el estudiante entendió (pon cadena vacía '' en partes de transición y pregunta en al menos 3 partes importantes)"),
                             "expectedAnswerHint" to Schema.string("Respuesta correcta esperada según el PDF (cadena vacía si checkpointQuestion está vacío)")
                         )
@@ -101,10 +104,10 @@ class GuidedClassGenerator(
         Schema.obj(
             properties = mapOf(
                 "verdict" to Schema.enumeration(listOf("CORRECT", "PARTIAL", "INCORRECT")),
-                "spokenFeedback" to Schema.string("Reacción inmediata del Prof. Toshiro en español para decir en voz alta y texto: si acierta, felicita con firmeza; si es parcial o incorrecta, corrige con paciencia y claridad"),
+                "spokenFeedback" to Schema.string("Reacción inmediata del docente en español para decir en voz alta y texto: si acierta, felicita con tu estilo; si es parcial o incorrecta, corrige con claridad y rigor"),
                 "boardCorrectionTitle" to Schema.string("Título corto para el pizarrón si hay que aclarar o corregir (cadena vacía si verdict=CORRECT)"),
                 "boardCorrectionSummary" to Schema.string("Explicación breve y precisa basada en el PDF para mostrar en el pizarrón"),
-                "remedialExample" to Schema.string("Ejemplo concreto del PDF que aclara la duda o error"),
+                "remedialExample" to Schema.string("Ejemplo o analogía concreta del PDF que aclara la duda o error"),
                 "remedialDiagramType" to Schema.enumeration(listOf("NONE", "FLOW_STEPS", "CONCEPT_CARDS", "COMPARISON_TABLE")),
                 "remedialDiagramTitle" to Schema.string("Título breve del esquema aclaratorio"),
                 "remedialDiagramNodes" to Schema.array(
@@ -130,11 +133,11 @@ class GuidedClassGenerator(
     private val studentQuestionSchema: Schema by lazy {
         Schema.obj(
             properties = mapOf(
-                "answerText" to Schema.string("Respuesta clara y paciente del Prof. Toshiro basada SOLO en el contenido de los PDFs del tema (advierte si el detalle no aparece en los PDFs)"),
+                "answerText" to Schema.string("Respuesta clara del docente basada SOLO en el contenido de los PDFs del tema (advierte si el detalle no aparece en los PDFs)"),
                 "notInPdf" to Schema.boolean("true si la pregunta pide algo que NO aparece en los fragmentos del PDF"),
                 "boardNoteTitle" to Schema.string("Título corto para anotar en el pizarrón mientras responde"),
                 "boardNotePoints" to Schema.array(Schema.string(), "De 1 a 3 puntos clave del PDF que responden la duda"),
-                "boardExample" to Schema.string("Ejemplo breve del PDF si ayuda a entender"),
+                "boardExample" to Schema.string("Ejemplo o analogía breve del PDF si ayuda a entender"),
                 "diagramType" to Schema.enumeration(listOf("NONE", "FLOW_STEPS", "CONCEPT_CARDS")),
                 "diagramTitle" to Schema.string("Título breve de esquema de apoyo"),
                 "diagramNodes" to Schema.array(
@@ -159,35 +162,57 @@ class GuidedClassGenerator(
         }
     }
 
+    private fun buildTwoLayerTutorInstruction(
+        tutor: AiPersonality,
+        profanityIntensity: Int,
+        surfaceLabel: String,
+        isLecturePlan: Boolean
+    ): Content {
+        val baseCommonDocentLayer = buildString {
+            append(
+                "CAPA 1 — ESTÁNDAR DOCENTE COMÚN (OBLIGATORIO): " +
+                    "Actúas como catedrático universitario de alto nivel con rigor científico absoluto en español. " +
+                    "Fidelidad total al PDF: utiliza ÚNICAMENTE el contenido de los documentos entregados (texto y/o páginas visuales), " +
+                    "citando la página exacta y sin inventar datos, fórmulas, cifras ni definiciones externas; si algo no aparece en el material, dilo explícitamente. " +
+                    "Progresión didáctica obligatoria: ve siempre de lo simple a lo complejo, emplea ejemplos concretos o analogías clínicas/prácticas basadas en el PDF."
+            )
+            if (isLecturePlan) {
+                append(
+                    " Para cada parte de la clase: (1) organiza lo que va al pizarrón (título, 3-5 ideas clave concisas, fórmulas/reglas si existen y esquema o tabla clara), " +
+                        "(2) indica la página 1-based exacta (`sourcePage1Based`) y `hasVisualInPdf`, y " +
+                        "(3) redacta `toshiroExplanation` con voz docente natural explicando lo del pizarrón paso a paso."
+                )
+            }
+        }
+        val personalityLayer = aiService.buildPersonalityPersonaText(
+            personality = tutor,
+            profanityIntensity = profanityIntensity,
+            surfaceLabel = surfaceLabel
+        )
+        return content {
+            text("$baseCommonDocentLayer\n\nCAPA 2 — PERSONALIDAD DEL TUTOR:\n$personalityLayer")
+        }
+    }
+
     private fun createClassModel(
         modelName: String,
         level: ThinkingLevel,
+        tutor: AiPersonality,
         profanityIntensity: Int
     ): GenerativeModel {
         ensureFirebaseReady()
-        val toneClause = when (profanityIntensity) {
-            2 -> "Puedes usar algún toque directo y firme propio de Toshiro si adviertes errores típicos, manteniendo siempre respeto y rigor universitario (cero insultos discriminatorios)."
-            1 -> "Mantén un tono directo, exigente y universitario sin groserías fuertes."
-            else -> "Mantén un tono académico exigente, claro y completamente limpio."
-        }
-        val sysInstruction: Content = content {
-            text(
-                "Eres el Prof. Toshiro, catedrático universitario exigente y didáctico en Sensei Pingüi. " +
-                    "Vas a dar una clase guiada paso a paso sobre un documento PDF del alumno. " +
-                    "REGLA ABSOLUTA: utiliza ÚNICAMENTE el contenido del PDF entregado (texto y/o imágenes de páginas). " +
-                    "NO inventes datos, fórmulas, ejemplos históricos ni definiciones que no aparezcan en el documento. " +
-                    "Para cada parte de la clase: (1) organiza lo que va al pizarrón (título, ideas clave cortas, fórmulas/reglas si existen y un esquema o tabla clara), " +
-                    "(2) indica la página 1-based exacta (`sourcePage1Based`) y `hasVisualInPdf` si la página trae figuras/tablas/diagramas, y " +
-                    "(3) redacta `toshiroExplanation` explicando paso a paso lo del pizarrón con un ejemplo del PDF y una pregunta breve para comprobar comprensión. " +
-                    toneClause
-            )
-        }
+        val sysInstruction = buildTwoLayerTutorInstruction(
+            tutor = tutor,
+            profanityIntensity = profanityIntensity,
+            surfaceLabel = "clase guiada en pizarrón",
+            isLecturePlan = true
+        )
         return Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = classSchema
-                maxOutputTokens = 8192
+                maxOutputTokens = 16384
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -200,28 +225,22 @@ class GuidedClassGenerator(
         modelName: String,
         level: ThinkingLevel,
         schema: Schema,
+        tutor: AiPersonality,
         profanityIntensity: Int
     ): GenerativeModel {
         ensureFirebaseReady()
-        val toneClause = when (profanityIntensity) {
-            2 -> "Eres directo, exigente y firme como Toshiro (si el estudiante se equivoca en clase, corrige con paciencia pedagógica sin humillar ni usar insultos discriminatorios)."
-            1 -> "Mantén un tono directo, exigente y paciente."
-            else -> "Mantén un tono académico exigente, paciente y completamente limpio."
-        }
-        val sysInstruction: Content = content {
-            text(
-                "Eres el Prof. Toshiro impartiendo una clase interactiva en español en Sensei Pingüi. " +
-                    "REGLA ABSOLUTA: evalúa y responde usando EXCLUSIVAMENTE el contenido de los PDFs proporcionados. " +
-                    "NO inventes datos, fórmulas ni ejemplos externos. Si algo no aparece en el PDF, dilo claramente. " +
-                    toneClause
-            )
-        }
+        val sysInstruction = buildTwoLayerTutorInstruction(
+            tutor = tutor,
+            profanityIntensity = profanityIntensity,
+            surfaceLabel = "preguntas y respuestas en clase guiada",
+            isLecturePlan = false
+        )
         return Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
-                maxOutputTokens = 4096
+                maxOutputTokens = 8192
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -234,6 +253,7 @@ class GuidedClassGenerator(
         topicId: Long,
         topicName: String,
         pdf: PdfDocumentEntity,
+        tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         profanityIntensity: Int,
         isOnline: Boolean,
         forceRegenerate: Boolean = false
@@ -249,11 +269,11 @@ class GuidedClassGenerator(
             val hasReadableText = workingChunks.any {
                 it.contentText.isNotBlank() || it.aiSummary.isNotBlank()
             }
-            val fingerprint = buildFingerprint(pdf, workingChunks)
+            val fingerprint = buildFingerprint(pdf, workingChunks, tutor)
 
             if (!forceRegenerate) {
                 progressStore.loadCachedPlan(pdf.id, fingerprint, topicId, topicName)?.let { cached ->
-                    return@withContext Result.success(cached)
+                    return@withContext Result.success(cached.copy(instructor = tutor))
                 }
             }
 
@@ -275,7 +295,7 @@ class GuidedClassGenerator(
                 if (!hasReadableText) {
                     return@withContext Result.failure(
                         IllegalStateException(
-                            "\"${pdf.title}\" no tiene texto extraído disponible sin conexión (puede ser un PDF escaneado). Conéctate a internet para que Toshiro analice las páginas o procésalo en Biblioteca."
+                            "\"${pdf.title}\" no tiene texto extraído disponible sin conexión (puede ser un PDF escaneado). Conéctate a internet para que ${tutor.characterName} analice las páginas o procésalo en Biblioteca."
                         )
                     )
                 }
@@ -284,19 +304,21 @@ class GuidedClassGenerator(
                     topicName = topicName,
                     pdf = pdf,
                     chunks = workingChunks,
-                    warningBanner = "Modo sin conexión: Toshiro imparte la clase usando el contenido local guardado de tu PDF."
+                    tutor = tutor,
+                    warningBanner = "Modo sin conexión: ${tutor.characterName} imparte la clase usando el contenido local guardado de tu PDF."
                 )
                 progressStore.saveCachedPlan(localPlan, fingerprint)
                 return@withContext Result.success(localPlan)
             }
 
-            // Online AI generation using the exact same model family as SenseiAiService
+            // Online AI generation with automatic retry, truncated-JSON repair, and model fallback
             val aiAttempt = tryGenerateWithAi(
                 topicId = topicId,
                 topicName = topicName,
                 pdf = pdf,
                 chunks = workingChunks,
                 sampleBitmaps = sampleBitmaps,
+                tutor = tutor,
                 profanityIntensity = profanityIntensity
             )
 
@@ -307,8 +329,12 @@ class GuidedClassGenerator(
             }
 
             val aiError = aiAttempt.exceptionOrNull() ?: IllegalStateException("Error de IA")
-            val friendly = aiService.toFriendlySpanishError(aiError)
-            AppDiagnosticLogger.warn(TAG, "Fallo IA en Dar la clase para '${pdf.title}': $friendly", aiError)
+            val technicalDetail = aiService.toFriendlySpanishError(aiError)
+            AppDiagnosticLogger.warn(
+                TAG,
+                "Fallo IA en Dar la clase para '${pdf.title}' con ${tutor.characterName}: $technicalDetail",
+                aiError
+            )
 
             if (hasReadableText) {
                 val localFallback = buildLocalGuidedClassPlan(
@@ -316,20 +342,21 @@ class GuidedClassGenerator(
                     topicName = topicName,
                     pdf = pdf,
                     chunks = workingChunks,
-                    warningBanner = "$friendly Se armó la clase guiada localmente usando el texto guardado de tu PDF."
+                    tutor = tutor,
+                    warningBanner = "Reconectando con tu tutor… Mostrando guía local del PDF mientras vuelve la señal."
                 )
                 return@withContext Result.success(localFallback)
             }
 
-            return@withContext Result.failure(IllegalStateException(friendly))
+            return@withContext Result.failure(
+                IllegalStateException("Reconectando con tu tutor… Revisa 'Ver registros' si el problema persiste.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AppDiagnosticLogger.error(TAG, "Error inesperado preparando clase de '${pdf.title}'", e)
             return@withContext Result.failure(
-                IllegalStateException(
-                    "No se pudo preparar la clase para \"${pdf.title}\": ${e.message ?: "error inesperado"}."
-                )
+                IllegalStateException("No se pudo preparar la clase para \"${pdf.title}\". Revisa 'Ver registros' para más detalles.")
             )
         }
     }
@@ -340,6 +367,7 @@ class GuidedClassGenerator(
         pdf: PdfDocumentEntity,
         chunks: List<PdfChunkEntity>,
         sampleBitmaps: List<Bitmap>,
+        tutor: AiPersonality,
         profanityIntensity: Int
     ): Result<GuidedClassPlan> {
         return try {
@@ -364,15 +392,15 @@ class GuidedClassGenerator(
             val promptContent = content {
                 text(
                     """
-                    Prepara la clase guiada paso a paso para el tema "$topicName" basada EXCLUSIVAMENTE en el PDF "${pdf.title}" (${pdf.pageCount} páginas totales).
+                    Prepara la clase guiada paso a paso como ${tutor.characterName} para el tema "$topicName" basada EXCLUSIVAMENTE en el PDF "${pdf.title}" (${pdf.pageCount} páginas totales).
                     Reglas obligatorias:
-                    - Divide el contenido en entre 5 y 9 partes progresivas ("Parte 1", "Parte 2", etc.).
+                    - Divide el contenido en entre 5 y 8 partes progresivas (de lo simple a lo complejo).
                     - NO inventes información ni ejemplos ajenos al PDF.
                     - Indica siempre `sourcePage1Based` entre ${pdf.rangeStartPage.coerceIn(1, pdf.pageCount)} y ${pdf.rangeEndPage.coerceIn(1, pdf.pageCount)}.
                     - Pon `hasVisualInPdf = true` si en esa página del PDF hay tablas, figuras, fórmulas gráficas o diagramas relevantes que convenga mostrar en el pizarrón.
                     - Cuando no haya imagen en el PDF (o para reforzar la idea), llena `diagramType` (FLOW_STEPS, CONCEPT_CARDS, COMPARISON_TABLE o PROCESS_ARROWS) con nodos/filas breves y claros.
-                    - En `toshiroExplanation`, habla como el Prof. Toshiro explicando paso a paso lo que va saliendo en el pizarrón, citando un ejemplo del propio PDF.
-                    - Incluye `checkpointQuestion` y `expectedAnswerHint` en las partes importantes (al menos 3 partes, p. ej. partes intermedias y final) basadas SOLO en el PDF; en partes de transición déjalos vacíos ''.
+                    - En `toshiroExplanation`, redacta la explicación de ${tutor.characterName} en español paso a paso, citando la página y usando un ejemplo o analogía clínica/concreta del PDF (sé conciso para evitar respuestas demasiado largas).
+                    - Incluye `checkpointQuestion` y `expectedAnswerHint` en las partes importantes (al menos 3 partes) basadas SOLO en el PDF; en partes de transición déjalos vacíos ''.
 
                     Material del PDF:
                     $contextMaterial
@@ -383,17 +411,15 @@ class GuidedClassGenerator(
                 }
             }
 
-            val primary = createClassModel("gemini-4-hydrogen", ThinkingLevel.LOW, profanityIntensity)
-            val fallback = createClassModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, profanityIntensity)
+            val primary = createClassModel("gemini-4-hydrogen", ThinkingLevel.LOW, tutor, profanityIntensity)
+            val fallback = createClassModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, tutor, profanityIntensity)
 
-            val rawJson = runClassWithFallback(primary, fallback, promptContent)
-            if (rawJson.isBlank()) {
-                return Result.failure(IllegalStateException("La IA devolvió una clase vacía."))
-            }
-
-            val steps = parseAiClassSteps(rawJson, pdf)
-            if (steps.isEmpty()) {
-                return Result.failure(IllegalStateException("No se pudieron estructurar los pasos de la clase."))
+            val steps = runJsonClassWithRetriesAndFallback(primary, fallback, promptContent) { rawJson ->
+                val parsed = parseAiClassSteps(rawJson, pdf)
+                if (parsed.isEmpty()) {
+                    throw IllegalStateException("No se pudieron estructurar los pasos de la clase.")
+                }
+                parsed
             }
 
             Result.success(
@@ -405,7 +431,8 @@ class GuidedClassGenerator(
                     totalPages = pdf.pageCount.coerceAtLeast(1),
                     steps = steps,
                     generatedWithAi = true,
-                    warningBanner = null
+                    warningBanner = null,
+                    instructor = tutor
                 )
             )
         } catch (e: CancellationException) {
@@ -413,6 +440,78 @@ class GuidedClassGenerator(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private suspend fun <T> runJsonClassWithRetriesAndFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        promptContent: Content,
+        parser: (String) -> T
+    ): T {
+        val retryDelaysMs = listOf(900L, 1_800L)
+        var lastError: Throwable? = null
+
+        for (attempt in 0..MAX_JSON_RETRIES) {
+            try {
+                val raw = withTimeout(PRIMARY_CLASS_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    primary.generateContentStream(promptContent).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                    sb.toString()
+                }
+                if (raw.isBlank()) throw IllegalStateException("La IA devolvió una respuesta vacía.")
+                return parser(raw)
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                lastError = e
+                AppDiagnosticLogger.warn(TAG, "Timeout modelo primario (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1})", e)
+            } catch (e: Exception) {
+                lastError = e
+                val isJsonOrTransient = isJsonOrTruncationFailure(e) || aiService.isTransientAiFailure(e)
+                AppDiagnosticLogger.warn(
+                    TAG,
+                    "Fallo modelo primario (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1}): ${e.message}",
+                    e
+                )
+                if (!isJsonOrTransient) break
+            }
+            if (attempt < MAX_JSON_RETRIES) {
+                delay(retryDelaysMs.getOrElse(attempt) { 1_500L })
+            }
+        }
+
+        for (attempt in 0..MAX_JSON_RETRIES) {
+            try {
+                val raw = withTimeout(FALLBACK_CLASS_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    fallback.generateContentStream(promptContent).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                    sb.toString()
+                }
+                if (raw.isBlank()) throw IllegalStateException("El modelo respaldo devolvió una respuesta vacía.")
+                return parser(raw)
+            } catch (e: CancellationException) {
+                if (e !is TimeoutCancellationException) throw e
+                lastError = e
+                AppDiagnosticLogger.warn(TAG, "Timeout modelo respaldo (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1})", e)
+            } catch (e: Exception) {
+                lastError = e
+                val isJsonOrTransient = isJsonOrTruncationFailure(e) || aiService.isTransientAiFailure(e)
+                AppDiagnosticLogger.warn(
+                    TAG,
+                    "Fallo modelo respaldo (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1}): ${e.message}",
+                    e
+                )
+                if (!isJsonOrTransient) break
+            }
+            if (attempt < MAX_JSON_RETRIES) {
+                delay(retryDelaysMs.getOrElse(attempt) { 1_500L })
+            }
+        }
+
+        throw (lastError ?: IllegalStateException("No se pudo obtener una respuesta JSON válida de la IA."))
     }
 
     private suspend fun runClassWithFallback(
@@ -448,8 +547,18 @@ class GuidedClassGenerator(
         }
     }
 
+    private fun isJsonOrTruncationFailure(e: Throwable): Boolean {
+        val msg = (e.message ?: "").lowercase()
+        return e is org.json.JSONException ||
+            "json" in msg ||
+            "eof" in msg ||
+            "expected end of" in msg ||
+            "unterminated" in msg
+    }
+
     private fun parseAiClassSteps(rawJson: String, pdf: PdfDocumentEntity): List<GuidedClassStep> {
-        val obj = JSONObject(rawJson.trim())
+        val obj = tryRepairTruncatedJson(rawJson, expectStepsArray = true)
+            ?: throw org.json.JSONException("JSON de clase inválido o truncado antes de completar el primer bloque.")
         val arr = obj.optJSONArray("steps") ?: JSONArray()
         val maxP = pdf.pageCount.coerceAtLeast(1)
         return buildList {
@@ -620,6 +729,7 @@ class GuidedClassGenerator(
         topicName: String,
         pdf: PdfDocumentEntity,
         chunks: List<PdfChunkEntity>,
+        tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         warningBanner: String
     ): GuidedClassPlan {
         val steps = mutableListOf<GuidedClassStep>()
@@ -704,7 +814,8 @@ class GuidedClassGenerator(
             totalPages = pdf.pageCount.coerceAtLeast(1),
             steps = steps,
             generatedWithAi = false,
-            warningBanner = warningBanner
+            warningBanner = warningBanner,
+            instructor = tutor
         )
     }
 
@@ -714,6 +825,7 @@ class GuidedClassGenerator(
         pdfTitle: String,
         step: GuidedClassStep,
         studentAnswer: String,
+        tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         profanityIntensity: Int,
         isOnline: Boolean
     ): GuidedClassAnswerEvaluation = withContext(Dispatchers.IO) {
@@ -725,7 +837,7 @@ class GuidedClassGenerator(
                 step = step,
                 studentAnswer = cleanAnswer,
                 pdfContext = pdfContext,
-                noticeBanner = "Modo sin conexión: Toshiro evaluó tu respuesta comparándola localmente con tu PDF."
+                noticeBanner = "Modo sin conexión: ${tutor.characterName} evaluó tu respuesta comparándola localmente con tu PDF."
             )
         }
 
@@ -734,7 +846,7 @@ class GuidedClassGenerator(
                 text(
                     """
                     Estamos en medio de la clase "$topicName" del PDF "$pdfTitle", parte "${step.title}" (Pág. ${step.sourcePage1Based ?: 1}).
-                    Pregunta que hizo Toshiro al estudiante:
+                    Pregunta que hizo Prof. ${tutor.characterName} al estudiante:
                     "${step.checkpointQuestion}"
 
                     Ideas del pizarrón en esta parte:
@@ -750,34 +862,27 @@ class GuidedClassGenerator(
 
                     Instrucciones obligatorias:
                     1. Evalúa usando ÚNICAMENTE la evidencia del PDF.
-                    2. Si verdict = CORRECT: felicita en spokenFeedback con el estilo firme de Toshiro y confirma qué acertó; deja boardCorrectionTitle vacío.
-                    3. Si verdict = PARTIAL o INCORRECT: corrige con paciencia en spokenFeedback, llena boardCorrectionTitle, boardCorrectionSummary, remedialExample (sacado del PDF) y, si ayuda a entender, llena remedialDiagramType (FLOW_STEPS, CONCEPT_CARDS o COMPARISON_TABLE) con nodos o filas breves.
+                    2. Si verdict = CORRECT: felicita en spokenFeedback con el estilo de ${tutor.characterName} y confirma qué acertó; deja boardCorrectionTitle vacío.
+                    3. Si verdict = PARTIAL o INCORRECT: corrige en spokenFeedback manteniendo tu estilo docente, llena boardCorrectionTitle, boardCorrectionSummary, remedialExample (sacado del PDF) y, si ayuda a entender, llena remedialDiagramType (FLOW_STEPS, CONCEPT_CARDS o COMPARISON_TABLE) con nodos o filas breves.
                     """.trimIndent()
                 )
             }
 
-            val primary = createInteractiveJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, checkpointEvalSchema, profanityIntensity)
-            val fallback = createInteractiveJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, checkpointEvalSchema, profanityIntensity)
-            val raw = runClassWithFallback(primary, fallback, prompt)
-            if (raw.isBlank()) {
-                return@withContext evaluateCheckpointLocally(
-                    step = step,
-                    studentAnswer = cleanAnswer,
-                    pdfContext = pdfContext,
-                    noticeBanner = "No se recibió respuesta remota; evaluación local según tu PDF."
-                )
+            val primary = createInteractiveJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, checkpointEvalSchema, tutor, profanityIntensity)
+            val fallback = createInteractiveJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, checkpointEvalSchema, tutor, profanityIntensity)
+            runJsonClassWithRetriesAndFallback(primary, fallback, prompt) { raw ->
+                parseCheckpointEvaluationJson(raw, step)
             }
-            parseCheckpointEvaluationJson(raw, step)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val friendly = aiService.toFriendlySpanishError(e)
-            AppDiagnosticLogger.warn(TAG, "Error evaluando checkpoint en clase: $friendly", e)
+            val technical = aiService.toFriendlySpanishError(e)
+            AppDiagnosticLogger.warn(TAG, "Error evaluando checkpoint en clase: $technical", e)
             evaluateCheckpointLocally(
                 step = step,
                 studentAnswer = cleanAnswer,
                 pdfContext = pdfContext,
-                noticeBanner = "$friendly Evaluación local activada con el contenido guardado del PDF."
+                noticeBanner = "Reconectando con tu tutor… Evaluación local activada con el contenido guardado del PDF."
             )
         }
     }
@@ -788,6 +893,7 @@ class GuidedClassGenerator(
         pdfTitle: String,
         currentStep: GuidedClassStep,
         studentQuestion: String,
+        tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         profanityIntensity: Int,
         isOnline: Boolean
     ): GuidedClassStudentQuestionReply = withContext(Dispatchers.IO) {
@@ -817,35 +923,28 @@ class GuidedClassGenerator(
                     ${pdfContext.take(9000).ifBlank { currentStep.toshiroExplanation }}
 
                     Instrucciones obligatorias:
-                    1. Responde como el Prof. Toshiro de forma clara y paciente en español usando ÚNICAMENTE la información de los PDFs proporcionados.
+                    1. Responde como Prof. ${tutor.characterName} de forma clara en español usando ÚNICAMENTE la información de los PDFs proporcionados y citando página si aplica.
                     2. Si el PDF NO contiene la respuesta o falta información, marca notInPdf = true y dilo explícitamente sin inventar datos.
                     3. Llena boardNoteTitle, boardNotePoints (1-3 viñetas) y boardExample si ayuda en el pizarrón, y opcionalmente diagramType/diagramNodes para un esquema simple.
                     """.trimIndent()
                 )
             }
 
-            val primary = createInteractiveJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, studentQuestionSchema, profanityIntensity)
-            val fallback = createInteractiveJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, studentQuestionSchema, profanityIntensity)
-            val raw = runClassWithFallback(primary, fallback, prompt)
-            if (raw.isBlank()) {
-                return@withContext answerQuestionLocally(
-                    currentStep = currentStep,
-                    studentQuestion = cleanQuestion,
-                    pdfContext = pdfContext,
-                    noticeBanner = "No se recibió respuesta remota; se muestran fragmentos locales del PDF."
-                )
+            val primary = createInteractiveJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, studentQuestionSchema, tutor, profanityIntensity)
+            val fallback = createInteractiveJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, studentQuestionSchema, tutor, profanityIntensity)
+            runJsonClassWithRetriesAndFallback(primary, fallback, prompt) { raw ->
+                parseStudentQuestionReplyJson(raw)
             }
-            parseStudentQuestionReplyJson(raw)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val friendly = aiService.toFriendlySpanishError(e)
-            AppDiagnosticLogger.warn(TAG, "Error respondiendo duda en clase: $friendly", e)
+            val technical = aiService.toFriendlySpanishError(e)
+            AppDiagnosticLogger.warn(TAG, "Error respondiendo duda en clase: $technical", e)
             answerQuestionLocally(
                 currentStep = currentStep,
                 studentQuestion = cleanQuestion,
                 pdfContext = pdfContext,
-                noticeBanner = "$friendly Se usó el texto local de tu PDF para responder."
+                noticeBanner = "Reconectando con tu tutor… Se usó el texto local de tu PDF para responder."
             )
         }
     }
@@ -932,7 +1031,8 @@ class GuidedClassGenerator(
         rawJson: String,
         step: GuidedClassStep
     ): GuidedClassAnswerEvaluation {
-        val obj = JSONObject(rawJson.trim())
+        val obj = tryRepairTruncatedJson(rawJson, expectStepsArray = false)
+            ?: throw org.json.JSONException("JSON de evaluación truncado o inválido.")
         val verdict = when (obj.optString("verdict").trim().uppercase()) {
             "CORRECT" -> ClassAnswerVerdict.CORRECT
             "PARTIAL" -> ClassAnswerVerdict.PARTIAL
@@ -988,7 +1088,8 @@ class GuidedClassGenerator(
     }
 
     private fun parseStudentQuestionReplyJson(rawJson: String): GuidedClassStudentQuestionReply {
-        val obj = JSONObject(rawJson.trim())
+        val obj = tryRepairTruncatedJson(rawJson, expectStepsArray = false)
+            ?: throw org.json.JSONException("JSON de respuesta a duda truncado o inválido.")
         val pointsArr = obj.optJSONArray("boardNotePoints") ?: JSONArray()
         val points = (0 until pointsArr.length())
             .mapNotNull { pointsArr.optString(it).trim().takeIf(String::isNotEmpty) }
@@ -1125,9 +1226,13 @@ class GuidedClassGenerator(
         )
     }
 
-    private fun buildFingerprint(pdf: PdfDocumentEntity, chunks: List<PdfChunkEntity>): String {
+    private fun buildFingerprint(
+        pdf: PdfDocumentEntity,
+        chunks: List<PdfChunkEntity>,
+        tutor: AiPersonality
+    ): String {
         val aiCount = chunks.count { it.isAiIndexed }
-        return "${pdf.id}_${pdf.lastUpdatedAt}_${chunks.size}_$aiCount"
+        return "${pdf.id}_${pdf.lastUpdatedAt}_${chunks.size}_${aiCount}_${tutor.id}"
     }
 
     companion object {
@@ -1135,5 +1240,140 @@ class GuidedClassGenerator(
             "\\b(figura|fig\\.|tabla|cuadro|diagrama|esquema|gr[áa]fic[oa]|ilustraci[óo]n|imagen|f[óo]rmula|ecuaci[óo]n|mapa)\\b",
             RegexOption.IGNORE_CASE
         )
+
+        internal fun tryRepairTruncatedJson(
+            rawJson: String,
+            expectStepsArray: Boolean = true
+        ): JSONObject? {
+            var cleaned = rawJson.trim()
+            if (cleaned.startsWith("```")) {
+                cleaned = cleaned.removePrefix("```json").removePrefix("```JSON").removePrefix("```").trim()
+                if (cleaned.endsWith("```")) {
+                    cleaned = cleaned.removeSuffix("```").trim()
+                }
+            }
+            val firstBrace = cleaned.indexOf('{')
+            if (firstBrace < 0) return null
+            cleaned = cleaned.substring(firstBrace).trim()
+
+            runCatching { return JSONObject(cleaned) }
+
+            fun isAcceptable(obj: JSONObject): Boolean {
+                if (!expectStepsArray) return obj.length() > 0
+                val arr = obj.optJSONArray("steps") ?: return false
+                if (arr.length() == 0) return false
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: return false
+                    val hasTitle = item.optString("title").isNotBlank()
+                    val hasExplanation = item.optString("explanation").isNotBlank() ||
+                        item.optString("toshiroExplanation").isNotBlank()
+                    if (!hasTitle || !hasExplanation) return false
+                }
+                return true
+            }
+
+            // Strategy 1: close open string/escapes and pending brackets/braces at EOF
+            closeJsonFragment(cleaned)?.let { closed ->
+                runCatching {
+                    val obj = JSONObject(closed)
+                    if (isAcceptable(obj)) return obj
+                }
+            }
+
+            // Strategy 2: trim back to earlier '}' boundaries (discarding truncated final step) and close
+            var searchEnd = cleaned.length
+            repeat(12) {
+                val idx = cleaned.lastIndexOf('}', startIndex = (searchEnd - 1).coerceAtLeast(0))
+                if (idx <= 0) return null
+                val slice = cleaned.substring(0, idx + 1)
+                closeJsonFragment(slice)?.let { closed ->
+                    runCatching {
+                        val obj = JSONObject(closed)
+                        if (isAcceptable(obj)) return obj
+                    }
+                }
+                searchEnd = idx
+            }
+            return null
+        }
+
+        private fun closeJsonFragment(fragment: String): String? {
+            var s = fragment.trimEnd()
+            if (s.isEmpty()) return null
+
+            var inString = false
+            var escaped = false
+            val stack = ArrayDeque<Char>()
+            for (ch in s) {
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> stack.addLast('{')
+                        '[' -> stack.addLast('[')
+                        '}' -> if (stack.lastOrNull() == '{') stack.removeLast()
+                        ']' -> if (stack.lastOrNull() == '[') stack.removeLast()
+                    }
+                }
+            }
+
+            val sb = StringBuilder(s)
+            if (inString) {
+                if (escaped && sb.isNotEmpty() && sb[sb.length - 1] == '\\') {
+                    sb.deleteCharAt(sb.length - 1)
+                }
+                sb.append('"')
+            }
+
+            var trimmed = sb.toString().trimEnd()
+            while (trimmed.endsWith(",") || trimmed.endsWith(":")) {
+                if (trimmed.endsWith(":")) {
+                    // Drop dangling key without value: `"key":` -> strip up to preceding `,` or `{`
+                    val lastComma = trimmed.lastIndexOf(',')
+                    val lastBrace = trimmed.lastIndexOf('{')
+                    val cutIdx = maxOf(lastComma, lastBrace)
+                    trimmed = if (cutIdx >= 0) {
+                        if (trimmed[cutIdx] == ',') trimmed.substring(0, cutIdx) else trimmed.substring(0, cutIdx + 1)
+                    } else break
+                } else {
+                    trimmed = trimmed.dropLast(1).trimEnd()
+                }
+            }
+
+            // Recompute remaining open stack cleanly on repaired prefix
+            val finalStack = ArrayDeque<Char>()
+            var str = false
+            var esc = false
+            for (ch in trimmed) {
+                if (str) {
+                    if (esc) esc = false
+                    else if (ch == '\\') esc = true
+                    else if (ch == '"') str = false
+                } else {
+                    when (ch) {
+                        '"' -> str = true
+                        '{' -> finalStack.addLast('{')
+                        '[' -> finalStack.addLast('[')
+                        '}' -> if (finalStack.lastOrNull() == '{') finalStack.removeLast()
+                        ']' -> if (finalStack.lastOrNull() == '[') finalStack.removeLast()
+                    }
+                }
+            }
+            val out = StringBuilder(trimmed)
+            while (finalStack.isNotEmpty()) {
+                when (finalStack.removeLast()) {
+                    '{' -> out.append('}')
+                    '[' -> out.append(']')
+                }
+            }
+            return out.toString()
+        }
     }
 }

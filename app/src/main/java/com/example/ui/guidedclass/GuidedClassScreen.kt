@@ -40,8 +40,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -57,13 +59,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -87,6 +92,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -105,6 +111,7 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 fun GuidedClassHost(
     appContainer: AppContainer,
     initialSelectedTopicIds: Set<Long>,
+    initialTutor: AiPersonality = AiPersonality.STRICT_DRILL,
     onLaunchOralExam: (Long) -> Unit,
     onLaunchActiveStudy: (Long) -> Unit,
     onOpenLibrary: () -> Unit,
@@ -112,8 +119,8 @@ fun GuidedClassHost(
 ) {
     val context = LocalContext.current
     val vm: GuidedClassViewModel = viewModel(
-        key = "guided_class_${initialSelectedTopicIds.sorted().joinToString("_")}",
-        factory = GuidedClassViewModel.provideFactory(context, appContainer, initialSelectedTopicIds)
+        key = "guided_class_${initialSelectedTopicIds.sorted().joinToString("_")}_${initialTutor.id}",
+        factory = GuidedClassViewModel.provideFactory(context, appContainer, initialSelectedTopicIds, initialTutor)
     )
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
@@ -176,6 +183,7 @@ fun GuidedClassHost(
             onTogglePause = vm::togglePauseResume,
             onRepeatExplanation = vm::repeatCurrentExplanation,
             onToggleVoiceMuted = vm::toggleVoiceMutedInClass,
+            onSwitchTutor = vm::switchClassTutor,
             onOpenCheckpointQuestion = vm::openCheckpointQuestionForCurrentStep,
             onOpenStudentQuestion = { vm.openStudentQuestionPrompt(startVoiceImmediately = false) },
             onStudentInputTextChange = vm::updateStudentInputText,
@@ -231,6 +239,7 @@ private fun GuidedClassContent(
     onTogglePause: () -> Unit,
     onRepeatExplanation: () -> Unit,
     onToggleVoiceMuted: () -> Unit,
+    onSwitchTutor: (AiPersonality) -> Unit,
     onOpenCheckpointQuestion: () -> Unit,
     onOpenStudentQuestion: () -> Unit,
     onStudentInputTextChange: (String) -> Unit,
@@ -255,6 +264,7 @@ private fun GuidedClassContent(
     when {
         uiState.isLoading -> {
             GuidedClassLoadingView(
+                activeTutor = uiState.activeTutor,
                 message = uiState.loadingMessage,
                 onExit = onExit
             )
@@ -273,6 +283,7 @@ private fun GuidedClassContent(
         uiState.activePlan != null && uiState.isClassCompleted -> {
             GuidedClassCompletedView(
                 plan = uiState.activePlan,
+                activeTutor = uiState.activeTutor,
                 onLaunchOralExam = { onLaunchOralExam(uiState.activePlan.topicId) },
                 onLaunchActiveStudy = { onLaunchActiveStudy(uiState.activePlan.topicId) },
                 onRestartFromBeginning = onRestartFromBeginning,
@@ -291,7 +302,7 @@ private fun GuidedClassContent(
                     stepIndex = uiState.currentStepIndex,
                     revealedUnits = uiState.revealedBoardUnits,
                     isPaused = uiState.isPaused,
-                    isToshiroSpeaking = ttsActiveMessageId?.startsWith("guided_class_") == true,
+                    isTutorSpeaking = ttsActiveMessageId?.startsWith("guided_class_") == true,
                     voiceMuted = uiState.voiceMutedInClass,
                     hasMultiplePdfsInTopic = (uiState.selectedTopic?.pdfs?.size ?: 0) > 1,
                     pageBitmap = uiState.currentPageBitmap,
@@ -304,6 +315,7 @@ private fun GuidedClassContent(
                     onTogglePause = onTogglePause,
                     onRepeat = onRepeatExplanation,
                     onToggleVoiceMuted = onToggleVoiceMuted,
+                    onSwitchTutor = onSwitchTutor,
                     onOpenCheckpointQuestion = onOpenCheckpointQuestion,
                     onOpenStudentQuestion = onOpenStudentQuestion,
                     onStudentInputTextChange = onStudentInputTextChange,
@@ -328,6 +340,7 @@ private fun GuidedClassContent(
         uiState.showPdfPicker && uiState.selectedTopic != null -> {
             PdfClassPickerView(
                 topic = uiState.selectedTopic,
+                activeTutor = uiState.activeTutor,
                 canGoBackToTopics = topics.size > 1,
                 onSelectPdf = { pdfId -> onSelectPdf(uiState.selectedTopic, pdfId) },
                 onRestartPdf = { pdfId -> onRestartPdfFromStart(uiState.selectedTopic, pdfId) },
@@ -338,6 +351,7 @@ private fun GuidedClassContent(
         else -> {
             TopicClassSelectorView(
                 topics = topics,
+                activeTutor = uiState.activeTutor,
                 onSelectTopic = onSelectTopic,
                 onOpenLibrary = onOpenLibrary,
                 onExit = onExit
@@ -349,6 +363,7 @@ private fun GuidedClassContent(
 @Composable
 private fun TopicClassSelectorView(
     topics: List<GuidedClassTopicItem>,
+    activeTutor: AiPersonality,
     onSelectTopic: (GuidedClassTopicItem) -> Unit,
     onOpenLibrary: () -> Unit,
     onExit: () -> Unit
@@ -370,9 +385,9 @@ private fun TopicClassSelectorView(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                CharacterAvatarBadge(personality = AiPersonality.STRICT_DRILL, size = 44.dp)
+                CharacterAvatarBadge(personality = activeTutor, size = 44.dp)
                 Column {
-                    Text("Dar la clase con Toshiro", style = MaterialTheme.typography.titleLarge)
+                    Text("Dar la clase con ${activeTutor.characterName}", style = MaterialTheme.typography.titleLarge)
                     Text(
                         "Clase guiada en pizarrón usando solo tus PDFs",
                         style = MaterialTheme.typography.bodySmall,
@@ -408,7 +423,7 @@ private fun TopicClassSelectorView(
                     )
                     Text("Aún no hay clases con PDFs", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Sube al menos un PDF a cualquier tema desde Biblioteca para que el Prof. Toshiro pueda preparar el pizarrón e impartir la clase.",
+                        "Sube al menos un PDF a cualquier tema desde Biblioteca para que Prof. ${activeTutor.characterName} pueda preparar el pizarrón e impartir la clase.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -494,6 +509,7 @@ private fun TopicClassSelectorView(
 @Composable
 private fun PdfClassPickerView(
     topic: GuidedClassTopicItem,
+    activeTutor: AiPersonality,
     canGoBackToTopics: Boolean,
     onSelectPdf: (Long) -> Unit,
     onRestartPdf: (Long) -> Unit,
@@ -525,7 +541,7 @@ private fun PdfClassPickerView(
                 Column {
                     Text(topic.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "Elige qué documento impartirá el Prof. Toshiro",
+                        "Elige qué documento impartirá Prof. ${activeTutor.characterName}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -632,6 +648,7 @@ private fun PdfClassPickerView(
 
 @Composable
 private fun GuidedClassLoadingView(
+    activeTutor: AiPersonality,
     message: String,
     onExit: () -> Unit
 ) {
@@ -642,13 +659,14 @@ private fun GuidedClassLoadingView(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        CharacterAvatarBadge(personality = AiPersonality.STRICT_DRILL, size = 72.dp)
+        CharacterAvatarBadge(personality = activeTutor, size = 72.dp)
         Spacer(Modifier.height(16.dp))
         CircularProgressIndicator()
         Spacer(Modifier.height(14.dp))
         Text(
             text = message,
-            style = MaterialTheme.typography.titleMedium
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(6.dp))
         Text(
@@ -720,6 +738,7 @@ private fun GuidedClassErrorView(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GuidedClassLectureView(
     plan: GuidedClassPlan,
@@ -727,7 +746,7 @@ private fun GuidedClassLectureView(
     stepIndex: Int,
     revealedUnits: Int,
     isPaused: Boolean,
-    isToshiroSpeaking: Boolean,
+    isTutorSpeaking: Boolean,
     voiceMuted: Boolean,
     hasMultiplePdfsInTopic: Boolean,
     pageBitmap: Bitmap?,
@@ -740,6 +759,7 @@ private fun GuidedClassLectureView(
     onTogglePause: () -> Unit,
     onRepeat: () -> Unit,
     onToggleVoiceMuted: () -> Unit,
+    onSwitchTutor: (AiPersonality) -> Unit,
     onOpenCheckpointQuestion: () -> Unit,
     onOpenStudentQuestion: () -> Unit,
     onStudentInputTextChange: (String) -> Unit,
@@ -760,8 +780,89 @@ private fun GuidedClassLectureView(
     onExit: () -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    val activeTutor = uiState.activeTutor
     val totalSteps = plan.steps.size.coerceAtLeast(1)
     var showFullPagePreview by remember(stepIndex) { mutableStateOf(false) }
+    var showTutorSwitcherSheet by remember { mutableStateOf(false) }
+
+    if (showTutorSwitcherSheet) {
+        ModalBottomSheet(onDismissRequest = { showTutorSwitcherSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Cambiar tutor de esta clase",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Cambia al profesor sin perder tu página, progreso ni respuestas. Tu tutor global del Dojo no se modifica.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                AiPersonality.entries.forEach { option ->
+                    val selected = option == activeTutor
+                    Card(
+                        onClick = {
+                            onSwitchTutor(option)
+                            showTutorSwitcherSheet = false
+                        },
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
+                        border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("switch_class_tutor_${option.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    onSwitchTutor(option)
+                                    showTutorSwitcherSheet = false
+                                }
+                            )
+                            CharacterAvatarBadge(personality = option, size = 46.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Prof. ${option.characterName}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = option.guidedClassStylePhrase(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Tutor activo",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+    }
 
     if (showFullPagePreview && pageBitmap != null) {
         Dialog(
@@ -818,7 +919,7 @@ private fun GuidedClassLectureView(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header + Progress Bar
+        // Header + Progress Bar + Mid-class Tutor Switcher
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -826,16 +927,17 @@ private fun GuidedClassLectureView(
         ) {
             OutlinedButton(
                 onClick = onExit,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.minimumInteractiveComponentSize().testTag("guided_class_exit_button")
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir", modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Salir")
+                Text("Salir", maxLines = 1)
             }
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
             ) {
                 Text(
                     text = plan.topicName,
@@ -843,17 +945,50 @@ private fun GuidedClassLectureView(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.extraSmall
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Parte ${stepIndex + 1} de $totalSteps",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = MaterialTheme.shapes.extraSmall
+                    ) {
+                        Text(
+                            text = "Parte ${stepIndex + 1}/$totalSteps",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    Surface(
+                        onClick = { showTutorSwitcherSheet = true },
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier.testTag("guided_class_switch_tutor_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            CharacterAvatarBadge(personality = activeTutor, size = 18.dp)
+                            Text(
+                                text = activeTutor.characterName,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "Cambiar tutor",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
                 }
             }
 
@@ -864,7 +999,11 @@ private fun GuidedClassLectureView(
                 ) {
                     Icon(
                         imageVector = if (voiceMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (voiceMuted) "Activar voz de Toshiro" else "Silenciar voz de Toshiro",
+                        contentDescription = if (voiceMuted) {
+                            "Activar voz de ${activeTutor.characterName}"
+                        } else {
+                            "Silenciar voz de ${activeTutor.characterName}"
+                        },
                         tint = if (voiceMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                     )
                 }
@@ -906,7 +1045,7 @@ private fun GuidedClassLectureView(
             }
         }
 
-        // Responsive Split: Chalkboard + Toshiro Lecturer / Interactive Q&A
+        // Responsive Split: Chalkboard + Tutor Lecturer / Interactive Q&A
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -932,11 +1071,12 @@ private fun GuidedClassLectureView(
                     if (isInteractiveOpen) {
                         GuidedClassInteractiveQaPanel(
                             mode = uiState.interactionMode,
+                            activeTutor = activeTutor,
                             step = step,
                             voiceState = voiceState,
                             typedText = uiState.studentInputText,
                             isEvaluating = uiState.isEvaluatingInteraction,
-                            isToshiroSpeaking = isToshiroSpeaking,
+                            isTutorSpeaking = isTutorSpeaking,
                             checkpointEvaluation = uiState.checkpointEvaluation,
                             studentQuestionReply = uiState.studentQuestionReply,
                             fishRewardNotice = uiState.fishRewardNotice,
@@ -956,10 +1096,11 @@ private fun GuidedClassLectureView(
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     } else {
-                        ToshiroLecturerPanel(
+                        LecturerPanel(
+                            activeTutor = activeTutor,
                             step = step,
                             isPaused = isPaused,
-                            isSpeaking = isToshiroSpeaking,
+                            isSpeaking = isTutorSpeaking,
                             voiceMuted = voiceMuted,
                             hasPendingCheckpoint = step.checkpointQuestion.isNotBlank() &&
                                 step.index !in uiState.completedCheckpointSteps,
@@ -984,17 +1125,18 @@ private fun GuidedClassLectureView(
                         boardOverlay = uiState.boardOverlay,
                         onExpandPage = { showFullPagePreview = true },
                         modifier = Modifier
-                            .weight(if (isInteractiveOpen) 0.95f else 1.25f)
+                            .weight(if (isInteractiveOpen) 0.85f else 1.2f)
                             .fillMaxWidth()
                     )
                     if (isInteractiveOpen) {
                         GuidedClassInteractiveQaPanel(
                             mode = uiState.interactionMode,
+                            activeTutor = activeTutor,
                             step = step,
                             voiceState = voiceState,
                             typedText = uiState.studentInputText,
                             isEvaluating = uiState.isEvaluatingInteraction,
-                            isToshiroSpeaking = isToshiroSpeaking,
+                            isTutorSpeaking = isTutorSpeaking,
                             checkpointEvaluation = uiState.checkpointEvaluation,
                             studentQuestionReply = uiState.studentQuestionReply,
                             fishRewardNotice = uiState.fishRewardNotice,
@@ -1011,27 +1153,28 @@ private fun GuidedClassLectureView(
                             onContinueAfterCheckpoint = onContinueAfterCheckpoint,
                             onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
                             onAskAnotherDoubt = onAskAnotherDoubt,
-                            modifier = Modifier.weight(1.25f).fillMaxWidth()
+                            modifier = Modifier.weight(1.35f).fillMaxWidth()
                         )
                     } else {
-                        ToshiroLecturerPanel(
+                        LecturerPanel(
+                            activeTutor = activeTutor,
                             step = step,
                             isPaused = isPaused,
-                            isSpeaking = isToshiroSpeaking,
+                            isSpeaking = isTutorSpeaking,
                             voiceMuted = voiceMuted,
                             hasPendingCheckpoint = step.checkpointQuestion.isNotBlank() &&
                                 step.index !in uiState.completedCheckpointSteps,
                             onRepeat = onRepeat,
                             onOpenCheckpointQuestion = onOpenCheckpointQuestion,
                             onOpenStudentQuestion = onOpenStudentQuestion,
-                            modifier = Modifier.weight(0.9f).fillMaxWidth()
+                            modifier = Modifier.weight(0.95f).fillMaxWidth()
                         )
                     }
                 }
             }
         }
 
-        // Playback & Step Controls Bar
+        // Playback & Step Controls Bar (compact padding + wrapping to avoid clipped labels)
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
             shape = MaterialTheme.shapes.medium,
@@ -1040,7 +1183,7 @@ private fun GuidedClassLectureView(
                 .navigationBarsPadding()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -1051,48 +1194,58 @@ private fun GuidedClassLectureView(
                     OutlinedButton(
                         onClick = onPrevious,
                         enabled = stepIndex > 0,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_prev_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Anterior", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Anterior", style = MaterialTheme.typography.labelMedium, maxLines = 2, textAlign = TextAlign.Center)
                     }
 
                     FilledTonalButton(
                         onClick = onTogglePause,
                         enabled = uiState.interactionMode == ClassInteractionMode.NONE,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_pause_resume_button")
                     ) {
                         Icon(
                             imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                             contentDescription = null,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isPaused) "Reanudar" else "Pausar", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = if (isPaused) "Reanudar" else "Pausar",
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
+                        )
                     }
 
                     Button(
                         onClick = onNext,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_next_button")
                     ) {
                         Text(
                             text = if (stepIndex >= totalSteps - 1) "Finalizar" else "Siguiente",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
                         )
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(15.dp))
                     }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(
                         onClick = onRepeat,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.testTag("guided_repeat_button")
                     ) {
                         Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1101,11 +1254,16 @@ private fun GuidedClassLectureView(
                     }
                     FilledTonalButton(
                         onClick = onOpenStudentQuestion,
-                        modifier = Modifier.testTag("interrupt_ask_toshiro_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f).testTag("interrupt_ask_toshiro_btn")
                     ) {
                         Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Preguntar a Toshiro", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Preguntar a ${activeTutor.characterName}",
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
             }
@@ -1489,7 +1647,8 @@ private fun ChalkboardComposeDiagram(
 }
 
 @Composable
-private fun ToshiroLecturerPanel(
+private fun LecturerPanel(
+    activeTutor: AiPersonality,
     step: GuidedClassStep,
     isPaused: Boolean,
     isSpeaking: Boolean,
@@ -1521,10 +1680,10 @@ private fun ToshiroLecturerPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    CharacterAvatarBadge(personality = AiPersonality.STRICT_DRILL, size = 38.dp)
+                    CharacterAvatarBadge(personality = activeTutor, size = 38.dp)
                     Column {
                         Text(
-                            text = "Prof. Toshiro",
+                            text = "Prof. ${activeTutor.characterName}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -1567,16 +1726,18 @@ private fun ToshiroLecturerPanel(
                 if (hasPendingCheckpoint) {
                     Button(
                         onClick = onOpenCheckpointQuestion,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("open_checkpoint_btn")
                     ) {
-                        Text("Responder pregunta", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Responder pregunta", maxLines = 2, textAlign = TextAlign.Center)
                     }
                 } else {
                     OutlinedButton(
                         onClick = onOpenStudentQuestion,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("panel_ask_toshiro_btn")
                     ) {
-                        Text("Tengo una duda", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Tengo una duda", maxLines = 2, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -1587,6 +1748,7 @@ private fun ToshiroLecturerPanel(
 @Composable
 private fun GuidedClassCompletedView(
     plan: GuidedClassPlan,
+    activeTutor: AiPersonality,
     onLaunchOralExam: () -> Unit,
     onLaunchActiveStudy: () -> Unit,
     onRestartFromBeginning: () -> Unit,
@@ -1616,7 +1778,7 @@ private fun GuidedClassCompletedView(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CharacterAvatarBadge(personality = AiPersonality.STRICT_DRILL, size = 56.dp)
+                    CharacterAvatarBadge(personality = activeTutor, size = 56.dp)
                     Icon(
                         Icons.Default.CheckCircle,
                         contentDescription = null,
@@ -1626,14 +1788,16 @@ private fun GuidedClassCompletedView(
                 }
 
                 Text(
-                    text = "¡Clase completada!",
+                    text = "¡Clase completada con ${activeTutor.characterName}!",
                     style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
                 )
                 Text(
                     text = "Terminaste las ${plan.steps.size} partes de \"${plan.pdfTitle}\" (${plan.topicName}). Ahora toca demostrar lo aprendido.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
 
                 Button(

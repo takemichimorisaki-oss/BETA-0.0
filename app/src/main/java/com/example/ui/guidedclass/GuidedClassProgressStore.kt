@@ -1,6 +1,7 @@
 package com.example.ui.guidedclass
 
 import android.content.Context
+import com.example.model.AiPersonality
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -63,6 +64,7 @@ class GuidedClassProgressStore(context: Context) {
             put("totalPages", plan.totalPages)
             put("generatedWithAi", plan.generatedWithAi)
             put("warningBanner", plan.warningBanner ?: "")
+            put("instructor", plan.instructor.id)
             val stepsArr = JSONArray()
             plan.steps.forEach { step ->
                 stepsArr.put(
@@ -195,7 +197,8 @@ class GuidedClassProgressStore(context: Context) {
                 totalPages = root.optInt("totalPages", 1).coerceAtLeast(1),
                 steps = steps,
                 generatedWithAi = root.optBoolean("generatedWithAi", false),
-                warningBanner = root.optString("warningBanner").takeIf { it.isNotBlank() }
+                warningBanner = root.optString("warningBanner").takeIf { it.isNotBlank() },
+                instructor = AiPersonality.fromId(root.optString("instructor", AiPersonality.STRICT_DRILL.id))
             )
         }.getOrNull()
     }

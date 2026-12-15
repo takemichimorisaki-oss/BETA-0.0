@@ -1,10 +1,13 @@
 package com.example.guidedclass
 
+import com.example.model.AiPersonality
 import com.example.ui.guidedclass.GuidedClassDiagramNode
 import com.example.ui.guidedclass.GuidedClassDiagramType
+import com.example.ui.guidedclass.GuidedClassGenerator
 import com.example.ui.guidedclass.GuidedClassPlan
 import com.example.ui.guidedclass.GuidedClassProgressStore
 import com.example.ui.guidedclass.GuidedClassStep
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -140,5 +143,63 @@ class GuidedClassTest {
         assertEquals("", loaded?.steps?.get(0)?.checkpointQuestion)
         assertTrue(loaded?.steps?.get(1)?.checkpointQuestion?.isNotBlank() == true)
         assertTrue(loaded?.steps?.get(1)?.expectedAnswerHint?.contains("ATP") == true)
+        assertEquals(AiPersonality.STRICT_DRILL, loaded?.instructor)
+    }
+
+    @Test
+    fun progressStore_preservesInstructorTutorAcrossCacheRoundTrip() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = GuidedClassProgressStore(context)
+
+        val sofiPlan = GuidedClassPlan(
+            topicId = 15L,
+            topicName = "Farmacología",
+            pdfId = 99L,
+            pdfTitle = "Betalactámicos.pdf",
+            totalPages = 8,
+            generatedWithAi = true,
+            warningBanner = null,
+            instructor = AiPersonality.CALM_MENTOR,
+            steps = listOf(
+                GuidedClassStep(
+                    index = 0,
+                    title = "Mecanismo de acción",
+                    keyIdeas = listOf("Inhiben las PBP"),
+                    sourcePage1Based = 1,
+                    toshiroExplanation = "Sofi te explica cómo actúan en la pared bacteriana."
+                )
+            )
+        )
+
+        store.saveCachedPlan(sofiPlan, contentFingerprint = "fp_sofi")
+        val loaded = store.loadCachedPlan(99L, "fp_sofi", 15L, "Farmacología")
+        assertNotNull(loaded)
+        assertEquals(AiPersonality.CALM_MENTOR, loaded?.instructor)
+    }
+
+    @Test
+    fun generator_repairsTruncatedEofStepsJsonPreservingCompleteSteps() {
+        val truncatedRaw = """
+            ```json
+            {
+              "steps": [
+                {
+                  "title": "Introducción clínica",
+                  "keyIdeas": ["Idea 1"],
+                  "explanation": "Explicación completa del paso 1."
+                },
+                {
+                  "title": "Paso truncado sin cierre",
+                  "keyIdeas": ["Idea incompleta
+        """.trimIndent()
+
+        val repaired = GuidedClassGenerator.tryRepairTruncatedJson(
+            rawJson = truncatedRaw,
+            expectStepsArray = true
+        )
+        assertNotNull(repaired)
+        val steps = repaired!!.getJSONArray("steps")
+        assertEquals(1, steps.length())
+        assertEquals("Introducción clínica", steps.getJSONObject(0).getString("title"))
     }
 }

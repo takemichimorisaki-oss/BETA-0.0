@@ -19,6 +19,7 @@ import com.example.data.local.UserStudyPreferences
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.DiagnosticLogEntry
 import com.example.data.pdf.PdfBatchOutcome
+import com.example.data.pdf.PdfIndexingWorkScheduler
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
@@ -48,8 +49,6 @@ import com.example.model.TtsVoiceProfile
 import com.example.model.TutorChatMessage
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -61,7 +60,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 data class StudySessionUiState(
@@ -138,13 +136,6 @@ data class PdfImportQueueItem(
     val retryAttempt: Int = 0,
     val statusDetail: String = "En cola para procesar...",
     val errorMessage: String? = null
-)
-
-private data class QueuedBatchTask(
-    val queueKey: String,
-    val pdfId: Long,
-    val startFromBatch: Int,
-    val useAiIndexing: Boolean
 )
 
 class SenseiViewModel(private val container: AppContainer) : ViewModel() {
@@ -291,17 +282,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val _importQueue = MutableStateFlow<List<PdfImportQueueItem>>(emptyList())
     val importQueue: StateFlow<List<PdfImportQueueItem>> = _importQueue.asStateFlow()
 
-    private val batchQueueChannel = Channel<QueuedBatchTask>(Channel.UNLIMITED)
-    private val queuedOrActivePdfIds = ConcurrentHashMap.newKeySet<Long>()
-    private val cancelledPdfIds = ConcurrentHashMap.newKeySet<Long>()
-    @Volatile
-    private var activeQueuePdfId: Long? = null
-    private var activeQueueTaskJob: Job? = null
-    private var queueWorkerJob: Job? = null
-
     init {
         refreshStorageStats()
-        ensureQueueWorkerStarted()
+        observeWorkManagerBatchSync()
         // Nunca reproducir sonidos de la mascota mientras habla un tutor (TTS o Examen Oral en vivo)
         viewModelScope.launch {
             combine(tts.activeMessageId, liveOral.uiState) { ttsId, oral ->
@@ -453,106 +436,108 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // --- 100-PDF Vault & Sequential Batch Queue ---
-    private fun ensureQueueWorkerStarted() {
-        if (queueWorkerJob?.isActive == true) return
-        queueWorkerJob = viewModelScope.launch {
-            for (task in batchQueueChannel) {
-                if (task.pdfId in cancelledPdfIds) {
-                    cancelledPdfIds.remove(task.pdfId)
-                    queuedOrActivePdfIds.remove(task.pdfId)
-                    continue
+    // --- 100-PDF Vault & WorkManager Background Batch Queue ---
+    private fun observeWorkManagerBatchSync() {
+        viewModelScope.launch {
+            combine(
+                vault.activeProgress,
+                pdfsWithTopics,
+                PdfIndexingWorkScheduler.observeWorkInfos(container.appContext)
+            ) { progressMap, pdfList, workInfos ->
+                Triple(progressMap, pdfList.associateBy { it.pdf.id }, workInfos)
+            }.collect { (progressMap, pdfById, workInfos) ->
+                val hasActiveWork = workInfos.any {
+                    it.state == androidx.work.WorkInfo.State.RUNNING ||
+                        it.state == androidx.work.WorkInfo.State.ENQUEUED
                 }
-                val existsInDb = dao.getPdfById(task.pdfId) != null
-                if (!existsInDb) {
-                    queuedOrActivePdfIds.remove(task.pdfId)
-                    continue
-                }
+                var finishedAnyItem = false
 
-                activeQueuePdfId = task.pdfId
-                updateQueueItem(task.queueKey) {
-                    it.copy(
-                        status = PdfQueueStatus.PROCESSING,
-                        statusDetail = "Iniciando procesamiento secuencial...",
-                        errorMessage = null
-                    )
-                }
-
-                val runResult = try {
-                    network.refresh()
-                    var resultHolder: com.example.data.pdf.PdfBatchRunResult? = null
-                    val taskJob = viewModelScope.launch {
-                        resultHolder = vault.processPdfBatches(
-                            pdfId = task.pdfId,
-                            startFromBatch = task.startFromBatch,
-                            useAiIndexing = task.useAiIndexing,
-                            isOnline = isOnline.value,
-                            onProgress = { progress ->
-                                updateQueueItem(task.queueKey) {
-                                    it.copy(
-                                        status = if (progress.isRetrying) PdfQueueStatus.RETRYING else PdfQueueStatus.PROCESSING,
-                                        currentBatch = progress.currentBatch,
-                                        totalBatches = progress.totalBatches,
-                                        retryAttempt = progress.retryAttempt,
-                                        statusDetail = progress.message,
-                                        errorMessage = if (progress.isRetrying) progress.message else null
+                _importQueue.update { currentList ->
+                    currentList.map { item ->
+                        val pdfId = item.pdfId ?: return@map item
+                        val live = progressMap[pdfId]
+                        if (live != null) {
+                            item.copy(
+                                status = if (live.isRetrying) PdfQueueStatus.RETRYING else PdfQueueStatus.PROCESSING,
+                                currentBatch = live.currentBatch,
+                                totalBatches = live.totalBatches,
+                                retryAttempt = live.retryAttempt,
+                                statusDetail = live.message,
+                                errorMessage = if (live.isRetrying) live.message else null
+                            )
+                        } else {
+                            val entity = pdfById[pdfId]?.pdf ?: return@map item
+                            val dbStatus = PdfStatus.fromId(entity.status)
+                            val inFlight = item.status == PdfQueueStatus.QUEUED ||
+                                item.status == PdfQueueStatus.PROCESSING ||
+                                item.status == PdfQueueStatus.RETRYING
+                            when (dbStatus) {
+                                PdfStatus.INDEXED, PdfStatus.LOCAL_TEXT_ONLY -> {
+                                    if (inFlight) finishedAnyItem = true
+                                    item.copy(
+                                        status = PdfQueueStatus.COMPLETED,
+                                        currentBatch = entity.completedBatches,
+                                        totalBatches = entity.totalBatches,
+                                        retryAttempt = 0,
+                                        statusDetail = entity.statusMessage,
+                                        errorMessage = null
+                                    )
+                                }
+                                PdfStatus.PAUSED_RETRY -> {
+                                    if (inFlight) finishedAnyItem = true
+                                    item.copy(
+                                        status = PdfQueueStatus.PAUSED,
+                                        currentBatch = entity.completedBatches,
+                                        totalBatches = entity.totalBatches,
+                                        retryAttempt = 0,
+                                        statusDetail = entity.statusMessage,
+                                        errorMessage = entity.statusMessage
+                                    )
+                                }
+                                PdfStatus.ERROR -> {
+                                    if (inFlight) finishedAnyItem = true
+                                    item.copy(
+                                        status = PdfQueueStatus.FAILED,
+                                        currentBatch = entity.completedBatches,
+                                        totalBatches = entity.totalBatches,
+                                        retryAttempt = 0,
+                                        statusDetail = entity.statusMessage,
+                                        errorMessage = entity.statusMessage
+                                    )
+                                }
+                                PdfStatus.PROCESSING -> {
+                                    if (!hasActiveWork && item.status == PdfQueueStatus.PROCESSING) {
+                                        item.copy(
+                                            status = PdfQueueStatus.QUEUED,
+                                            currentBatch = entity.completedBatches,
+                                            totalBatches = entity.totalBatches,
+                                            statusDetail = entity.statusMessage
+                                        )
+                                    } else {
+                                        item.copy(
+                                            currentBatch = entity.completedBatches,
+                                            totalBatches = entity.totalBatches,
+                                            statusDetail = entity.statusMessage
+                                        )
+                                    }
+                                }
+                                PdfStatus.PARTIAL -> {
+                                    if (inFlight) finishedAnyItem = true
+                                    item.copy(
+                                        status = PdfQueueStatus.PAUSED,
+                                        currentBatch = entity.completedBatches,
+                                        totalBatches = entity.totalBatches,
+                                        retryAttempt = 0,
+                                        statusDetail = entity.statusMessage,
+                                        errorMessage = entity.statusMessage
                                     )
                                 }
                             }
-                        )
+                        }
                     }
-                    activeQueueTaskJob = taskJob
-                    taskJob.join()
-                    if (task.pdfId in cancelledPdfIds) {
-                        cancelledPdfIds.remove(task.pdfId)
-                        continue
-                    }
-                    resultHolder ?: com.example.data.pdf.PdfBatchRunResult(
-                        PdfBatchOutcome.ERROR,
-                        task.startFromBatch,
-                        1,
-                        "Procesamiento interrumpido."
-                    )
-                } catch (e: CancellationException) {
-                    if (task.pdfId in cancelledPdfIds) {
-                        queuedOrActivePdfIds.remove(task.pdfId)
-                        activeQueuePdfId = null
-                        activeQueueTaskJob = null
-                        continue
-                    }
-                    queuedOrActivePdfIds.remove(task.pdfId)
-                    activeQueuePdfId = null
-                    activeQueueTaskJob = null
-                    throw e
-                } finally {
-                    queuedOrActivePdfIds.remove(task.pdfId)
-                    activeQueuePdfId = null
-                    activeQueueTaskJob = null
                 }
-
-                val finalStatus = when (runResult.outcome) {
-                    PdfBatchOutcome.COMPLETED, PdfBatchOutcome.LOCAL_ONLY -> PdfQueueStatus.COMPLETED
-                    PdfBatchOutcome.PAUSED -> PdfQueueStatus.PAUSED
-                    PdfBatchOutcome.ERROR -> PdfQueueStatus.FAILED
-                }
-                val finalError = if (runResult.outcome == PdfBatchOutcome.PAUSED || runResult.outcome == PdfBatchOutcome.ERROR) {
-                    runResult.message
-                } else null
-
-                updateQueueItem(task.queueKey) {
-                    it.copy(
-                        status = finalStatus,
-                        currentBatch = runResult.completedBatches,
-                        totalBatches = runResult.totalBatches,
-                        retryAttempt = 0,
-                        statusDetail = runResult.message,
-                        errorMessage = finalError
-                    )
-                }
-                refreshStorageStats()
-
-                if (task.useAiIndexing && isOnline.value) {
-                    delay(800L)
+                if (finishedAnyItem) {
+                    refreshStorageStats()
                 }
             }
         }
@@ -604,7 +589,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     ) {
         if (uris.isEmpty()) return
         network.refresh()
-        ensureQueueWorkerStarted()
 
         viewModelScope.launch {
             val sharedTopics = if (!createTopicPerPdf && topicIds.isEmpty()) {
@@ -629,13 +613,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 )
             }
             _importQueue.update { current ->
-                // Keep incomplete/active items and prepend/append new batch clearly
                 val retained = current.filter { it.status != PdfQueueStatus.COMPLETED }
                 retained + initialItems
             }
 
             var importedCount = 0
             var failedCopyCount = 0
+            val scheduledPdfIds = mutableListOf<Long>()
+            val scheduledStartBatches = mutableListOf<Int>()
 
             for ((index, item) in initialItems.withIndex()) {
                 val uri = item.sourceUri ?: continue
@@ -668,18 +653,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                             topicIds = targetTopicsForItem,
                             totalBatches = pdf.totalBatches,
                             status = PdfQueueStatus.QUEUED,
-                            statusDetail = "En cola (0/${pdf.totalBatches} lotes)...",
+                            statusDetail = "Programado en segundo plano (0/${pdf.totalBatches} lotes)...",
                             errorMessage = null
                         )
                     }
-                    enqueueBatchTask(
-                        QueuedBatchTask(
-                            queueKey = item.queueKey,
-                            pdfId = pdf.id,
-                            startFromBatch = 0,
-                            useAiIndexing = useAiIndexing
-                        )
-                    )
+                    vault.clearCancelledFlag(pdf.id)
+                    scheduledPdfIds.add(pdf.id)
+                    scheduledStartBatches.add(0)
                 } else {
                     failedCopyCount++
                     val err = res.exceptionOrNull()?.message ?: "No se pudo importar el PDF."
@@ -691,33 +671,32 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                             errorMessage = err
                         )
                     }
-                    // Continue with remaining PDFs (never break)
                 }
+            }
+
+            if (scheduledPdfIds.isNotEmpty()) {
+                PdfIndexingWorkScheduler.enqueueBatch(
+                    context = container.appContext,
+                    pdfIds = scheduledPdfIds.toLongArray(),
+                    startBatches = scheduledStartBatches.toIntArray(),
+                    useAiIndexing = useAiIndexing
+                )
             }
 
             refreshStorageStats()
             when {
                 importedCount > 0 && failedCopyCount == 0 -> showBanner(
-                    if (importedCount == 1) "PDF copiado en almacenamiento interno. Procesando en cola..."
-                    else "$importedCount PDFs guardados. Procesando en cola uno por uno..."
+                    if (importedCount == 1) "PDF copiado. Indexando en segundo plano con WorkManager..."
+                    else "$importedCount PDFs guardados. Indexando en segundo plano con WorkManager..."
                 )
                 importedCount > 0 && failedCopyCount > 0 -> showBanner(
-                    "$importedCount PDFs en cola y $failedCopyCount con error (puedes reintentar los fallidos)."
+                    "$importedCount PDFs programados en segundo plano y $failedCopyCount con error."
                 )
                 failedCopyCount > 0 -> showBanner(
                     "No se pudieron importar $failedCopyCount archivo(s). Revisa el error de cada uno y pulsa Reintentar."
                 )
             }
         }
-    }
-
-    private fun enqueueBatchTask(task: QueuedBatchTask) {
-        cancelledPdfIds.remove(task.pdfId)
-        if (!queuedOrActivePdfIds.add(task.pdfId)) {
-            return
-        }
-        ensureQueueWorkerStarted()
-        batchQueueChannel.trySend(task)
     }
 
     fun retryPausedBatch(pdf: PdfDocumentEntity, useAiIndexing: Boolean = true) {
@@ -734,7 +713,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         currentBatch = resumeBatch,
                         totalBatches = pdf.totalBatches,
                         retryAttempt = 0,
-                        statusDetail = "En cola para reintentar desde lote ${resumeBatch + 1}/${pdf.totalBatches}...",
+                        statusDetail = "Programado en WorkManager desde lote ${resumeBatch + 1}/${pdf.totalBatches}...",
                         errorMessage = null
                     )
                 }
@@ -747,19 +726,18 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     status = PdfQueueStatus.QUEUED,
                     currentBatch = resumeBatch,
                     totalBatches = pdf.totalBatches,
-                    statusDetail = "En cola para reintentar desde lote ${resumeBatch + 1}/${pdf.totalBatches}..."
+                    statusDetail = "Programado en WorkManager desde lote ${resumeBatch + 1}/${pdf.totalBatches}..."
                 )
                 _importQueue.update { it + newItem }
             }
-            enqueueBatchTask(
-                QueuedBatchTask(
-                    queueKey = queueKey,
-                    pdfId = pdf.id,
-                    startFromBatch = resumeBatch,
-                    useAiIndexing = useAiIndexing
-                )
+            vault.clearCancelledFlag(pdf.id)
+            PdfIndexingWorkScheduler.enqueueSinglePdf(
+                context = container.appContext,
+                pdfId = pdf.id,
+                startFromBatch = resumeBatch,
+                useAiIndexing = useAiIndexing
             )
-            showBanner("\"${pdf.title}\" agregado a la cola para reintentar.")
+            showBanner("\"${pdf.title}\" reanudado en segundo plano.")
         }
     }
 
@@ -822,14 +800,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         errorMessage = null
                     )
                 }
-                enqueueBatchTask(
-                    QueuedBatchTask(
-                        queueKey = queueKey,
+                enqueueBatchTaskLine@ run {
+                    vault.clearCancelledFlag(pdf.id)
+                    PdfIndexingWorkScheduler.enqueueSinglePdf(
+                        context = container.appContext,
                         pdfId = pdf.id,
                         startFromBatch = 0,
                         useAiIndexing = item.useAiIndexing
                     )
-                )
+                }
             } else {
                 val err = res.exceptionOrNull()?.message ?: "Error al reintentar la importación."
                 AppDiagnosticLogger.error("PdfImport", "Reintento fallido para '${item.fileName}'", res.exceptionOrNull())
@@ -880,12 +859,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deletePdf(pdf: PdfDocumentEntity) {
         viewModelScope.launch {
-            cancelledPdfIds.add(pdf.id)
-            queuedOrActivePdfIds.remove(pdf.id)
+            vault.cancelPdfProcessing(pdf.id)
             _importQueue.update { list -> list.filterNot { it.pdfId == pdf.id } }
-            if (activeQueuePdfId == pdf.id) {
-                activeQueueTaskJob?.cancel()
-            }
             vault.deletePdf(pdf)
             refreshStorageStats()
             showBanner("PDF \"${pdf.title}\" eliminado y espacio liberado.")

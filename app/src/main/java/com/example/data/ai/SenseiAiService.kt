@@ -246,16 +246,19 @@ class SenseiAiService(context: Context) {
     }
 
     private val primaryBatchModel by lazy {
-        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, batchSchema, maxTokens = 8192)
-    }
-    private val fallbackBatchModel by lazy {
         createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, batchSchema, maxTokens = 8192)
     }
+    private val fallbackBatchModel by lazy {
+        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, batchSchema, maxTokens = 8192)
+    }
+
+    @Volatile
+    private var batchRateLimitUntilMs: Long = 0L
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
     private val chatModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
 
-    private fun buildPersonalityPersonaText(
+    internal fun buildPersonalityPersonaText(
         personality: AiPersonality,
         profanityIntensity: Int,
         surfaceLabel: String
@@ -490,6 +493,16 @@ class SenseiAiService(context: Context) {
         }
     }
 
+    private fun isRateLimitFailure(e: Throwable): Boolean {
+        if (e is QuotaExceededException) return true
+        val msg = collectFullErrorText(e)
+        return "429" in msg ||
+            "quota" in msg ||
+            "rate limit" in msg ||
+            "resource_exhausted" in msg ||
+            "resource exhausted" in msg
+    }
+
     suspend fun indexPdfBatchWithRetry(
         pdfTitle: String,
         batchIndex: Int,
@@ -501,17 +514,22 @@ class SenseiAiService(context: Context) {
         topicNames: List<String>,
         onRetryStatus: suspend (attempt: Int, maxAttempts: Int, delayMs: Long) -> Unit
     ): Result<BatchAiResult> {
-        val delays = listOf(2_000L, 5_000L, 10_000L, 20_000L)
+        val maxRetries = 4
         var lastError: Throwable? = null
         val sanitizedText = extractedText
             .filter { ch -> ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch)) }
             .trim()
 
-        for (attempt in 0..delays.size) {
+        for (attempt in 0..maxRetries) {
             try {
+                val activeCooldownMs = batchRateLimitUntilMs - System.currentTimeMillis()
+                if (activeCooldownMs > 0L) {
+                    delay(activeCooldownMs.coerceAtMost(35_000L))
+                }
+
                 AppDiagnosticLogger.info(
                     TAG,
-                    "Iniciando análisis remoto lote ${batchIndex + 1}/$totalBatches de '$pdfTitle' (págs $startPage-$endPage, texto=${sanitizedText.length} chars, bitmaps=${samplePageBitmaps.size}, intento=${attempt + 1}/${delays.size + 1})"
+                    "Iniciando análisis Flash-Lite lote ${batchIndex + 1}/$totalBatches de '$pdfTitle' (págs $startPage-$endPage, texto=${sanitizedText.length} chars, bitmaps=${samplePageBitmaps.size}, intento=${attempt + 1}/${maxRetries + 1})"
                 )
                 val promptContent: Content = content {
                     text(
@@ -565,11 +583,28 @@ class SenseiAiService(context: Context) {
                     "Fallo lote ${batchIndex + 1}/$totalBatches (intento ${attempt + 1})",
                     e
                 )
-                if (!isTransientAiFailure(e) || attempt >= delays.size) {
+                if (!isTransientAiFailure(e) || attempt >= maxRetries) {
                     break
                 }
-                val waitMs = delays[attempt]
-                onRetryStatus(attempt + 1, delays.size, waitMs)
+                val rateLimited = isRateLimitFailure(e)
+                val baseDelay = if (rateLimited) {
+                    3_500L * (1L shl attempt)
+                } else {
+                    1_800L * (1L shl attempt)
+                }
+                val jitter = if (rateLimited) {
+                    kotlin.random.Random.nextLong(400L, 1_600L)
+                } else {
+                    kotlin.random.Random.nextLong(150L, 650L)
+                }
+                val waitMs = (baseDelay + jitter).coerceAtMost(35_000L)
+                if (rateLimited) {
+                    val cooldownUntil = System.currentTimeMillis() + waitMs
+                    if (cooldownUntil > batchRateLimitUntilMs) {
+                        batchRateLimitUntilMs = cooldownUntil
+                    }
+                }
+                onRetryStatus(attempt + 1, maxRetries, waitMs)
                 delay(waitMs)
             }
         }
