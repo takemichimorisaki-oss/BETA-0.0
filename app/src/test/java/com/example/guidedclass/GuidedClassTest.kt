@@ -67,7 +67,9 @@ class GuidedClassTest {
                     ),
                     sourcePage1Based = 2,
                     hasVisualInPdf = false,
-                    toshiroExplanation = "Observa la relación exacta entre calor y trabajo según tu PDF."
+                    toshiroExplanation = "Observa la relación exacta entre calor y trabajo según tu PDF.",
+                    checkpointQuestion = "¿Cuál es la relación entre Q, W y ΔU según la primera ley?",
+                    expectedAnswerHint = "ΔU = Q - W; la energía se conserva"
                 )
             )
         )
@@ -79,8 +81,64 @@ class GuidedClassTest {
         assertEquals(1, hit?.steps?.size)
         assertTrue(hit?.generatedWithAi == true)
         assertEquals("Conservación de la energía", hit?.steps?.first()?.title)
+        assertEquals(
+            "¿Cuál es la relación entre Q, W y ΔU según la primera ley?",
+            hit?.steps?.first()?.checkpointQuestion
+        )
+        assertEquals("ΔU = Q - W; la energía se conserva", hit?.steps?.first()?.expectedAnswerHint)
 
         val miss = store.loadCachedPlan(19L, "fp_v2_changed", 5L, "Termodinámica")
         assertNull(miss)
+    }
+
+    @Test
+    fun progressStore_synthesizesFallbackCheckpointsWhenLegacyPlanHasNone() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = GuidedClassProgressStore(context)
+
+        val legacyPlan = GuidedClassPlan(
+            topicId = 9L,
+            topicName = "Biología",
+            pdfId = 88L,
+            pdfTitle = "Célula.pdf",
+            totalPages = 6,
+            generatedWithAi = false,
+            warningBanner = null,
+            steps = listOf(
+                GuidedClassStep(
+                    index = 0,
+                    title = "Membrana celular",
+                    keyIdeas = listOf("Regula el paso de sustancias"),
+                    formulasOrRules = emptyList(),
+                    boardSummaryNote = "Pág. 1",
+                    diagramType = GuidedClassDiagramType.CONCEPT_CARDS,
+                    diagramTitle = "Componentes",
+                    diagramNodes = emptyList(),
+                    sourcePage1Based = 1,
+                    hasVisualInPdf = false,
+                    toshiroExplanation = "La membrana delimita la célula."
+                ),
+                GuidedClassStep(
+                    index = 1,
+                    title = "Mitocondria",
+                    keyIdeas = listOf("Produce ATP mediante respiración celular"),
+                    formulasOrRules = listOf("Glucosa + O₂ -> ATP"),
+                    boardSummaryNote = "Pág. 2",
+                    diagramType = GuidedClassDiagramType.CONCEPT_CARDS,
+                    diagramTitle = "Energía",
+                    diagramNodes = emptyList(),
+                    sourcePage1Based = 2,
+                    hasVisualInPdf = false,
+                    toshiroExplanation = "La mitocondria genera la energía celular."
+                )
+            )
+        )
+
+        store.saveCachedPlan(legacyPlan, contentFingerprint = "fp_legacy")
+        val loaded = store.loadCachedPlan(88L, "fp_legacy", 9L, "Biología")
+        assertNotNull(loaded)
+        assertEquals("", loaded?.steps?.get(0)?.checkpointQuestion)
+        assertTrue(loaded?.steps?.get(1)?.checkpointQuestion?.isNotBlank() == true)
+        assertTrue(loaded?.steps?.get(1)?.expectedAnswerHint?.contains("ATP") == true)
     }
 }

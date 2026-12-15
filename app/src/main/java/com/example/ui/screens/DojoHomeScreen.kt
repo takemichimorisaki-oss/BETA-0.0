@@ -13,13 +13,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -45,6 +49,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -119,12 +124,14 @@ fun DojoHomeScreen(
     onRepeatError: (ErrorHistoryEntity) -> Unit,
     onDeleteError: (Long) -> Unit,
     onDeleteAllErrors: () -> Unit,
-    onOpenGuidedClass: () -> Unit = {},
+    onOpenGuidedClass: (Long?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
     var errorPendingDelete by remember { mutableStateOf<ErrorHistoryEntity?>(null) }
     var showDeleteAllErrorsConfirm by remember { mutableStateOf(false) }
+    var showNoTopicsGuidedClassDialog by remember { mutableStateOf(false) }
+    var showGuidedClassTopicPicker by remember { mutableStateOf(false) }
 
     errorPendingDelete?.let { pending ->
         AlertDialog(
@@ -174,6 +181,102 @@ fun DojoHomeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteAllErrorsConfirm = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showNoTopicsGuidedClassDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoTopicsGuidedClassDialog = false },
+            title = { Text("Dar la clase") },
+            text = {
+                Text("Primero crea un tema con tus PDFs en Biblioteca")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showNoTopicsGuidedClassDialog = false
+                        onOpenLibraryTab()
+                    },
+                    modifier = Modifier.testTag("guided_class_go_library_button")
+                ) {
+                    Text("Ir a Biblioteca")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNoTopicsGuidedClassDialog = false }) {
+                    Text("Entendido")
+                }
+            }
+        )
+    }
+
+    if (showGuidedClassTopicPicker) {
+        AlertDialog(
+            onDismissRequest = { showGuidedClassTopicPicker = false },
+            title = { Text("Elige un tema para dar la clase") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    topics.forEach { topic ->
+                        val isActive = topic.id in selectedTopicIds
+                        Surface(
+                            onClick = {
+                                showGuidedClassTopicPicker = false
+                                onOpenGuidedClass(topic.id)
+                            },
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("guided_class_picker_topic_${topic.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = topic.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isActive) {
+                                        Text(
+                                            text = "Tema activo",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = "Dar la clase de ${topic.name}",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showGuidedClassTopicPicker = false }) {
                     Text("Cancelar")
                 }
             }
@@ -269,6 +372,63 @@ fun DojoHomeScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Always-visible General Guided Class Button ("Dar la clase")
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Clase guiada en pizarrón",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = if (topics.isEmpty()) {
+                                    "Primero crea un tema con tus PDFs en Biblioteca"
+                                } else {
+                                    "Elige un tema para que Toshiro imparta la clase"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            if (topics.isEmpty()) {
+                                showNoTopicsGuidedClassDialog = true
+                            } else {
+                                showGuidedClassTopicPicker = true
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_guided_class_button")
+                    ) {
+                        Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Dar la clase", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -547,15 +707,57 @@ fun DojoHomeScreen(
                         onSelectAll = onSelectAllTopics,
                         onAddNewTopicClick = onOpenNewTopicDialog
                     )
-                    if (topics.isNotEmpty()) {
+                    val activeTopics = topics.filter { it.id in selectedTopicIds }
+                    if (activeTopics.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         Spacer(Modifier.height(10.dp))
-                        FilledTonalButton(
-                            onClick = onOpenGuidedClass,
-                            modifier = Modifier.fillMaxWidth().testTag("open_guided_class_button")
-                        ) {
-                            Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Dar la clase")
+                        Text(
+                            text = "Clase guiada por tema activo",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            activeTopics.forEach { topic ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    shape = MaterialTheme.shapes.small,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = topic.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        FilledTonalButton(
+                                            onClick = { onOpenGuidedClass(topic.id) },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("guided_class_active_topic_button_${topic.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.School,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Dar la clase")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

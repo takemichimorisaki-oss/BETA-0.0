@@ -95,6 +95,8 @@ class GuidedClassProgressStore(context: Context) {
                         put("sourcePage1Based", step.sourcePage1Based ?: -1)
                         put("hasVisualInPdf", step.hasVisualInPdf)
                         put("toshiroExplanation", step.toshiroExplanation)
+                        put("checkpointQuestion", step.checkpointQuestion)
+                        put("expectedAnswerHint", step.expectedAnswerHint)
                     }
                 )
             }
@@ -114,7 +116,7 @@ class GuidedClassProgressStore(context: Context) {
             val root = JSONObject(raw)
             if (root.optString("fingerprint") != expectedFingerprint) return null
             val stepsArr = root.optJSONArray("steps") ?: return null
-            val steps = buildList {
+            val rawSteps = buildList {
                 for (i in 0 until stepsArr.length()) {
                     val s = stepsArr.optJSONObject(i) ?: continue
                     val ideasArr = s.optJSONArray("keyIdeas") ?: JSONArray()
@@ -158,12 +160,33 @@ class GuidedClassProgressStore(context: Context) {
                             tableRows = rows,
                             sourcePage1Based = rawPage.takeIf { it > 0 },
                             hasVisualInPdf = s.optBoolean("hasVisualInPdf", false),
-                            toshiroExplanation = s.optString("toshiroExplanation")
+                            toshiroExplanation = s.optString("toshiroExplanation"),
+                            checkpointQuestion = s.optString("checkpointQuestion").trim(),
+                            expectedAnswerHint = s.optString("expectedAnswerHint").trim()
                         )
                     )
                 }
             }
-            if (steps.isEmpty()) return null
+            if (rawSteps.isEmpty()) return null
+            val hasAnyCheckpoint = rawSteps.any { it.checkpointQuestion.isNotBlank() }
+            val steps = if (hasAnyCheckpoint) {
+                rawSteps
+            } else {
+                rawSteps.mapIndexed { idx, step ->
+                    val isImportantCheckpoint = idx % 2 == 1 || idx == rawSteps.lastIndex
+                    if (isImportantCheckpoint) {
+                        val mainIdea = step.keyIdeas.firstOrNull().orEmpty()
+                        step.copy(
+                            checkpointQuestion = "Antes de continuar con la clase: según el PDF, ¿qué explica \"${step.title}\" y cuál es su punto clave?",
+                            expectedAnswerHint = (step.keyIdeas.take(2) + step.formulasOrRules.take(1))
+                                .joinToString(" • ")
+                                .ifBlank { mainIdea }
+                        )
+                    } else {
+                        step
+                    }
+                }
+            }
             GuidedClassPlan(
                 topicId = topicId,
                 topicName = topicName,

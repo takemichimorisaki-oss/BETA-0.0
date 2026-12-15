@@ -116,12 +116,19 @@ fun GuidedClassHost(
         factory = GuidedClassViewModel.provideFactory(context, appContainer, initialSelectedTopicIds)
     )
     val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     val topics by vm.availableTopics.collectAsStateWithLifecycle()
     val ttsActiveMessageId by vm.ttsActiveMessageId.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
 
     BackHandler {
         when {
+            uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION -> {
+                vm.resumeClassAfterStudentQuestion()
+            }
+            uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION -> {
+                vm.skipOrContinueAfterCheckpoint()
+            }
             uiState.activePlan != null && (uiState.selectedTopic?.pdfs?.size ?: 0) > 1 -> {
                 vm.openPdfPickerForCurrentTopic()
             }
@@ -143,6 +150,7 @@ fun GuidedClassHost(
     ) {
         GuidedClassContent(
             uiState = uiState,
+            voiceState = voiceState,
             topics = topics,
             isOnline = isOnline,
             ttsActiveMessageId = ttsActiveMessageId,
@@ -168,6 +176,21 @@ fun GuidedClassHost(
             onTogglePause = vm::togglePauseResume,
             onRepeatExplanation = vm::repeatCurrentExplanation,
             onToggleVoiceMuted = vm::toggleVoiceMutedInClass,
+            onOpenCheckpointQuestion = vm::openCheckpointQuestionForCurrentStep,
+            onOpenStudentQuestion = { vm.openStudentQuestionPrompt(startVoiceImmediately = false) },
+            onStudentInputTextChange = vm::updateStudentInputText,
+            onSubmitTypedInteraction = vm::submitTypedInteraction,
+            onStartVoiceListening = vm::startVoiceListening,
+            onStopVoiceListening = vm::stopVoiceListening,
+            onRepeatVoiceListening = vm::repeatVoiceListening,
+            onUpdateCapturedTranscript = vm::updateCapturedVoiceTranscript,
+            onConfirmVoiceTranscript = vm::confirmVoiceTranscriptAndSubmit,
+            onClearVoiceTranscript = vm::clearVoiceTranscript,
+            onMicPermissionDenied = vm::onMicPermissionDenied,
+            onRetryCheckpoint = vm::retryCheckpointAnswer,
+            onContinueAfterCheckpoint = vm::skipOrContinueAfterCheckpoint,
+            onResumeAfterStudentQuestion = vm::resumeClassAfterStudentQuestion,
+            onAskAnotherDoubt = { vm.openStudentQuestionPrompt(startVoiceImmediately = false) },
             onRestartFromBeginning = vm::restartFromBeginning,
             onLaunchOralExam = { topicId ->
                 vm.onExitClass()
@@ -192,6 +215,7 @@ fun GuidedClassHost(
 @Composable
 private fun GuidedClassContent(
     uiState: GuidedClassUiState,
+    voiceState: GuidedClassVoiceState,
     topics: List<GuidedClassTopicItem>,
     isOnline: Boolean,
     ttsActiveMessageId: String?,
@@ -207,6 +231,21 @@ private fun GuidedClassContent(
     onTogglePause: () -> Unit,
     onRepeatExplanation: () -> Unit,
     onToggleVoiceMuted: () -> Unit,
+    onOpenCheckpointQuestion: () -> Unit,
+    onOpenStudentQuestion: () -> Unit,
+    onStudentInputTextChange: (String) -> Unit,
+    onSubmitTypedInteraction: () -> Unit,
+    onStartVoiceListening: () -> Unit,
+    onStopVoiceListening: () -> Unit,
+    onRepeatVoiceListening: () -> Unit,
+    onUpdateCapturedTranscript: (String) -> Unit,
+    onConfirmVoiceTranscript: () -> Unit,
+    onClearVoiceTranscript: () -> Unit,
+    onMicPermissionDenied: () -> Unit,
+    onRetryCheckpoint: () -> Unit,
+    onContinueAfterCheckpoint: () -> Unit,
+    onResumeAfterStudentQuestion: () -> Unit,
+    onAskAnotherDoubt: () -> Unit,
     onRestartFromBeginning: () -> Unit,
     onLaunchOralExam: (Long) -> Unit,
     onLaunchActiveStudy: (Long) -> Unit,
@@ -252,17 +291,34 @@ private fun GuidedClassContent(
                     stepIndex = uiState.currentStepIndex,
                     revealedUnits = uiState.revealedBoardUnits,
                     isPaused = uiState.isPaused,
-                    isToshiroSpeaking = ttsActiveMessageId == "guided_class_step_${step.index}",
+                    isToshiroSpeaking = ttsActiveMessageId?.startsWith("guided_class_") == true,
                     voiceMuted = uiState.voiceMutedInClass,
                     hasMultiplePdfsInTopic = (uiState.selectedTopic?.pdfs?.size ?: 0) > 1,
                     pageBitmap = uiState.currentPageBitmap,
                     isPageBitmapLoading = uiState.isPageBitmapLoading,
                     isOnline = isOnline,
+                    uiState = uiState,
+                    voiceState = voiceState,
                     onPrevious = onPreviousStep,
                     onNext = onNextStep,
                     onTogglePause = onTogglePause,
                     onRepeat = onRepeatExplanation,
                     onToggleVoiceMuted = onToggleVoiceMuted,
+                    onOpenCheckpointQuestion = onOpenCheckpointQuestion,
+                    onOpenStudentQuestion = onOpenStudentQuestion,
+                    onStudentInputTextChange = onStudentInputTextChange,
+                    onSubmitTypedInteraction = onSubmitTypedInteraction,
+                    onStartVoiceListening = onStartVoiceListening,
+                    onStopVoiceListening = onStopVoiceListening,
+                    onRepeatVoiceListening = onRepeatVoiceListening,
+                    onUpdateCapturedTranscript = onUpdateCapturedTranscript,
+                    onConfirmVoiceTranscript = onConfirmVoiceTranscript,
+                    onClearVoiceTranscript = onClearVoiceTranscript,
+                    onMicPermissionDenied = onMicPermissionDenied,
+                    onRetryCheckpoint = onRetryCheckpoint,
+                    onContinueAfterCheckpoint = onContinueAfterCheckpoint,
+                    onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
+                    onAskAnotherDoubt = onAskAnotherDoubt,
                     onOpenPdfPicker = onOpenPdfPicker,
                     onRegeneratePlan = onRegeneratePlan,
                     onExit = onExit
@@ -677,11 +733,28 @@ private fun GuidedClassLectureView(
     pageBitmap: Bitmap?,
     isPageBitmapLoading: Boolean,
     isOnline: Boolean,
+    uiState: GuidedClassUiState,
+    voiceState: GuidedClassVoiceState,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onTogglePause: () -> Unit,
     onRepeat: () -> Unit,
     onToggleVoiceMuted: () -> Unit,
+    onOpenCheckpointQuestion: () -> Unit,
+    onOpenStudentQuestion: () -> Unit,
+    onStudentInputTextChange: (String) -> Unit,
+    onSubmitTypedInteraction: () -> Unit,
+    onStartVoiceListening: () -> Unit,
+    onStopVoiceListening: () -> Unit,
+    onRepeatVoiceListening: () -> Unit,
+    onUpdateCapturedTranscript: (String) -> Unit,
+    onConfirmVoiceTranscript: () -> Unit,
+    onClearVoiceTranscript: () -> Unit,
+    onMicPermissionDenied: () -> Unit,
+    onRetryCheckpoint: () -> Unit,
+    onContinueAfterCheckpoint: () -> Unit,
+    onResumeAfterStudentQuestion: () -> Unit,
+    onAskAnotherDoubt: () -> Unit,
     onOpenPdfPicker: () -> Unit,
     onRegeneratePlan: () -> Unit,
     onExit: () -> Unit
@@ -833,13 +906,14 @@ private fun GuidedClassLectureView(
             }
         }
 
-        // Responsive Split: Chalkboard + Toshiro Lecturer
+        // Responsive Split: Chalkboard + Toshiro Lecturer / Interactive Q&A
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
             val sideBySide = maxWidth >= 720.dp
+            val isInteractiveOpen = uiState.interactionMode != ClassInteractionMode.NONE
             if (sideBySide) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -851,17 +925,50 @@ private fun GuidedClassLectureView(
                         revealedUnits = revealedUnits,
                         pageBitmap = pageBitmap,
                         isPageBitmapLoading = isPageBitmapLoading,
+                        boardOverlay = uiState.boardOverlay,
                         onExpandPage = { showFullPagePreview = true },
-                        modifier = Modifier.weight(1.25f).fillMaxHeight()
+                        modifier = Modifier.weight(1.2f).fillMaxHeight()
                     )
-                    ToshiroLecturerPanel(
-                        step = step,
-                        isPaused = isPaused,
-                        isSpeaking = isToshiroSpeaking,
-                        voiceMuted = voiceMuted,
-                        onRepeat = onRepeat,
-                        modifier = Modifier.weight(0.95f).fillMaxHeight()
-                    )
+                    if (isInteractiveOpen) {
+                        GuidedClassInteractiveQaPanel(
+                            mode = uiState.interactionMode,
+                            step = step,
+                            voiceState = voiceState,
+                            typedText = uiState.studentInputText,
+                            isEvaluating = uiState.isEvaluatingInteraction,
+                            isToshiroSpeaking = isToshiroSpeaking,
+                            checkpointEvaluation = uiState.checkpointEvaluation,
+                            studentQuestionReply = uiState.studentQuestionReply,
+                            fishRewardNotice = uiState.fishRewardNotice,
+                            onTypedTextChange = onStudentInputTextChange,
+                            onSubmitTyped = onSubmitTypedInteraction,
+                            onStartVoiceListening = onStartVoiceListening,
+                            onStopVoiceListening = onStopVoiceListening,
+                            onRepeatVoiceListening = onRepeatVoiceListening,
+                            onUpdateCapturedTranscript = onUpdateCapturedTranscript,
+                            onConfirmVoiceTranscript = onConfirmVoiceTranscript,
+                            onClearVoiceTranscript = onClearVoiceTranscript,
+                            onMicPermissionDenied = onMicPermissionDenied,
+                            onRetryCheckpoint = onRetryCheckpoint,
+                            onContinueAfterCheckpoint = onContinueAfterCheckpoint,
+                            onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
+                            onAskAnotherDoubt = onAskAnotherDoubt,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    } else {
+                        ToshiroLecturerPanel(
+                            step = step,
+                            isPaused = isPaused,
+                            isSpeaking = isToshiroSpeaking,
+                            voiceMuted = voiceMuted,
+                            hasPendingCheckpoint = step.checkpointQuestion.isNotBlank() &&
+                                step.index !in uiState.completedCheckpointSteps,
+                            onRepeat = onRepeat,
+                            onOpenCheckpointQuestion = onOpenCheckpointQuestion,
+                            onOpenStudentQuestion = onOpenStudentQuestion,
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
                 }
             } else {
                 Column(
@@ -874,17 +981,52 @@ private fun GuidedClassLectureView(
                         revealedUnits = revealedUnits,
                         pageBitmap = pageBitmap,
                         isPageBitmapLoading = isPageBitmapLoading,
+                        boardOverlay = uiState.boardOverlay,
                         onExpandPage = { showFullPagePreview = true },
-                        modifier = Modifier.weight(1.3f).fillMaxWidth()
+                        modifier = Modifier
+                            .weight(if (isInteractiveOpen) 0.95f else 1.25f)
+                            .fillMaxWidth()
                     )
-                    ToshiroLecturerPanel(
-                        step = step,
-                        isPaused = isPaused,
-                        isSpeaking = isToshiroSpeaking,
-                        voiceMuted = voiceMuted,
-                        onRepeat = onRepeat,
-                        modifier = Modifier.weight(0.85f).fillMaxWidth()
-                    )
+                    if (isInteractiveOpen) {
+                        GuidedClassInteractiveQaPanel(
+                            mode = uiState.interactionMode,
+                            step = step,
+                            voiceState = voiceState,
+                            typedText = uiState.studentInputText,
+                            isEvaluating = uiState.isEvaluatingInteraction,
+                            isToshiroSpeaking = isToshiroSpeaking,
+                            checkpointEvaluation = uiState.checkpointEvaluation,
+                            studentQuestionReply = uiState.studentQuestionReply,
+                            fishRewardNotice = uiState.fishRewardNotice,
+                            onTypedTextChange = onStudentInputTextChange,
+                            onSubmitTyped = onSubmitTypedInteraction,
+                            onStartVoiceListening = onStartVoiceListening,
+                            onStopVoiceListening = onStopVoiceListening,
+                            onRepeatVoiceListening = onRepeatVoiceListening,
+                            onUpdateCapturedTranscript = onUpdateCapturedTranscript,
+                            onConfirmVoiceTranscript = onConfirmVoiceTranscript,
+                            onClearVoiceTranscript = onClearVoiceTranscript,
+                            onMicPermissionDenied = onMicPermissionDenied,
+                            onRetryCheckpoint = onRetryCheckpoint,
+                            onContinueAfterCheckpoint = onContinueAfterCheckpoint,
+                            onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
+                            onAskAnotherDoubt = onAskAnotherDoubt,
+                            modifier = Modifier.weight(1.25f).fillMaxWidth()
+                        )
+                    } else {
+                        ToshiroLecturerPanel(
+                            step = step,
+                            isPaused = isPaused,
+                            isSpeaking = isToshiroSpeaking,
+                            voiceMuted = voiceMuted,
+                            hasPendingCheckpoint = step.checkpointQuestion.isNotBlank() &&
+                                step.index !in uiState.completedCheckpointSteps,
+                            onRepeat = onRepeat,
+                            onOpenCheckpointQuestion = onOpenCheckpointQuestion,
+                            onOpenStudentQuestion = onOpenStudentQuestion,
+                            modifier = Modifier.weight(0.9f).fillMaxWidth()
+                        )
+                    }
                 }
             }
         }
@@ -918,6 +1060,7 @@ private fun GuidedClassLectureView(
 
                     FilledTonalButton(
                         onClick = onTogglePause,
+                        enabled = uiState.interactionMode == ClassInteractionMode.NONE,
                         modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_pause_resume_button")
                     ) {
                         Icon(
@@ -954,16 +1097,16 @@ private fun GuidedClassLectureView(
                     ) {
                         Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Repetir explicación")
+                        Text("Repetir", maxLines = 1)
                     }
-                    Text(
-                        text = plan.pdfTitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = semantics.gold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(start = 8.dp)
-                    )
+                    FilledTonalButton(
+                        onClick = onOpenStudentQuestion,
+                        modifier = Modifier.testTag("interrupt_ask_toshiro_btn")
+                    ) {
+                        Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Preguntar a Toshiro", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -977,6 +1120,7 @@ private fun ChalkboardSurface(
     revealedUnits: Int,
     pageBitmap: Bitmap?,
     isPageBitmapLoading: Boolean,
+    boardOverlay: ClassBoardOverlay?,
     onExpandPage: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -987,6 +1131,13 @@ private fun ChalkboardSurface(
     val chalkWhite = Color(0xFFF3F6F4)
     val chalkMuted = Color(0xFFBBD0CA)
     val chalkGold = Color(0xFFF7C96E)
+    val scrollState = rememberScrollState()
+
+    androidx.compose.runtime.LaunchedEffect(boardOverlay) {
+        if (boardOverlay != null) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -1015,7 +1166,7 @@ private fun ChalkboardSurface(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1206,6 +1357,15 @@ private fun ChalkboardSurface(
                         }
                     }
                 }
+
+                if (boardOverlay != null) {
+                    ChalkboardOverlayCard(
+                        overlay = boardOverlay,
+                        chalkWhite = chalkWhite,
+                        chalkMuted = chalkMuted,
+                        chalkGold = chalkGold
+                    )
+                }
             }
         }
     }
@@ -1334,7 +1494,10 @@ private fun ToshiroLecturerPanel(
     isPaused: Boolean,
     isSpeaking: Boolean,
     voiceMuted: Boolean,
+    hasPendingCheckpoint: Boolean,
     onRepeat: () -> Unit,
+    onOpenCheckpointQuestion: () -> Unit,
+    onOpenStudentQuestion: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -1395,6 +1558,27 @@ private fun ToshiroLecturerPanel(
                     text = step.toshiroExplanation,
                     style = MaterialTheme.typography.bodyLarge
                 )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (hasPendingCheckpoint) {
+                    Button(
+                        onClick = onOpenCheckpointQuestion,
+                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("open_checkpoint_btn")
+                    ) {
+                        Text("Responder pregunta", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onOpenStudentQuestion,
+                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("panel_ask_toshiro_btn")
+                    ) {
+                        Text("Tengo una duda", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }

@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class GuidedClassUiState(
@@ -34,7 +35,16 @@ data class GuidedClassUiState(
     val isClassCompleted: Boolean = false,
     val currentPageBitmap: Bitmap? = null,
     val isPageBitmapLoading: Boolean = false,
-    val voiceMutedInClass: Boolean = false
+    val voiceMutedInClass: Boolean = false,
+    val interactionMode: ClassInteractionMode = ClassInteractionMode.NONE,
+    val studentInputText: String = "",
+    val isEvaluatingInteraction: Boolean = false,
+    val checkpointEvaluation: GuidedClassAnswerEvaluation? = null,
+    val studentQuestionReply: GuidedClassStudentQuestionReply? = null,
+    val boardOverlay: ClassBoardOverlay? = null,
+    val completedCheckpointSteps: Set<Int> = emptySet(),
+    val rewardedCheckpointSteps: Set<Int> = emptySet(),
+    val fishRewardNotice: String? = null
 ) {
     val currentStep: GuidedClassStep?
         get() = activePlan?.steps?.getOrNull(currentStepIndex)
@@ -61,10 +71,16 @@ class GuidedClassViewModel(
         progressStore = progressStore
     )
 
+    private val voiceInput = GuidedClassVoiceInput(
+        context = appContext,
+        transcribeWavAudio = generator::transcribeAudioWavWithGemini
+    )
+
     private val _progressRefreshTick = MutableStateFlow(0L)
     private val _uiState = MutableStateFlow(GuidedClassUiState())
     val uiState: StateFlow<GuidedClassUiState> = _uiState.asStateFlow()
 
+    val voiceState: StateFlow<GuidedClassVoiceState> = voiceInput.state
     val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
     val isOnline: StateFlow<Boolean> = network.isOnline
 
@@ -112,6 +128,7 @@ class GuidedClassViewModel(
 
     private var revealJob: Job? = null
     private var pageRenderJob: Job? = null
+    private var checkpointWaitJob: Job? = null
     private var autoEntryConsumed = false
 
     init {
@@ -145,7 +162,9 @@ class GuidedClassViewModel(
                     activePlan = null,
                     errorMessage = null,
                     errorPdf = null,
-                    isClassCompleted = false
+                    isClassCompleted = false,
+                    interactionMode = ClassInteractionMode.NONE,
+                    boardOverlay = null
                 )
             }
         }
@@ -160,7 +179,9 @@ class GuidedClassViewModel(
                 activePlan = null,
                 errorMessage = null,
                 errorPdf = null,
-                isClassCompleted = false
+                isClassCompleted = false,
+                interactionMode = ClassInteractionMode.NONE,
+                boardOverlay = null
             )
         }
     }
@@ -206,7 +227,11 @@ class GuidedClassViewModel(
                     errorMessage = null,
                     errorPdf = null,
                     activePlan = null,
-                    isClassCompleted = false
+                    isClassCompleted = false,
+                    interactionMode = ClassInteractionMode.NONE,
+                    checkpointEvaluation = null,
+                    studentQuestionReply = null,
+                    boardOverlay = null
                 )
             }
 
@@ -251,7 +276,11 @@ class GuidedClassViewModel(
                     currentStepIndex = initialStep,
                     revealedBoardUnits = 0,
                     isPaused = false,
-                    isClassCompleted = false
+                    isClassCompleted = false,
+                    interactionMode = ClassInteractionMode.NONE,
+                    completedCheckpointSteps = emptySet(),
+                    rewardedCheckpointSteps = emptySet(),
+                    fishRewardNotice = null
                 )
             }
             enterStep(initialStep, autoSpeak = true)
@@ -265,8 +294,18 @@ class GuidedClassViewModel(
     }
 
     fun nextStep() {
-        val plan = _uiState.value.activePlan ?: return
-        val currentIdx = _uiState.value.currentStepIndex
+        val st = _uiState.value
+        val plan = st.activePlan ?: return
+        val step = st.currentStep
+        if (step != null &&
+            step.checkpointQuestion.isNotBlank() &&
+            step.index !in st.completedCheckpointSteps &&
+            st.interactionMode == ClassInteractionMode.NONE
+        ) {
+            openCheckpointQuestionForCurrentStep()
+            return
+        }
+        val currentIdx = st.currentStepIndex
         if (currentIdx >= plan.steps.lastIndex) {
             stopPlaybackAndAnimation()
             progressStore.saveProgress(
@@ -277,7 +316,14 @@ class GuidedClassViewModel(
                 completed = true
             )
             _progressRefreshTick.value++
-            _uiState.update { it.copy(isClassCompleted = true, isPaused = false) }
+            _uiState.update {
+                it.copy(
+                    isClassCompleted = true,
+                    isPaused = false,
+                    interactionMode = ClassInteractionMode.NONE,
+                    boardOverlay = null
+                )
+            }
             return
         }
         enterStep(currentIdx + 1, autoSpeak = true)
@@ -292,12 +338,16 @@ class GuidedClassViewModel(
     fun togglePauseResume() {
         val st = _uiState.value
         val step = st.currentStep ?: return
+        if (st.interactionMode != ClassInteractionMode.NONE) {
+            return
+        }
         if (st.isPaused) {
             _uiState.update { it.copy(isPaused = false) }
             startBoardRevealFrom(step, st.revealedBoardUnits)
             speakStepIfEnabled(step)
         } else {
             revealJob?.cancel()
+            checkpointWaitJob?.cancel()
             tts.stop()
             _uiState.update { it.copy(isPaused = true) }
         }
@@ -306,7 +356,18 @@ class GuidedClassViewModel(
     fun repeatCurrentExplanation() {
         val st = _uiState.value
         val step = st.currentStep ?: return
-        _uiState.update { it.copy(isPaused = false, revealedBoardUnits = 0) }
+        checkpointWaitJob?.cancel()
+        voiceInput.stopAll()
+        _uiState.update {
+            it.copy(
+                isPaused = false,
+                revealedBoardUnits = 0,
+                interactionMode = ClassInteractionMode.NONE,
+                checkpointEvaluation = null,
+                studentQuestionReply = null,
+                boardOverlay = null
+            )
+        }
         startBoardRevealFrom(step, 0)
         speakStepIfEnabled(step, forceSpeakEvenIfMutedInUi = false)
     }
@@ -316,14 +377,24 @@ class GuidedClassViewModel(
         _uiState.update { it.copy(voiceMutedInClass = nextMuted) }
         if (nextMuted) {
             tts.stop()
-        } else if (!_uiState.value.isPaused) {
+        } else if (!_uiState.value.isPaused && _uiState.value.interactionMode == ClassInteractionMode.NONE) {
             _uiState.value.currentStep?.let { speakStepIfEnabled(it) }
         }
     }
 
     fun restartFromBeginning() {
         val plan = _uiState.value.activePlan ?: return
-        _uiState.update { it.copy(isClassCompleted = false, isPaused = false) }
+        _uiState.update {
+            it.copy(
+                isClassCompleted = false,
+                isPaused = false,
+                interactionMode = ClassInteractionMode.NONE,
+                checkpointEvaluation = null,
+                studentQuestionReply = null,
+                boardOverlay = null,
+                completedCheckpointSteps = emptySet()
+            )
+        }
         enterStep(0, autoSpeak = true)
         progressStore.saveProgress(
             pdfId = plan.pdfId,
@@ -332,6 +403,282 @@ class GuidedClassViewModel(
             totalSteps = plan.steps.size,
             completed = false
         )
+    }
+
+    fun openCheckpointQuestionForCurrentStep() {
+        val st = _uiState.value
+        val step = st.currentStep ?: return
+        if (step.checkpointQuestion.isBlank()) return
+        revealJob?.cancel()
+        checkpointWaitJob?.cancel()
+        tts.stop()
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+        val totalUnits = totalBoardUnitsFor(step)
+        _uiState.update {
+            it.copy(
+                isPaused = true,
+                revealedBoardUnits = totalUnits,
+                interactionMode = ClassInteractionMode.CHECKPOINT_QUESTION,
+                studentInputText = "",
+                isEvaluatingInteraction = false,
+                checkpointEvaluation = null,
+                studentQuestionReply = null,
+                boardOverlay = null
+            )
+        }
+        speakTextIfEnabled(
+            messageId = "guided_class_checkpoint_${step.index}",
+            text = "Pregunta para comprobar esta parte: ${step.checkpointQuestion}"
+        )
+    }
+
+    fun openStudentQuestionPrompt(startVoiceImmediately: Boolean = false) {
+        val st = _uiState.value
+        if (st.currentStep == null) return
+        revealJob?.cancel()
+        checkpointWaitJob?.cancel()
+        tts.stop()
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+        _uiState.update {
+            it.copy(
+                isPaused = true,
+                interactionMode = ClassInteractionMode.STUDENT_QUESTION,
+                studentInputText = "",
+                isEvaluatingInteraction = false,
+                checkpointEvaluation = null,
+                studentQuestionReply = null,
+                boardOverlay = null
+            )
+        }
+        if (startVoiceImmediately) {
+            startVoiceListening()
+        }
+    }
+
+    fun updateStudentInputText(value: String) {
+        _uiState.update { it.copy(studentInputText = value) }
+    }
+
+    fun startVoiceListening() {
+        tts.stop()
+        voiceInput.startLiveListening(isOnline = isOnline.value)
+    }
+
+    fun stopVoiceListening() {
+        voiceInput.stopListeningAndFinalize()
+    }
+
+    fun repeatVoiceListening() {
+        tts.stop()
+        voiceInput.clearTranscript()
+        voiceInput.startLiveListening(isOnline = isOnline.value)
+    }
+
+    fun updateCapturedVoiceTranscript(edited: String) {
+        voiceInput.updateCapturedTranscript(edited)
+    }
+
+    fun clearVoiceTranscript() {
+        voiceInput.clearTranscript()
+    }
+
+    fun onMicPermissionDenied() {
+        voiceInput.setVoiceWarning(
+            "Permiso de micrófono denegado. Puedes escribir tu respuesta o pregunta por texto sin problema."
+        )
+    }
+
+    fun confirmVoiceTranscriptAndSubmit() {
+        val transcript = voiceState.value.capturedTranscript.trim()
+        if (transcript.isBlank()) return
+        voiceInput.clearTranscript()
+        submitCurrentInteractionText(transcript)
+    }
+
+    fun submitTypedInteraction() {
+        val text = _uiState.value.studentInputText.trim()
+        if (text.isBlank()) return
+        submitCurrentInteractionText(text)
+    }
+
+    private fun submitCurrentInteractionText(rawText: String) {
+        val st = _uiState.value
+        val plan = st.activePlan ?: return
+        val step = st.currentStep ?: return
+        val clean = rawText.trim()
+        if (clean.isEmpty() || st.isEvaluatingInteraction) return
+
+        tts.stop()
+        voiceInput.stopAll()
+        _uiState.update {
+            it.copy(
+                studentInputText = clean,
+                isEvaluatingInteraction = true
+            )
+        }
+
+        viewModelScope.launch {
+            val profanity = preferences.value.profanityIntensity
+            when (st.interactionMode) {
+                ClassInteractionMode.CHECKPOINT_QUESTION -> {
+                    val eval = generator.evaluateClassCheckpointAnswer(
+                        pdfId = plan.pdfId,
+                        topicName = plan.topicName,
+                        pdfTitle = plan.pdfTitle,
+                        step = step,
+                        studentAnswer = clean,
+                        profanityIntensity = profanity,
+                        isOnline = isOnline.value
+                    )
+
+                    val isCorrect = eval.verdict == ClassAnswerVerdict.CORRECT
+                    var rewardNotice: String? = null
+                    val nextCompleted = if (isCorrect) st.completedCheckpointSteps + step.index else st.completedCheckpointSteps
+                    var nextRewarded = st.rewardedCheckpointSteps
+
+                    if (isCorrect && step.index !in st.rewardedCheckpointSteps) {
+                        val updatedBalance = runCatching { container.preferences.addFish(1) }.getOrNull()
+                        if (updatedBalance != null && updatedBalance > 0) {
+                            nextRewarded = st.rewardedCheckpointSteps + step.index
+                            rewardNotice = "¡Bien contestado! +1 🐟 para Pingüinito (Total: $updatedBalance)"
+                        }
+                    }
+
+                    val overlay = if (!isCorrect) {
+                        ClassBoardOverlay(
+                            isCorrection = true,
+                            title = eval.boardCorrectionTitle.ifBlank { "Aclaración en el pizarrón" },
+                            summaryText = eval.boardCorrectionSummary,
+                            exampleText = eval.remedialExample,
+                            diagramType = eval.remedialDiagramType,
+                            diagramTitle = eval.remedialDiagramTitle,
+                            diagramNodes = eval.remedialDiagramNodes,
+                            tableHeaders = eval.remedialTableHeaders,
+                            tableRows = eval.remedialTableRows
+                        )
+                    } else null
+
+                    _uiState.update {
+                        it.copy(
+                            isEvaluatingInteraction = false,
+                            checkpointEvaluation = eval,
+                            boardOverlay = overlay,
+                            completedCheckpointSteps = nextCompleted,
+                            rewardedCheckpointSteps = nextRewarded,
+                            fishRewardNotice = rewardNotice ?: it.fishRewardNotice
+                        )
+                    }
+
+                    val spoken = buildString {
+                        append(eval.spokenFeedback)
+                        if (!isCorrect && eval.remedialExample.isNotBlank()) {
+                            append(" Ejemplo del material: ").append(eval.remedialExample)
+                        }
+                    }
+                    speakTextIfEnabled("guided_class_feedback_${step.index}", spoken)
+                }
+
+                ClassInteractionMode.STUDENT_QUESTION -> {
+                    val reply = generator.answerStudentClassQuestion(
+                        pdfId = plan.pdfId,
+                        topicName = plan.topicName,
+                        pdfTitle = plan.pdfTitle,
+                        currentStep = step,
+                        studentQuestion = clean,
+                        profanityIntensity = profanity,
+                        isOnline = isOnline.value
+                    )
+
+                    val overlay = ClassBoardOverlay(
+                        isCorrection = false,
+                        title = reply.boardNoteTitle.ifBlank { "Duda resuelta" },
+                        summaryText = if (reply.notInPdf) "Aviso: no aparece detalle completo en los PDFs." else "",
+                        exampleText = reply.boardExample,
+                        points = reply.boardNotePoints,
+                        diagramType = reply.diagramType,
+                        diagramTitle = reply.diagramTitle,
+                        diagramNodes = reply.diagramNodes
+                    )
+
+                    _uiState.update {
+                        it.copy(
+                            isEvaluatingInteraction = false,
+                            studentQuestionReply = reply,
+                            boardOverlay = overlay
+                        )
+                    }
+
+                    speakTextIfEnabled("guided_class_student_reply", reply.answerText)
+                }
+
+                ClassInteractionMode.NONE -> {
+                    _uiState.update { it.copy(isEvaluatingInteraction = false) }
+                }
+            }
+        }
+    }
+
+    fun retryCheckpointAnswer() {
+        tts.stop()
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+        _uiState.update {
+            it.copy(
+                studentInputText = "",
+                checkpointEvaluation = null,
+                boardOverlay = null
+            )
+        }
+    }
+
+    fun skipOrContinueAfterCheckpoint() {
+        val st = _uiState.value
+        val plan = st.activePlan ?: return
+        val step = st.currentStep ?: return
+        tts.stop()
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+
+        val updatedCompleted = st.completedCheckpointSteps + step.index
+        _uiState.update {
+            it.copy(
+                interactionMode = ClassInteractionMode.NONE,
+                isPaused = false,
+                studentInputText = "",
+                checkpointEvaluation = null,
+                boardOverlay = null,
+                completedCheckpointSteps = updatedCompleted
+            )
+        }
+        if (st.currentStepIndex >= plan.steps.lastIndex) {
+            nextStep()
+        } else {
+            enterStep(st.currentStepIndex + 1, autoSpeak = true)
+        }
+    }
+
+    fun resumeClassAfterStudentQuestion() {
+        val st = _uiState.value
+        val step = st.currentStep ?: return
+        tts.stop()
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+        _uiState.update {
+            it.copy(
+                interactionMode = ClassInteractionMode.NONE,
+                isPaused = false,
+                studentInputText = "",
+                studentQuestionReply = null,
+                boardOverlay = null
+            )
+        }
+        startBoardRevealFrom(step, st.revealedBoardUnits)
+    }
+
+    fun clearFishRewardNotice() {
+        _uiState.update { it.copy(fishRewardNotice = null) }
     }
 
     fun onExitClass() {
@@ -356,6 +703,9 @@ class GuidedClassViewModel(
 
         revealJob?.cancel()
         pageRenderJob?.cancel()
+        checkpointWaitJob?.cancel()
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
         tts.stop()
 
         progressStore.saveProgress(
@@ -374,7 +724,13 @@ class GuidedClassViewModel(
                 isPaused = false,
                 isClassCompleted = false,
                 currentPageBitmap = null,
-                isPageBitmapLoading = step.sourcePage1Based != null
+                isPageBitmapLoading = step.sourcePage1Based != null,
+                interactionMode = ClassInteractionMode.NONE,
+                studentInputText = "",
+                isEvaluatingInteraction = false,
+                checkpointEvaluation = null,
+                studentQuestionReply = null,
+                boardOverlay = null
             )
         }
 
@@ -399,9 +755,12 @@ class GuidedClassViewModel(
         }
     }
 
-    private fun startBoardRevealFrom(step: GuidedClassStep, startUnit: Int) {
-        val totalUnits = 2 + step.keyIdeas.size + step.formulasOrRules.size +
+    private fun totalBoardUnitsFor(step: GuidedClassStep): Int =
+        2 + step.keyIdeas.size + step.formulasOrRules.size +
             if (step.diagramType != GuidedClassDiagramType.NONE || step.hasVisualInPdf) 1 else 0
+
+    private fun startBoardRevealFrom(step: GuidedClassStep, startUnit: Int) {
+        val totalUnits = totalBoardUnitsFor(step)
         revealJob?.cancel()
         revealJob = viewModelScope.launch {
             var current = startUnit.coerceAtLeast(1)
@@ -411,21 +770,61 @@ class GuidedClassViewModel(
                 current++
                 _uiState.update { it.copy(revealedBoardUnits = current) }
             }
+            scheduleCheckpointAfterStepRevealIfNeeded(step)
+        }
+    }
+
+    private fun scheduleCheckpointAfterStepRevealIfNeeded(step: GuidedClassStep) {
+        if (step.checkpointQuestion.isBlank()) return
+        val st = _uiState.value
+        if (step.index in st.completedCheckpointSteps || st.interactionMode != ClassInteractionMode.NONE) {
+            return
+        }
+        checkpointWaitJob?.cancel()
+        checkpointWaitJob = viewModelScope.launch {
+            val stepSpeechId = "guided_class_step_${step.index}"
+            var waitedMs = 0L
+            while (isActive && ttsActiveMessageId.value == stepSpeechId && waitedMs < 45_000L) {
+                delay(250L)
+                waitedMs += 250L
+            }
+            delay(850L)
+            val current = _uiState.value
+            if (!current.isPaused &&
+                !current.isClassCompleted &&
+                current.currentStepIndex == step.index &&
+                current.interactionMode == ClassInteractionMode.NONE &&
+                step.index !in current.completedCheckpointSteps
+            ) {
+                openCheckpointQuestionForCurrentStep()
+            }
         }
     }
 
     private fun speakStepIfEnabled(step: GuidedClassStep, forceSpeakEvenIfMutedInUi: Boolean = false) {
-        val p = preferences.value
-        if (!p.ttsEnabled) return
-        if (_uiState.value.voiceMutedInClass && !forceSpeakEvenIfMutedInUi) return
-        container.penguinSoundManager.stop()
         val spokenText = buildString {
             append(step.title).append(". ")
             append(step.toshiroExplanation)
         }
-        tts.speak(
+        speakTextIfEnabled(
             messageId = "guided_class_step_${step.index}",
             text = spokenText,
+            forceSpeakEvenIfMutedInUi = forceSpeakEvenIfMutedInUi
+        )
+    }
+
+    private fun speakTextIfEnabled(
+        messageId: String,
+        text: String,
+        forceSpeakEvenIfMutedInUi: Boolean = false
+    ) {
+        val p = preferences.value
+        if (!p.ttsEnabled) return
+        if (_uiState.value.voiceMutedInClass && !forceSpeakEvenIfMutedInUi) return
+        container.penguinSoundManager.stop()
+        tts.speak(
+            messageId = messageId,
+            text = text,
             voiceProfile = TtsVoiceProfile.STRICT_TUTOR,
             userRate = p.ttsSpeechRate,
             isOnline = isOnline.value
@@ -435,12 +834,15 @@ class GuidedClassViewModel(
     private fun stopPlaybackAndAnimation() {
         revealJob?.cancel()
         pageRenderJob?.cancel()
+        checkpointWaitJob?.cancel()
+        voiceInput.stopAll()
         tts.stop()
     }
 
     override fun onCleared() {
         super.onCleared()
         stopPlaybackAndAnimation()
+        voiceInput.release()
     }
 
     companion object {

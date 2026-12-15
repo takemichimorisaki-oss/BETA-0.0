@@ -112,7 +112,7 @@ private fun SenseiPinguiApp(
     preferences: UserStudyPreferences
 ) {
     var currentTab by remember { mutableStateOf(AppTab.DOJO) }
-    var showGuidedClass by remember { mutableStateOf(false) }
+    var guidedClassTargetTopicIds by remember { mutableStateOf<Set<Long>?>(null) }
     var showPersonalitySheet by remember { mutableStateOf(false) }
     var showColorPaletteSheet by remember { mutableStateOf(false) }
     var showPenguinWardrobe by remember { mutableStateOf(false) }
@@ -321,7 +321,13 @@ private fun SenseiPinguiApp(
                                 },
                                 onDeleteError = viewModel::deleteErrorEntry,
                                 onDeleteAllErrors = viewModel::deleteAllErrors,
-                                onOpenGuidedClass = { showGuidedClass = true },
+                                onOpenGuidedClass = { topicId ->
+                                    guidedClassTargetTopicIds = if (topicId != null) {
+                                        setOf(topicId)
+                                    } else {
+                                        selectedTopicIds
+                                    }
+                                },
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -436,25 +442,25 @@ private fun SenseiPinguiApp(
             }
             }
 
-            if (showGuidedClass) {
+            guidedClassTargetTopicIds?.let { targetTopicIds ->
                 GuidedClassHost(
                     appContainer = appContainer,
-                    initialSelectedTopicIds = selectedTopicIds,
+                    initialSelectedTopicIds = targetTopicIds,
                     onLaunchOralExam = { topicId ->
-                        showGuidedClass = false
+                        guidedClassTargetTopicIds = null
                         viewModel.startStudySession(StudyMode.LIVE_ORAL_EXAM, overrideTopicIds = setOf(topicId))
                         currentTab = AppTab.STUDY
                     },
                     onLaunchActiveStudy = { topicId ->
-                        showGuidedClass = false
+                        guidedClassTargetTopicIds = null
                         viewModel.startStudySession(StudyMode.ACTIVE_STUDY, overrideTopicIds = setOf(topicId))
                         currentTab = AppTab.STUDY
                     },
                     onOpenLibrary = {
-                        showGuidedClass = false
+                        guidedClassTargetTopicIds = null
                         currentTab = AppTab.LIBRARY
                     },
-                    onExit = { showGuidedClass = false }
+                    onExit = { guidedClassTargetTopicIds = null }
                 )
             }
         }

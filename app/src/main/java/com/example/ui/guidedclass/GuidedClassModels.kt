@@ -36,7 +36,9 @@ data class GuidedClassStep(
     val tableRows: List<GuidedClassTableRow> = emptyList(),
     val sourcePage1Based: Int? = null,
     val hasVisualInPdf: Boolean = false,
-    val toshiroExplanation: String
+    val toshiroExplanation: String,
+    val checkpointQuestion: String = "",
+    val expectedAnswerHint: String = ""
 )
 
 data class GuidedClassPlan(
@@ -74,4 +76,57 @@ data class GuidedClassTopicItem(
     val description: String,
     val pdfs: List<GuidedClassPdfItem>,
     val lastUsedPdfId: Long?
+)
+
+enum class ClassInteractionMode {
+    NONE,
+    CHECKPOINT_QUESTION,
+    STUDENT_QUESTION
+}
+
+enum class ClassAnswerVerdict {
+    CORRECT,
+    PARTIAL,
+    INCORRECT
+}
+
+data class ClassBoardOverlay(
+    val isCorrection: Boolean,
+    val title: String,
+    val summaryText: String,
+    val exampleText: String = "",
+    val points: List<String> = emptyList(),
+    val diagramType: GuidedClassDiagramType = GuidedClassDiagramType.NONE,
+    val diagramTitle: String = "",
+    val diagramNodes: List<GuidedClassDiagramNode> = emptyList(),
+    val tableHeaders: Pair<String, String> = "Concepto" to "Detalle",
+    val tableRows: List<GuidedClassTableRow> = emptyList()
+)
+
+data class GuidedClassAnswerEvaluation(
+    val verdict: ClassAnswerVerdict,
+    val spokenFeedback: String,
+    val boardCorrectionTitle: String = "",
+    val boardCorrectionSummary: String = "",
+    val remedialExample: String = "",
+    val remedialDiagramType: GuidedClassDiagramType = GuidedClassDiagramType.NONE,
+    val remedialDiagramTitle: String = "",
+    val remedialDiagramNodes: List<GuidedClassDiagramNode> = emptyList(),
+    val remedialTableHeaders: Pair<String, String> = "Tu respuesta" to "Según el PDF",
+    val remedialTableRows: List<GuidedClassTableRow> = emptyList(),
+    val usedOfflineFallback: Boolean = false,
+    val noticeBanner: String? = null
+)
+
+data class GuidedClassStudentQuestionReply(
+    val answerText: String,
+    val boardNoteTitle: String = "",
+    val boardNotePoints: List<String> = emptyList(),
+    val boardExample: String = "",
+    val diagramType: GuidedClassDiagramType = GuidedClassDiagramType.NONE,
+    val diagramTitle: String = "",
+    val diagramNodes: List<GuidedClassDiagramNode> = emptyList(),
+    val notInPdf: Boolean = false,
+    val usedOfflineFallback: Boolean = false,
+    val noticeBanner: String? = null
 )
