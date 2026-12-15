@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -118,6 +119,7 @@ fun DojoHomeScreen(
     onRepeatError: (ErrorHistoryEntity) -> Unit,
     onDeleteError: (Long) -> Unit,
     onDeleteAllErrors: () -> Unit,
+    onOpenGuidedClass: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -545,6 +547,17 @@ fun DojoHomeScreen(
                         onSelectAll = onSelectAllTopics,
                         onAddNewTopicClick = onOpenNewTopicDialog
                     )
+                    if (topics.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        FilledTonalButton(
+                            onClick = onOpenGuidedClass,
+                            modifier = Modifier.fillMaxWidth().testTag("open_guided_class_button")
+                        ) {
+                            Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Dar la clase")
+                        }
+                    }
                 }
             }
         }

@@ -57,6 +57,7 @@ import com.example.ui.components.OfflineCapabilitiesDialog
 import com.example.ui.components.PenguinMascotActions
 import com.example.ui.components.PenguinWardrobeSheet
 import com.example.ui.components.PersonalityAndVoiceSheet
+import com.example.ui.guidedclass.GuidedClassHost
 import com.example.ui.screens.BackupAndSettingsScreen
 import com.example.ui.screens.DojoHomeScreen
 import com.example.ui.screens.PdfVaultScreen
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     SenseiPinguiApp(
+                        appContainer = appContainer,
                         viewModel = viewModel,
                         preferences = preferences
                     )
@@ -105,10 +107,12 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SenseiPinguiApp(
+    appContainer: AppContainer,
     viewModel: SenseiViewModel,
     preferences: UserStudyPreferences
 ) {
     var currentTab by remember { mutableStateOf(AppTab.DOJO) }
+    var showGuidedClass by remember { mutableStateOf(false) }
     var showPersonalitySheet by remember { mutableStateOf(false) }
     var showColorPaletteSheet by remember { mutableStateOf(false) }
     var showPenguinWardrobe by remember { mutableStateOf(false) }
@@ -317,6 +321,7 @@ private fun SenseiPinguiApp(
                                 },
                                 onDeleteError = viewModel::deleteErrorEntry,
                                 onDeleteAllErrors = viewModel::deleteAllErrors,
+                                onOpenGuidedClass = { showGuidedClass = true },
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -429,6 +434,28 @@ private fun SenseiPinguiApp(
                     }
                 }
             }
+            }
+
+            if (showGuidedClass) {
+                GuidedClassHost(
+                    appContainer = appContainer,
+                    initialSelectedTopicIds = selectedTopicIds,
+                    onLaunchOralExam = { topicId ->
+                        showGuidedClass = false
+                        viewModel.startStudySession(StudyMode.LIVE_ORAL_EXAM, overrideTopicIds = setOf(topicId))
+                        currentTab = AppTab.STUDY
+                    },
+                    onLaunchActiveStudy = { topicId ->
+                        showGuidedClass = false
+                        viewModel.startStudySession(StudyMode.ACTIVE_STUDY, overrideTopicIds = setOf(topicId))
+                        currentTab = AppTab.STUDY
+                    },
+                    onOpenLibrary = {
+                        showGuidedClass = false
+                        currentTab = AppTab.LIBRARY
+                    },
+                    onExit = { showGuidedClass = false }
+                )
             }
         }
     }
