@@ -50,6 +50,9 @@ class PdfIndexingWorker(
         val useAiIndexing = inputData.getBoolean(KEY_USE_AI, true)
         val includeFailedBatches = inputData.getBoolean(KEY_INCLUDE_FAILED_BATCHES, false)
         val onlyFailedBatches = inputData.getBoolean(KEY_ONLY_FAILED_BATCHES, false)
+        val generateConceptMap = inputData.getBoolean(KEY_GENERATE_CONCEPT_MAP, false)
+        val onlyConceptMap = inputData.getBoolean(KEY_ONLY_CONCEPT_MAP, false)
+        val onlyFailedConceptSections = inputData.getBoolean(KEY_ONLY_FAILED_CONCEPT_SECTIONS, false)
 
         val container = AppContainer.getInstance(applicationContext)
         container.networkMonitor.refresh()
@@ -133,75 +136,146 @@ class PdfIndexingWorker(
                     )
                 )
 
-                val runResult = container.pdfVault.processPdfBatches(
-                    pdfId = pdfId,
-                    startFromBatch = startBatch,
-                    useAiIndexing = useAiIndexing,
-                    isOnline = container.networkMonitor.isOnline.value,
-                    includeFailedBatches = includeFailedBatches,
-                    onlyFailedBatches = onlyFailedBatches,
-                    onProgress = { progress ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastNotificationUpdateMs >= 450L || progress.currentBatch >= progress.totalBatches) {
-                            lastNotificationUpdateMs = now
-                            runCatching {
-                                setForeground(
-                                    createForegroundInfo(
-                                        title = "Indexando $docHeader",
-                                        text = progress.message,
-                                        currentProgress = progress.currentBatch.coerceIn(0, progress.totalBatches.coerceAtLeast(1)),
-                                        maxProgress = progress.totalBatches.coerceAtLeast(1),
-                                        indeterminate = progress.isRetrying
+                val batchOutcome = if (!onlyConceptMap) {
+                    val runResult = container.pdfVault.processPdfBatches(
+                        pdfId = pdfId,
+                        startFromBatch = startBatch,
+                        useAiIndexing = useAiIndexing,
+                        isOnline = container.networkMonitor.isOnline.value,
+                        includeFailedBatches = includeFailedBatches,
+                        onlyFailedBatches = onlyFailedBatches,
+                        onProgress = { progress ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotificationUpdateMs >= 450L || progress.currentBatch >= progress.totalBatches) {
+                                lastNotificationUpdateMs = now
+                                runCatching {
+                                    setForeground(
+                                        createForegroundInfo(
+                                            title = "Indexando $docHeader",
+                                            text = progress.message,
+                                            currentProgress = progress.currentBatch.coerceIn(0, progress.totalBatches.coerceAtLeast(1)),
+                                            maxProgress = progress.totalBatches.coerceAtLeast(1),
+                                            indeterminate = progress.isRetrying
+                                        )
                                     )
+                                }
+                                runCatching {
+                                    setProgress(
+                                        workDataOf(
+                                            KEY_ACTIVE_PDF_ID to pdfId,
+                                            KEY_ACTIVE_TITLE to pdf.title,
+                                            KEY_CURRENT_BATCH to progress.currentBatch,
+                                            KEY_TOTAL_BATCHES to progress.totalBatches,
+                                            KEY_STATUS_MESSAGE to progress.message
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    lastOutcomeMessage = runResult.message
+                    when (runResult.outcome) {
+                        PdfBatchOutcome.COMPLETED -> completedPdfs++
+                        PdfBatchOutcome.LOCAL_ONLY -> localOnlyPdfs++
+                        PdfBatchOutcome.PARTIAL_WITH_ERRORS,
+                        PdfBatchOutcome.PAUSED,
+                        PdfBatchOutcome.ERROR -> pausedOrFailedPdfs++
+                        PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED -> {
+                            pausedOrFailedPdfs++
+                            container.preferences.setDailyQuotaBlock(
+                                resetAtMs = runResult.dailyResetAtMs,
+                                resetLabel = runResult.dailyResetLabel
+                            )
+                            val pausedRemainingMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${runResult.dailyResetLabel}."
+                            for (remIndex in (index + 1) until targetPairs.size) {
+                                val remId = targetPairs[remIndex].first
+                                val remPdf = container.dao.getPdfById(remId) ?: continue
+                                if (remPdf.status != com.example.model.PdfStatus.INDEXED.id) {
+                                    container.dao.updatePdf(
+                                        remPdf.copy(
+                                            status = com.example.model.PdfStatus.PAUSED_RETRY.id,
+                                            statusMessage = pausedRemainingMsg,
+                                            lastUpdatedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                    pausedOrFailedPdfs++
+                                }
+                            }
+                            if (runResult.dailyResetAtMs > 0L) {
+                                PdfIndexingWorkScheduler.scheduleAutoResumeAt(
+                                    context = applicationContext,
+                                    resetAtMs = runResult.dailyResetAtMs
                                 )
                             }
-                            runCatching {
-                                setProgress(
-                                    workDataOf(
-                                        KEY_ACTIVE_PDF_ID to pdfId,
-                                        KEY_ACTIVE_TITLE to pdf.title,
-                                        KEY_CURRENT_BATCH to progress.currentBatch,
-                                        KEY_TOTAL_BATCHES to progress.totalBatches,
-                                        KEY_STATUS_MESSAGE to progress.message
-                                    )
-                                )
-                            }
+                            break
                         }
                     }
-                )
+                    runResult.outcome
+                } else {
+                    PdfBatchOutcome.COMPLETED
+                }
 
-                lastOutcomeMessage = runResult.message
-                when (runResult.outcome) {
-                    PdfBatchOutcome.COMPLETED -> completedPdfs++
-                    PdfBatchOutcome.LOCAL_ONLY -> localOnlyPdfs++
-                    PdfBatchOutcome.PARTIAL_WITH_ERRORS,
-                    PdfBatchOutcome.PAUSED,
-                    PdfBatchOutcome.ERROR -> pausedOrFailedPdfs++
-                    PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED -> {
-                        pausedOrFailedPdfs++
-                        container.preferences.setDailyQuotaBlock(
-                            resetAtMs = runResult.dailyResetAtMs,
-                            resetLabel = runResult.dailyResetLabel
-                        )
-                        val pausedRemainingMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${runResult.dailyResetLabel}."
-                        for (remIndex in (index + 1) until targetPairs.size) {
-                            val remId = targetPairs[remIndex].first
-                            val remPdf = container.dao.getPdfById(remId) ?: continue
-                            if (remPdf.status != com.example.model.PdfStatus.INDEXED.id) {
-                                container.dao.updatePdf(
-                                    remPdf.copy(
-                                        status = com.example.model.PdfStatus.PAUSED_RETRY.id,
-                                        statusMessage = pausedRemainingMsg,
-                                        lastUpdatedAt = System.currentTimeMillis()
+                val shouldRunConceptMap = (onlyConceptMap || (generateConceptMap && useAiIndexing)) &&
+                    batchOutcome != PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED &&
+                    batchOutcome != PdfBatchOutcome.LOCAL_ONLY &&
+                    !container.conceptMapGenerator.isPaused(pdfId)
+
+                if (shouldRunConceptMap) {
+                    val mapResult = container.conceptMapGenerator.generateConceptMapForPdf(
+                        pdfId = pdfId,
+                        isOnline = container.networkMonitor.isOnline.value,
+                        onlyFailedSections = onlyFailedConceptSections,
+                        onProgress = { mapProg ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotificationUpdateMs >= 450L || mapProg.completedSections >= mapProg.totalSections) {
+                                lastNotificationUpdateMs = now
+                                runCatching {
+                                    setForeground(
+                                        createForegroundInfo(
+                                            title = "Mapa de conceptos: $docHeader",
+                                            text = mapProg.message,
+                                            currentProgress = mapProg.completedSections.coerceIn(0, mapProg.totalSections.coerceAtLeast(1)),
+                                            maxProgress = mapProg.totalSections.coerceAtLeast(1),
+                                            indeterminate = mapProg.isRetrying
+                                        )
                                     )
-                                )
-                                pausedOrFailedPdfs++
+                                }
                             }
                         }
-                        if (runResult.dailyResetAtMs > 0L) {
+                    )
+                    if (onlyConceptMap) {
+                        lastOutcomeMessage = mapResult.message
+                        when (mapResult.outcome) {
+                            ConceptMapRunOutcome.COMPLETED,
+                            ConceptMapRunOutcome.NO_TEXT_ONLY -> completedPdfs++
+                            ConceptMapRunOutcome.PAUSED,
+                            ConceptMapRunOutcome.OFFLINE,
+                            ConceptMapRunOutcome.PARTIAL_WITH_ERRORS,
+                            ConceptMapRunOutcome.ERROR -> pausedOrFailedPdfs++
+                            ConceptMapRunOutcome.DAILY_QUOTA_EXHAUSTED -> {
+                                pausedOrFailedPdfs++
+                                container.preferences.setDailyQuotaBlock(
+                                    resetAtMs = mapResult.dailyResetAtMs,
+                                    resetLabel = mapResult.dailyResetLabel
+                                )
+                                if (mapResult.dailyResetAtMs > 0L) {
+                                    PdfIndexingWorkScheduler.scheduleAutoResumeAt(
+                                        context = applicationContext,
+                                        resetAtMs = mapResult.dailyResetAtMs
+                                    )
+                                }
+                                break
+                            }
+                        }
+                    } else if (mapResult.outcome == ConceptMapRunOutcome.DAILY_QUOTA_EXHAUSTED) {
+                        container.preferences.setDailyQuotaBlock(
+                            resetAtMs = mapResult.dailyResetAtMs,
+                            resetLabel = mapResult.dailyResetLabel
+                        )
+                        if (mapResult.dailyResetAtMs > 0L) {
                             PdfIndexingWorkScheduler.scheduleAutoResumeAt(
                                 context = applicationContext,
-                                resetAtMs = runResult.dailyResetAtMs
+                                resetAtMs = mapResult.dailyResetAtMs
                             )
                         }
                         break
@@ -327,6 +401,9 @@ class PdfIndexingWorker(
         const val KEY_USE_AI = "use_ai"
         const val KEY_INCLUDE_FAILED_BATCHES = "include_failed_batches"
         const val KEY_ONLY_FAILED_BATCHES = "only_failed_batches"
+        const val KEY_GENERATE_CONCEPT_MAP = "generate_concept_map"
+        const val KEY_ONLY_CONCEPT_MAP = "only_concept_map"
+        const val KEY_ONLY_FAILED_CONCEPT_SECTIONS = "only_failed_concept_sections"
         const val KEY_AUTO_RESUME_PAUSED = "auto_resume_paused"
         const val KEY_ACTIVE_PDF_ID = "active_pdf_id"
         const val KEY_ACTIVE_TITLE = "active_title"
@@ -365,7 +442,8 @@ object PdfIndexingWorkScheduler {
         pdfIds: LongArray,
         startBatches: IntArray,
         useAiIndexing: Boolean,
-        includeFailedBatches: Boolean = false
+        includeFailedBatches: Boolean = false,
+        generateConceptMap: Boolean = false
     ) {
         if (pdfIds.isEmpty()) return
         val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
@@ -374,7 +452,8 @@ object PdfIndexingWorkScheduler {
                     PdfIndexingWorker.KEY_PDF_IDS to pdfIds,
                     PdfIndexingWorker.KEY_START_BATCHES to startBatches,
                     PdfIndexingWorker.KEY_USE_AI to useAiIndexing,
-                    PdfIndexingWorker.KEY_INCLUDE_FAILED_BATCHES to includeFailedBatches
+                    PdfIndexingWorker.KEY_INCLUDE_FAILED_BATCHES to includeFailedBatches,
+                    PdfIndexingWorker.KEY_GENERATE_CONCEPT_MAP to generateConceptMap
                 )
             )
             .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)
@@ -393,15 +472,44 @@ object PdfIndexingWorkScheduler {
         pdfId: Long,
         startFromBatch: Int,
         useAiIndexing: Boolean,
-        includeFailedBatches: Boolean = false
+        includeFailedBatches: Boolean = false,
+        generateConceptMap: Boolean = false
     ) {
         enqueueBatch(
             context = context,
             pdfIds = longArrayOf(pdfId),
             startBatches = intArrayOf(startFromBatch),
             useAiIndexing = useAiIndexing,
-            includeFailedBatches = includeFailedBatches
+            includeFailedBatches = includeFailedBatches,
+            generateConceptMap = generateConceptMap
         )
+    }
+
+    fun enqueueConceptMapForPdf(
+        context: Context,
+        pdfId: Long,
+        onlyFailedSections: Boolean = false
+    ) {
+        val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
+            .setInputData(
+                workDataOf(
+                    PdfIndexingWorker.KEY_PDF_IDS to longArrayOf(pdfId),
+                    PdfIndexingWorker.KEY_START_BATCHES to intArrayOf(0),
+                    PdfIndexingWorker.KEY_USE_AI to true,
+                    PdfIndexingWorker.KEY_GENERATE_CONCEPT_MAP to true,
+                    PdfIndexingWorker.KEY_ONLY_CONCEPT_MAP to true,
+                    PdfIndexingWorker.KEY_ONLY_FAILED_CONCEPT_SECTIONS to onlyFailedSections
+                )
+            )
+            .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(
+                PdfIndexingWorker.UNIQUE_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                request
+            )
     }
 
     fun enqueueRetryFailedBatches(

@@ -9,6 +9,8 @@ import com.example.data.backup.BackupManager
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SenseiDao
 import com.example.data.local.SenseiDatabase
+import com.example.data.pdf.ConceptMapGenerator
+import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfVaultManager
 import com.example.data.tts.SenseiTtsManager
 import com.example.data.util.NetworkMonitor
@@ -24,6 +26,8 @@ class AppContainer(context: Context) {
     val aiService: SenseiAiService by lazy { SenseiAiService(appContext, rateLimiterQueue) }
     val liveOralExamManager: LiveOralExamManager by lazy { LiveOralExamManager(appContext, aiService) }
     val pdfVault: PdfVaultManager by lazy { PdfVaultManager(appContext, dao, aiService) }
+    val conceptMapGenerator: ConceptMapGenerator by lazy { ConceptMapGenerator(appContext, dao, aiService) }
+    val contextRetriever: PdfContextRetriever by lazy { PdfContextRetriever(dao) }
     val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext) }
     val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager(appContext) }
     val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }

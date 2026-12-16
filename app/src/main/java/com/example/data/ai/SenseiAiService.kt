@@ -2,8 +2,11 @@ package com.example.data.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.example.data.local.ConceptImportance
+import com.example.data.local.ConceptType
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.util.AppDiagnosticLogger
+import com.example.data.util.TruncatedJsonRepair
 import com.example.model.AiPersonality
 import com.example.model.ComparisonItem
 import com.example.model.DiagramNode
@@ -88,6 +91,20 @@ data class GeneratedQuestionDraft(
     val correctAnswer: String,
     val keyConcept: String,
     val sourceHint: String
+)
+
+data class ConceptDraft(
+    val conceptKey: String,
+    val conceptName: String,
+    val conceptType: String,
+    val pages: List<Int>,
+    val sourceExcerpt: String,
+    val importance: String,
+    val relatedConcepts: List<String>
+)
+
+data class ConceptMapSectionAiResult(
+    val concepts: List<ConceptDraft>
 )
 
 data class TutorChatReply(
@@ -248,11 +265,52 @@ class SenseiAiService(
         )
     }
 
+    private val conceptMapSchema = Schema.obj(
+        properties = mapOf(
+            "concepts" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "id" to Schema.string("Identificador corto único en la sección, ej. 'c_p12_01'"),
+                        "concepto" to Schema.string("Nombre claro y preciso del concepto, término, estructura o regla"),
+                        "tipo" to Schema.enumeration(
+                            listOf(
+                                "DEFINICION",
+                                "CLASIFICACION",
+                                "DATO_NUMERICO",
+                                "ESTRUCTURA_ANATOMICA",
+                                "PROCESO",
+                                "RELACION",
+                                "APLICACION_CLINICA"
+                            )
+                        ),
+                        "paginas" to Schema.array(
+                            Schema.integer(),
+                            "Lista de números de página 1-based exactos dentro de esta sección donde aparece"
+                        ),
+                        "textoFuente" to Schema.string("Cita breve literal o evidencia textual exacta sacada del PDF (1-2 frases)"),
+                        "importancia" to Schema.enumeration(listOf("ALTA", "MEDIA", "BAJA")),
+                        "relaciones" to Schema.array(
+                            Schema.string(),
+                            "Nombres cortos de otros conceptos del documento relacionados con este"
+                        )
+                    )
+                ),
+                description = "Lista exhaustiva de TODOS los conceptos, definiciones, clasificaciones, cifras, estructuras, procesos, relaciones y aplicaciones clínicas de estas páginas sin omitir contenido"
+            )
+        )
+    )
+
     private val primaryBatchModel by lazy {
         createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, batchSchema, maxTokens = 8192)
     }
     private val fallbackBatchModel by lazy {
         createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, batchSchema, maxTokens = 8192)
+    }
+    private val primaryConceptMapModel by lazy {
+        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, conceptMapSchema, maxTokens = 8192)
+    }
+    private val fallbackConceptMapModel by lazy {
+        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, conceptMapSchema, maxTokens = 8192)
     }
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
@@ -634,6 +692,188 @@ class SenseiAiService(
         return BatchAiResult(chapterTitle, summary, questions)
     }
 
+    suspend fun extractConceptMapSectionWithRetry(
+        pdfTitle: String,
+        sectionIndex: Int,
+        totalSections: Int,
+        startPage: Int,
+        endPage: Int,
+        sectionTextWithPageMarkers: String,
+        topicNames: List<String>,
+        onRetryStatus: suspend (attempt: Int, maxAttempts: Int, message: String) -> Unit = { _, _, _ -> }
+    ): Result<ConceptMapSectionAiResult> {
+        val maxAttempts = 3
+        var lastError: Throwable? = null
+        val sanitizedText = sectionTextWithPageMarkers
+            .filter { ch -> ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch)) }
+            .trim()
+
+        if (sanitizedText.length < 25) {
+            return Result.success(ConceptMapSectionAiResult(emptyList()))
+        }
+
+        for (attempt in 1..maxAttempts) {
+            try {
+                AppDiagnosticLogger.info(
+                    TAG,
+                    "Mapa conceptos Flash-Lite sección ${sectionIndex + 1}/$totalSections de '$pdfTitle' (págs. $startPage-$endPage, chars=${sanitizedText.length}, intento=$attempt/$maxAttempts)"
+                )
+                val promptContent: Content = content {
+                    text(
+                        """
+                        Eres un especialista académico y clínico encargado de construir el MAPA EXHAUSTIVO DE CONCEPTOS del documento "$pdfTitle" (sección ${sectionIndex + 1}/$totalSections, páginas $startPage a $endPage).
+                        Temas asociados: ${topicNames.joinToString(", ").ifBlank { "General" }}.
+
+                        REGLAS ESTRICTAS DE COBERTURA Y FIDELIDAD:
+                        1. Extrae TODOS los conceptos relevantes de estas páginas (definiciones, clasificaciones, datos numéricos/medidas, estructuras anatómicas, procesos/mecanismos, relaciones causa-efecto y aplicaciones clínicas) SIN omitir contenido ni resumir demasiado.
+                        2. Cita SIEMPRE el número exacto de página en `paginas` (entre $startPage y $endPage).
+                        3. En `textoFuente`, transcribe brevemente la frase o dato literal del texto entregado (prohibido inventar datos externos).
+                        4. Usa `id` único con formato 'c_p<pagina>_<orden>' y clasifica `tipo` e `importancia` (ALTA/MEDIA/BAJA).
+                        5. Responde estrictamente en español siguiendo el esquema JSON.
+
+                        Texto original por páginas ($startPage–$endPage):
+                        ${sanitizedText.take(14_000)}
+                        """.trimIndent()
+                    )
+                }
+
+                val jsonString = runWithFallback(
+                    primary = primaryConceptMapModel,
+                    fallback = fallbackConceptMapModel,
+                    operationName = "Mapa $startPage-$endPage ($pdfTitle)",
+                    priority = GeminiRequestPriority.BACKGROUND,
+                    onWaitingStatus = { waitMsg ->
+                        onRetryStatus(attempt, maxAttempts, waitMsg)
+                    }
+                ) { model ->
+                    val sb = StringBuilder()
+                    model.generateContentStream(promptContent).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) sb.append(delta)
+                    }
+                    sb.toString()
+                }
+
+                if (jsonString.isBlank()) {
+                    throw IllegalStateException("El modelo devolvió un mapa vacío para págs. $startPage–$endPage.")
+                }
+
+                val parsed = parseConceptMapSectionJson(jsonString, startPage, endPage, sectionIndex)
+                AppDiagnosticLogger.info(
+                    TAG,
+                    "Sección mapa ${sectionIndex + 1}/$totalSections (págs. $startPage-$endPage) completada con ${parsed.concepts.size} conceptos."
+                )
+                return Result.success(parsed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DailyQuotaExhaustedException) {
+                return Result.failure(e)
+            } catch (e: Exception) {
+                lastError = e
+                AppDiagnosticLogger.error(
+                    TAG,
+                    "Fallo mapa sección ${sectionIndex + 1}/$totalSections págs. $startPage-$endPage (intento $attempt/$maxAttempts)",
+                    e
+                )
+                if (!isTransientAiFailure(e) || attempt >= maxAttempts) {
+                    break
+                }
+                val baseDelay = 1_500L * (1L shl (attempt - 1))
+                val jitter = kotlin.random.Random.nextLong(200L, 650L)
+                val waitMs = (baseDelay + jitter).coerceAtMost(GeminiRateLimiterQueue.MAX_BACKOFF_MS)
+                val waitSec = ((waitMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                onRetryStatus(
+                    attempt,
+                    maxAttempts,
+                    "Reintento $attempt/$maxAttempts en mapa págs. $startPage-$endPage en $waitSec s..."
+                )
+                delay(waitMs)
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("No se pudo extraer el mapa de págs. $startPage-$endPage."))
+    }
+
+    internal fun parseConceptMapSectionJson(
+        rawJson: String,
+        startPage: Int,
+        endPage: Int,
+        sectionIndex: Int
+    ): ConceptMapSectionAiResult {
+        val obj = TruncatedJsonRepair.repairAndParseObject(
+            rawJson = rawJson,
+            requiredArrayKey = "concepts",
+            itemValidator = { item ->
+                val hasName = item.optString("concepto").isNotBlank() || item.optString("conceptName").isNotBlank()
+                val hasExcerpt = item.optString("textoFuente").isNotBlank() || item.optString("sourceExcerpt").isNotBlank()
+                val hasPages = (item.optJSONArray("paginas")?.length() ?: 0) > 0 ||
+                    (item.optJSONArray("pages")?.length() ?: 0) > 0
+                hasName && (hasExcerpt || hasPages)
+            }
+        ) ?: throw org.json.JSONException("JSON de mapa de conceptos inválido o truncado en págs. $startPage-$endPage.")
+
+        val arr = obj.optJSONArray("concepts") ?: JSONArray()
+        val seenKeys = HashSet<String>()
+        val concepts = buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val name = item.optString("concepto")
+                    .ifBlank { item.optString("conceptName") }
+                    .trim()
+                if (name.isBlank()) continue
+
+                val pagesArr = item.optJSONArray("paginas") ?: item.optJSONArray("pages") ?: JSONArray()
+                val rawPages = buildList {
+                    for (pIdx in 0 until pagesArr.length()) {
+                        val p = pagesArr.optInt(pIdx, -1)
+                        if (p > 0) add(p.coerceIn(startPage, endPage.coerceAtLeast(startPage)))
+                    }
+                }.distinct().sorted().ifEmpty { listOf(startPage) }
+
+                val rawKey = item.optString("id")
+                    .ifBlank { item.optString("conceptKey") }
+                    .trim()
+                    .ifBlank { "c_p${rawPages.first()}_s${sectionIndex}_${i + 1}" }
+                var uniqueKey = rawKey
+                var suffix = 2
+                while (!seenKeys.add(uniqueKey)) {
+                    uniqueKey = "${rawKey}_$suffix"
+                    suffix++
+                }
+
+                val tipo = ConceptType.fromRaw(
+                    item.optString("tipo").ifBlank { item.optString("conceptType") }
+                ).id
+                val importancia = ConceptImportance.fromRaw(
+                    item.optString("importancia").ifBlank { item.optString("importance") }
+                ).id
+                val excerpt = item.optString("textoFuente")
+                    .ifBlank { item.optString("sourceExcerpt") }
+                    .trim()
+                    .ifBlank { name }
+                    .take(500)
+
+                val relArr = item.optJSONArray("relaciones") ?: item.optJSONArray("relatedConcepts") ?: JSONArray()
+                val relations = (0 until relArr.length())
+                    .mapNotNull { relArr.optString(it).trim().takeIf(String::isNotEmpty) }
+                    .distinct()
+                    .take(8)
+
+                add(
+                    ConceptDraft(
+                        conceptKey = uniqueKey,
+                        conceptName = name.take(180),
+                        conceptType = tipo,
+                        pages = rawPages,
+                        sourceExcerpt = excerpt,
+                        importance = importancia,
+                        relatedConcepts = relations
+                    )
+                )
+            }
+        }
+        return ConceptMapSectionAiResult(concepts)
+    }
+
     suspend fun evaluateAnswer(
         question: StudyQuestionEntity,
         userAnswer: String,
@@ -675,7 +915,7 @@ class SenseiAiService(
             Pregunta: ${question.questionText}
             Concepto clave esperado: ${question.keyConcept}
             Respuesta de referencia: ${question.correctAnswer}
-            Contexto del PDF del estudiante: ${chunkContext.take(3500).ifBlank { "No hay fragmento adicional; evalúa con base en la respuesta de referencia e indica si falta contexto." }}
+            Contexto del PDF del estudiante: ${chunkContext.take(9000).ifBlank { "No hay fragmento adicional; evalúa con base en la respuesta de referencia e indica si falta contexto." }}
             
             Respuesta del estudiante: "$userAnswer"
         """.trimIndent()
@@ -749,7 +989,7 @@ class SenseiAiService(
             $historyBlock
             
             Fragmentos reales de los PDFs del estudiante:
-            ${pdfContextText.take(9000).ifBlank { "(El estudiante aún no tiene texto indexado de PDFs en los temas elegidos. Avisa que falta material cargado en sus PDFs.)" }}
+            ${pdfContextText.take(24_000).ifBlank { "(El estudiante aún no tiene texto indexado de PDFs en los temas elegidos. Avisa que falta material cargado en sus PDFs.)" }}
             
             Mensaje actual del estudiante:
             "$userMessage"

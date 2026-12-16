@@ -160,6 +160,13 @@ private fun SenseiPinguiApp(
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
     val exportPreview by viewModel.exportPreview.collectAsStateWithLifecycle()
+    val activeTopicsCoverage by viewModel.activeTopicsCoverageSummary.collectAsStateWithLifecycle()
+    val topicCoverageSummaries by viewModel.topicCoverageSummaries.collectAsStateWithLifecycle()
+    val libraryCoverageSummary by viewModel.libraryCoverageSummary.collectAsStateWithLifecycle()
+    val pdfCoverageSummaries by viewModel.pdfCoverageSummaries.collectAsStateWithLifecycle()
+    val conceptMapSectionStatsByPdf by viewModel.conceptMapSectionStatsByPdf.collectAsStateWithLifecycle()
+    val activeConceptMapProgress by viewModel.activeConceptMapProgress.collectAsStateWithLifecycle()
+    val conceptsByPdf by viewModel.conceptsByPdf.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(bannerMessage) {
@@ -359,6 +366,8 @@ private fun SenseiPinguiApp(
                                 onOpenGuidedClass = { topicId, tutor ->
                                     guidedClassLaunchArgs = topicId to tutor
                                 },
+                                activeTopicsCoverage = activeTopicsCoverage,
+                                topicCoverageSummaries = topicCoverageSummaries,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -385,6 +394,14 @@ private fun SenseiPinguiApp(
                                 quotaSnapshot = quotaSnapshot,
                                 failedBatchCountsByPdf = failedBatchCountsByPdf,
                                 onRetryFailedBatches = viewModel::retryFailedBatches,
+                                libraryCoverageSummary = libraryCoverageSummary,
+                                pdfCoverageSummaries = pdfCoverageSummaries,
+                                conceptMapSectionStatsByPdf = conceptMapSectionStatsByPdf,
+                                activeConceptMapProgress = activeConceptMapProgress,
+                                conceptsByPdf = conceptsByPdf,
+                                onGenerateConceptMap = viewModel::generateConceptMapForPdf,
+                                onPauseConceptMap = viewModel::pauseConceptMapForPdf,
+                                onRetryFailedConceptSections = viewModel::retryFailedConceptMapSections,
                                 modifier = Modifier.fillMaxWidth()
                             )
 

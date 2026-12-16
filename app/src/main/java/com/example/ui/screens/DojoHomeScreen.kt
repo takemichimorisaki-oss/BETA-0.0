@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -78,6 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.ConceptCoverageSummary
 import com.example.data.local.ErrorHistoryEntity
 import com.example.data.local.StudySessionEntity
 import com.example.data.local.TopicEntity
@@ -131,6 +133,8 @@ fun DojoHomeScreen(
     onDeleteError: (Long) -> Unit,
     onDeleteAllErrors: () -> Unit,
     onOpenGuidedClass: (Long, AiPersonality) -> Unit = { _, _ -> },
+    activeTopicsCoverage: ConceptCoverageSummary = ConceptCoverageSummary(),
+    topicCoverageSummaries: Map<Long, ConceptCoverageSummary> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -855,6 +859,82 @@ fun DojoHomeScreen(
                         onAddNewTopicClick = onOpenNewTopicDialog
                     )
                     val activeTopics = topics.filter { it.id in selectedTopicIds }
+                    if (topics.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dojo_concept_coverage_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountTree,
+                                            contentDescription = "Cobertura del mapa de conceptos",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (selectedTopicIds.isEmpty()) {
+                                                "Cobertura y dominio (todos los temas)"
+                                            } else {
+                                                "Cobertura y dominio (temas activos)"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (activeTopicsCoverage.total > 0) {
+                                        val pct = (activeTopicsCoverage.masteredRatio * 100f).toInt()
+                                        Text(
+                                            text = "$pct% dominado",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = semantics.success
+                                        )
+                                    }
+                                }
+                                if (activeTopicsCoverage.total > 0) {
+                                    Text(
+                                        text = activeTopicsCoverage.formatSummaryLine(),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.testTag("dojo_concept_coverage_summary_text")
+                                    )
+                                    LinearProgressIndicator(
+                                        progress = { activeTopicsCoverage.masteredRatio.coerceIn(0f, 1f) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Sin mapa de conceptos aún en estos temas. Pulsa \"Generar mapa\" en Biblioteca.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (activeTopics.isNotEmpty()) {
                         Spacer(Modifier.height(12.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -867,6 +947,7 @@ fun DojoHomeScreen(
                         Spacer(Modifier.height(6.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             activeTopics.forEach { topic ->
+                                val topicCov = topicCoverageSummaries[topic.id]
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                     shape = MaterialTheme.shapes.small,
@@ -879,14 +960,24 @@ fun DojoHomeScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = topic.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = topic.name,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (topicCov != null && topicCov.total > 0) {
+                                                Text(
+                                                    text = topicCov.formatSummaryLine(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                         Spacer(Modifier.width(8.dp))
                                         FilledTonalButton(
                                             onClick = {

@@ -6,7 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.data.local.ConceptMasteryState
 import com.example.data.local.PdfDocumentEntity
+import com.example.data.pdf.PdfContextRetriever
 import com.example.model.AiPersonality
 import com.example.model.PdfStatus
 import kotlinx.coroutines.Job
@@ -70,7 +72,8 @@ class GuidedClassViewModel(
         dao = dao,
         pdfVault = pdfVault,
         aiService = container.aiService,
-        progressStore = progressStore
+        progressStore = progressStore,
+        contextRetriever = container.contextRetriever
     )
 
     private val voiceInput = GuidedClassVoiceInput(
@@ -563,6 +566,26 @@ class GuidedClassViewModel(
                     )
 
                     val isCorrect = eval.verdict == ClassAnswerVerdict.CORRECT
+                    val targetMastery = when (eval.verdict) {
+                        ClassAnswerVerdict.CORRECT -> ConceptMasteryState.MASTERED
+                        ClassAnswerVerdict.PARTIAL -> ConceptMasteryState.SEEN
+                        ClassAnswerVerdict.INCORRECT -> ConceptMasteryState.WEAK
+                    }
+                    runCatching {
+                        val pdfConcepts = dao.getConceptsForPdfOnce(plan.pdfId)
+                        val matchedIds = PdfContextRetriever.findMatchingConceptIds(
+                            concepts = pdfConcepts,
+                            keyConcept = step.title,
+                            sourceHint = step.boardSummaryNote,
+                            questionText = step.checkpointQuestion,
+                            fallbackPage = step.sourcePage1Based
+                        )
+                        val nowMs = System.currentTimeMillis()
+                        matchedIds.forEach { conceptId ->
+                            dao.updateConceptMastery(conceptId, targetMastery.id, nowMs)
+                        }
+                    }
+
                     var rewardNotice: String? = null
                     val nextCompleted = if (isCorrect) st.completedCheckpointSteps + step.index else st.completedCheckpointSteps
                     var nextRewarded = st.rewardedCheckpointSteps

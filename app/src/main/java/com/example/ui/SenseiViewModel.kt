@@ -10,6 +10,9 @@ import com.example.data.ai.GeminiQuotaSnapshot
 import com.example.data.ai.GeminiRateLimiterQueue
 import com.example.data.ai.LiveOralExamUiState
 import com.example.data.backup.BackupExportSummary
+import com.example.data.local.ConceptCoverageSummary
+import com.example.data.local.ConceptEntity
+import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ErrorHistoryEntity
 import com.example.data.local.PdfChunkEntity
 import com.example.data.local.PdfDocumentEntity
@@ -20,9 +23,14 @@ import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.DiagnosticLogEntry
+import com.example.data.pdf.ConceptMapGenerator
+import com.example.data.pdf.ConceptMapPdfSectionStats
+import com.example.data.pdf.ConceptMapProgress
 import com.example.data.pdf.PdfBatchOutcome
+import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfIndexingWorkScheduler
 import com.example.data.pdf.PdfVaultManager
+import com.example.data.pdf.RetrievedPdfContext
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
 import com.example.model.CountryTheme
@@ -149,6 +157,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val ai = container.aiService
     private val liveOral = container.liveOralExamManager
     private val vault = container.pdfVault
+    private val conceptGenerator = container.conceptMapGenerator
+    private val contextRetriever = container.contextRetriever
     private val tts = container.ttsManager
     private val penguinSound = container.penguinSoundManager
     private val backup = container.backupManager
@@ -253,9 +263,57 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     val liveOralState: StateFlow<LiveOralExamUiState> = liveOral.uiState
     val activeBatchProgress: StateFlow<Map<Long, PdfBatchProgress>> = vault.activeProgress
+    val activeConceptMapProgress: StateFlow<Map<Long, ConceptMapProgress>> = conceptGenerator.activeProgress
     val quotaSnapshot: StateFlow<GeminiQuotaSnapshot> = container.rateLimiterQueue.quotaSnapshot
     val failedBatchCountsByPdf: StateFlow<Map<Long, Int>> = dao.observeFailedChunkCountsByPdf()
         .map { counts -> counts.associate { it.pdfId to it.failedCount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val allConcepts: StateFlow<List<ConceptEntity>> = dao.observeAllConcepts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val conceptsByPdf: StateFlow<Map<Long, List<ConceptEntity>>> = allConcepts
+        .map { list -> list.groupBy { it.pdfId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val pdfCoverageSummaries: StateFlow<Map<Long, ConceptCoverageSummary>> = conceptsByPdf
+        .map { grouped -> grouped.mapValues { (_, list) -> summarizeConcepts(list) } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val libraryCoverageSummary: StateFlow<ConceptCoverageSummary> = allConcepts
+        .map { list -> summarizeConcepts(list) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConceptCoverageSummary())
+
+    val topicCoverageSummaries: StateFlow<Map<Long, ConceptCoverageSummary>> = combine(
+        topics,
+        pdfsWithTopics,
+        conceptsByPdf
+    ) { topicList, pdfList, groupedConcepts ->
+        val pdfIdsByTopic = HashMap<Long, MutableSet<Long>>()
+        pdfList.forEach { pwt ->
+            pwt.topics.forEach { t ->
+                pdfIdsByTopic.getOrPut(t.id) { LinkedHashSet() }.add(pwt.pdf.id)
+            }
+        }
+        topicList.associate { topic ->
+            val pdfIds = pdfIdsByTopic[topic.id].orEmpty()
+            val topicConcepts = pdfIds.flatMap { pid -> groupedConcepts[pid].orEmpty() }.distinctBy { it.id }
+            topic.id to summarizeConcepts(topicConcepts)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val conceptMapSectionStatsByPdf: StateFlow<Map<Long, ConceptMapPdfSectionStats>> = dao.observeAllConceptSections()
+        .map { sections ->
+            sections.groupBy { it.pdfId }.mapValues { (_, items) ->
+                ConceptMapPdfSectionStats(
+                    totalSections = items.size,
+                    indexedSections = items.count { it.status == ConceptMapGenerator.SECTION_STATUS_INDEXED },
+                    noTextSections = items.count { it.status == ConceptMapGenerator.SECTION_STATUS_NO_TEXT },
+                    failedSections = items.count { it.status == ConceptMapGenerator.SECTION_STATUS_FAILED },
+                    pendingSections = items.count { it.status == ConceptMapGenerator.SECTION_STATUS_PENDING }
+                )
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val isOnline: StateFlow<Boolean> = network.isOnline
     val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
@@ -271,6 +329,46 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     private val _selectedTopicIds = MutableStateFlow<Set<Long>>(emptySet())
     val selectedTopicIds: StateFlow<Set<Long>> = _selectedTopicIds.asStateFlow()
+
+    val activeTopicsCoverageSummary: StateFlow<ConceptCoverageSummary> = combine(
+        _selectedTopicIds,
+        pdfsWithTopics,
+        allConcepts
+    ) { selectedIds, pdfList, concepts ->
+        val filtered = if (selectedIds.isEmpty()) {
+            concepts
+        } else {
+            val pdfIds = pdfList
+                .filter { pwt -> pwt.topics.any { it.id in selectedIds } }
+                .map { it.pdf.id }
+                .toSet()
+            concepts.filter { it.pdfId in pdfIds }
+        }
+        summarizeConcepts(filtered)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ConceptCoverageSummary())
+
+    private fun summarizeConcepts(concepts: List<ConceptEntity>): ConceptCoverageSummary {
+        if (concepts.isEmpty()) return ConceptCoverageSummary()
+        var mastered = 0
+        var weak = 0
+        var seen = 0
+        var unseen = 0
+        concepts.forEach { c ->
+            when (ConceptMasteryState.fromId(c.masteryState)) {
+                ConceptMasteryState.MASTERED -> mastered++
+                ConceptMasteryState.WEAK -> weak++
+                ConceptMasteryState.SEEN -> seen++
+                ConceptMasteryState.UNSEEN -> unseen++
+            }
+        }
+        return ConceptCoverageSummary(
+            total = concepts.size,
+            mastered = mastered,
+            weak = weak,
+            seen = seen,
+            unseen = unseen
+        )
+    }
 
     private val _studyState = MutableStateFlow(StudySessionUiState())
     val studyState: StateFlow<StudySessionUiState> = _studyState.asStateFlow()
@@ -689,7 +787,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     context = container.appContext,
                     pdfIds = scheduledPdfIds.toLongArray(),
                     startBatches = scheduledStartBatches.toIntArray(),
-                    useAiIndexing = useAiIndexing
+                    useAiIndexing = useAiIndexing,
+                    generateConceptMap = useAiIndexing
                 )
             }
 
@@ -998,7 +1097,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         context = container.appContext,
                         pdfId = pdf.id,
                         startFromBatch = 0,
-                        useAiIndexing = item.useAiIndexing
+                        useAiIndexing = item.useAiIndexing,
+                        generateConceptMap = item.useAiIndexing
                     )
                 }
             } else {
@@ -1058,12 +1158,49 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deletePdf(pdf: PdfDocumentEntity) {
         viewModelScope.launch {
+            conceptGenerator.pausePdfConceptMap(pdf.id)
             vault.cancelPdfProcessing(pdf.id)
             _importQueue.update { list -> list.filterNot { it.pdfId == pdf.id } }
             vault.deletePdf(pdf)
             refreshStorageStats()
             showBanner("PDF \"${pdf.title}\" eliminado y espacio liberado.")
         }
+    }
+
+    // --- Manual Per-PDF Concept Map Controls ---
+    fun generateConceptMapForPdf(pdf: PdfDocumentEntity) {
+        network.refresh()
+        if (!isOnline.value) {
+            showBanner("Conéctate a internet para generar el mapa de conceptos de \"${pdf.title}\".")
+            return
+        }
+        conceptGenerator.clearPauseFlag(pdf.id)
+        PdfIndexingWorkScheduler.enqueueConceptMapForPdf(
+            context = container.appContext,
+            pdfId = pdf.id,
+            onlyFailedSections = false
+        )
+        showBanner("Generando mapa de conceptos de \"${pdf.title}\" en segundo plano...")
+    }
+
+    fun pauseConceptMapForPdf(pdfId: Long) {
+        conceptGenerator.pausePdfConceptMap(pdfId)
+        showBanner("Pausando generación del mapa de conceptos al terminar la sección actual...")
+    }
+
+    fun retryFailedConceptMapSections(pdf: PdfDocumentEntity) {
+        network.refresh()
+        if (!isOnline.value) {
+            showBanner("Conéctate a internet para reintentar secciones del mapa de \"${pdf.title}\".")
+            return
+        }
+        conceptGenerator.clearPauseFlag(pdf.id)
+        PdfIndexingWorkScheduler.enqueueConceptMapForPdf(
+            context = container.appContext,
+            pdfId = pdf.id,
+            onlyFailedSections = true
+        )
+        showBanner("Reintentando secciones con error del mapa de \"${pdf.title}\"...")
     }
 
     // --- Offline PDF Viewer ---
@@ -1126,14 +1263,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
             if (mode == StudyMode.TUTOR_CHAT) {
                 val p = preferences.value
-                val (_, excerpts) = buildPdfContextForTopics(chosenIds)
+                val retrieved = retrievePdfContextForTopics(chosenIds)
+                val excerpts = retrieved.excerpts
                 val topicMap = topics.value.associateBy { it.id }
                 val topicNames = chosenIds.mapNotNull { topicMap[it]?.name }
-                val summaryLabel = if (excerpts.isEmpty()) {
-                    "Sin fragmentos de PDF cargados todavía"
-                } else {
-                    "${excerpts.size} fragmentos activos de ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
-                }
+                val summaryLabel = formatRetrievedContextSummary(retrieved, topicNames)
                 val welcomeMsg = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
                 _studyState.value = StudySessionUiState(
                     isActive = true,
@@ -1147,6 +1281,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
 
+            val retrievedSession = retrievePdfContextForTopics(chosenIds)
+            val topicMap = topics.value.associateBy { it.id }
+            val topicNames = chosenIds.mapNotNull { topicMap[it]?.name }
+            val sessionContextSummary = formatRetrievedContextSummary(retrievedSession, topicNames)
+
             _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
             _studyState.value = StudySessionUiState(
                 isActive = true,
@@ -1154,7 +1293,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 mode = mode,
                 selectedTopicIds = chosenIds,
                 questions = sessionQuestions,
-                currentIndex = 0
+                currentIndex = 0,
+                activePdfContextSummary = sessionContextSummary
             )
             if (mode != StudyMode.LIVE_ORAL_EXAM && sessionQuestions.isNotEmpty()) {
                 val firstQ = sessionQuestions.first()
@@ -1172,22 +1312,32 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    private suspend fun buildPdfContextForTopics(topicIds: Set<Long>): Pair<String, List<String>> {
-        val chunks = if (topicIds.isNotEmpty()) {
-            dao.getChunksForTopics(topicIds.toList())
-        } else {
-            dao.getAllChunksOnce()
+    private suspend fun retrievePdfContextForTopics(
+        topicIds: Set<Long>,
+        queryText: String = "",
+        preferredPage: Int? = null,
+        maxChars: Int = PdfContextRetriever.DEFAULT_CONTEXT_MAX_CHARS,
+        maxChunks: Int = PdfContextRetriever.DEFAULT_MAX_CHUNKS
+    ): RetrievedPdfContext {
+        return contextRetriever.retrieveForTopics(
+            topicIds = topicIds,
+            queryText = queryText,
+            preferredPage = preferredPage,
+            maxChars = maxChars,
+            maxChunks = maxChunks
+        )
+    }
+
+    private fun formatRetrievedContextSummary(
+        retrieved: RetrievedPdfContext,
+        topicNames: List<String>
+    ): String {
+        if (retrieved.excerpts.isEmpty()) {
+            return "Sin fragmentos de PDF cargados todavía"
         }
-        if (chunks.isEmpty()) return "" to emptyList()
-        val excerpts = chunks.take(14).map { chunk ->
-            val title = chunk.chapterTitle.ifBlank { "Fragmento ${chunk.batchIndex + 1}" }
-            val body = buildString {
-                if (chunk.aiSummary.isNotBlank()) append(chunk.aiSummary.trim()).append(" — ")
-                append(chunk.contentText.replace(Regex("\\s+"), " ").trim().take(550))
-            }
-            "[$title • Págs. ${chunk.startPage}-${chunk.endPage}] $body"
-        }
-        return excerpts.joinToString("\n") to excerpts
+        val spanNote = if (retrieved.pageSpanSummary.isNotBlank()) " (${retrieved.pageSpanSummary})" else ""
+        val conceptsNote = if (retrieved.targetConcepts.isNotEmpty()) " • ${retrieved.targetConcepts.size} conceptos del mapa" else ""
+        return "${retrieved.excerpts.size} fragmentos activos$spanNote$conceptsNote • ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
     }
 
     private fun buildTutorWelcomeMessage(
@@ -1258,7 +1408,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             try {
-                val (contextText, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+                val retrieved = retrievePdfContextForTopics(
+                    topicIds = st.selectedTopicIds,
+                    queryText = promptText,
+                    preferredPage = PdfContextRetriever.extractFirstPageNumber(promptText),
+                    maxChars = 24_000,
+                    maxChunks = 24
+                )
+                val contextText = retrieved.formattedContext
                 val topicMap = topics.value.associateBy { it.id }
                 val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
                     .ifEmpty { topics.value.map { it.name } }
@@ -1285,11 +1442,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     it.copy(
                         chatMessages = it.chatMessages + botEntry,
                         isChatReplying = false,
-                        activePdfContextSummary = if (excerpts.isEmpty()) {
-                            "Sin fragmentos de PDF cargados todavía"
-                        } else {
-                            "${excerpts.size} fragmentos activos de ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
-                        }
+                        activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
                     )
                 }
                 if (p.ttsEnabled && p.autoReadFeedback) {
@@ -1315,15 +1468,16 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             val st = _studyState.value
             val p = preferences.value
-            val (_, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+            val retrieved = retrievePdfContextForTopics(st.selectedTopicIds)
             val topicMap = topics.value.associateBy { it.id }
             val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
-            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
+            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, retrieved.excerpts.isNotEmpty())
             _studyState.update {
                 it.copy(
                     chatMessages = listOf(welcome),
                     chatInput = "",
-                    isChatReplying = false
+                    isChatReplying = false,
+                    activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
                 )
             }
         }
@@ -1340,20 +1494,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
         viewModelScope.launch {
             val p = preferences.value
-            val (_, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+            val retrieved = retrievePdfContextForTopics(
+                topicIds = st.selectedTopicIds,
+                queryText = "${question.keyConcept} ${question.questionText}",
+                preferredPage = PdfContextRetriever.extractFirstPageNumber(question.sourceHint)
+            )
             val topicMap = topics.value.associateBy { it.id }
             val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
-            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
+            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, retrieved.excerpts.isNotEmpty())
             _studyState.update {
                 it.copy(
                     mode = StudyMode.TUTOR_CHAT,
                     chatMessages = if (it.chatMessages.isEmpty()) listOf(welcome) else it.chatMessages,
                     chatInput = prefill,
-                    activePdfContextSummary = if (excerpts.isEmpty()) {
-                        "Sin fragmentos de PDF cargados todavía"
-                    } else {
-                        "${excerpts.size} fragmentos activos de ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
-                    }
+                    activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
                 )
             }
         }
@@ -1371,14 +1525,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
             .ifEmpty { topics.value.map { it.name } }
         viewModelScope.launch {
-            val (_, excerpts) = buildPdfContextForTopics(st.selectedTopicIds)
+            val querySeed = (topicNames + st.questions.take(12).map { it.keyConcept }).joinToString(" ")
+            val retrieved = retrievePdfContextForTopics(
+                topicIds = st.selectedTopicIds,
+                queryText = querySeed,
+                maxChars = 18_000,
+                maxChunks = 24
+            )
             liveOral.startLiveExam(
                 personality = p.personality,
                 profanityIntensity = p.profanityIntensity,
                 voiceProfile = p.voiceProfile,
                 topicNames = topicNames,
                 sampleQuestions = st.questions,
-                pdfExcerpts = excerpts
+                pdfExcerpts = retrieved.excerpts
             )
         }
     }
@@ -1495,11 +1655,37 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch {
             _studyState.update { it.copy(isEvaluating = true) }
             try {
-                val chunkContext = question.chunkId?.let { cid ->
+                val directChunkText = question.chunkId?.let { cid ->
                     question.pdfId?.let { pid ->
                         dao.getChunksForPdfOnce(pid).firstOrNull { it.id == cid }?.contentText
                     }
                 }.orEmpty()
+                val preferredPage = PdfContextRetriever.extractFirstPageNumber(question.sourceHint)
+                val retrievedEval = if (question.pdfId != null) {
+                    contextRetriever.retrieveForPdf(
+                        pdfId = question.pdfId,
+                        queryText = "${question.keyConcept} ${question.questionText}",
+                        preferredPage = preferredPage,
+                        maxChars = 9000,
+                        maxChunks = 8
+                    )
+                } else {
+                    contextRetriever.retrieveForTopics(
+                        topicIds = setOf(question.topicId),
+                        queryText = "${question.keyConcept} ${question.questionText}",
+                        preferredPage = preferredPage,
+                        maxChars = 9000,
+                        maxChunks = 8
+                    )
+                }
+                val chunkContext = buildString {
+                    if (directChunkText.isNotBlank()) {
+                        append("[Fragmento directo ${question.sourceHint}]\n").append(directChunkText.take(4500)).append("\n\n")
+                    }
+                    if (retrievedEval.formattedContext.isNotBlank()) {
+                        append(retrievedEval.formattedContext)
+                    }
+                }.take(9000)
 
                 val p = preferences.value
                 val feedback = if (question.questionType == "MULTIPLE_CHOICE" && !isOnline.value) {
@@ -1595,6 +1781,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 dao.updateQuestion(updatedQuestion)
                 dao.recordTopicAttempt(question.topicId, if (feedback.isCorrect) 0 else 1)
+
+                val answerMastery = when {
+                    feedback.isCorrect -> ConceptMasteryState.MASTERED
+                    feedback.isPartial -> ConceptMasteryState.SEEN
+                    else -> ConceptMasteryState.WEAK
+                }
+                updateConceptMasteryFromUserAnswer(
+                    pdfId = question.pdfId,
+                    topicId = question.topicId,
+                    keyConcept = question.keyConcept,
+                    sourceHint = question.sourceHint,
+                    questionText = question.questionText,
+                    targetState = answerMastery
+                )
 
                 if (!feedback.isCorrect) {
                     val topicName = topics.value.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
@@ -1744,6 +1944,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             )
             dao.updateQuestion(updated)
             dao.recordTopicAttempt(question.topicId, schedule.errorIncrement)
+
+            val flashcardMastery = when (rating) {
+                FlashcardRating.KNEW_IT -> ConceptMasteryState.MASTERED
+                FlashcardRating.HESITATED -> ConceptMasteryState.SEEN
+                FlashcardRating.DID_NOT_KNOW -> ConceptMasteryState.WEAK
+            }
+            updateConceptMasteryFromUserAnswer(
+                pdfId = question.pdfId,
+                topicId = question.topicId,
+                keyConcept = question.keyConcept,
+                sourceHint = question.sourceHint,
+                questionText = question.questionText,
+                targetState = flashcardMastery
+            )
 
             val mutableQuestions = st.questions.toMutableList()
             if (st.currentIndex in mutableQuestions.indices) {
@@ -1980,11 +2194,30 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val question = st.questions.getOrNull(st.currentIndex) ?: return
         viewModelScope.launch {
             _studyState.update { it.copy(visualGuideLoading = true) }
-            val chunkText = question.chunkId?.let { cid ->
+            val preferredPage = PdfContextRetriever.extractFirstPageNumber(question.sourceHint)
+            val retrievedGuide = if (question.pdfId != null) {
+                contextRetriever.retrieveForPdf(
+                    pdfId = question.pdfId,
+                    queryText = "${question.keyConcept} ${question.questionText}",
+                    preferredPage = preferredPage,
+                    maxChars = 9000,
+                    maxChunks = 8
+                )
+            } else {
+                contextRetriever.retrieveForTopics(
+                    topicIds = setOf(question.topicId),
+                    queryText = "${question.keyConcept} ${question.questionText}",
+                    preferredPage = preferredPage,
+                    maxChars = 9000,
+                    maxChunks = 8
+                )
+            }
+            val directChunkText = question.chunkId?.let { cid ->
                 question.pdfId?.let { pid ->
                     dao.getChunksForPdfOnce(pid).firstOrNull { it.id == cid }?.contentText
                 }
             }.orEmpty()
+            val chunkText = retrievedGuide.formattedContext.ifBlank { directChunkText }
             val guide = ai.generateInteractiveVisualGuide(
                 question = question,
                 chunkContext = chunkText,
@@ -2635,6 +2868,33 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 )
             } else {
                 showBanner(res.exceptionOrNull()?.message ?: "No se pudo restaurar el respaldo.")
+            }
+        }
+    }
+
+    private suspend fun updateConceptMasteryFromUserAnswer(
+        pdfId: Long?,
+        topicId: Long,
+        keyConcept: String,
+        sourceHint: String,
+        questionText: String,
+        targetState: ConceptMasteryState
+    ) {
+        runCatching {
+            val candidateConcepts = if (pdfId != null) {
+                dao.getConceptsForPdfOnce(pdfId)
+            } else {
+                dao.getConceptsForTopicsOnce(listOf(topicId))
+            }
+            val matchedIds = PdfContextRetriever.findMatchingConceptIds(
+                concepts = candidateConcepts,
+                keyConcept = keyConcept,
+                sourceHint = sourceHint,
+                questionText = questionText
+            )
+            val nowMs = System.currentTimeMillis()
+            matchedIds.forEach { conceptId ->
+                dao.updateConceptMastery(conceptId, targetState.id, nowMs)
             }
         }
     }

@@ -373,9 +373,9 @@ class GeminiRateLimiterQueueAndRecoveryTest {
         sqlite.execSQL("PRAGMA user_version = 1")
         sqlite.close()
 
-        // Open Room v2 using ONLY explicit MIGRATION_1_2 (no destructive fallback)
+        // Open Room v3 using explicit MIGRATION_1_2 + MIGRATION_2_3 (no destructive fallback)
         val migratedDb = Room.databaseBuilder(context, SenseiDatabase::class.java, dbName)
-            .addMigrations(SenseiDatabase.MIGRATION_1_2)
+            .addMigrations(SenseiDatabase.MIGRATION_1_2, SenseiDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 

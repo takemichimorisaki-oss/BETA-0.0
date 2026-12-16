@@ -186,11 +186,21 @@ class LiveOralExamManager(
                     "Anima con sinceridad y explica sin prisa, paso a paso y con ejemplos concretos; si el estudiante se equivoca o no entiende, explícaselo desde otro ángulo o analogía y comprueba siempre que lo comprendió."
         }
 
-        val studyBank = sampleQuestions.take(10).mapIndexed { idx, q ->
-            "${idx + 1}. [${q.keyConcept}] P: ${q.questionText} | Respuesta clave: ${q.correctAnswer.take(180)}"
+        val studyBank = sampleQuestions.take(20).mapIndexed { idx, q ->
+            "${idx + 1}. [${q.keyConcept}] P: ${q.questionText} | Respuesta clave: ${q.correctAnswer.take(240)}"
         }.joinToString("\n")
 
-        val excerptsBank = pdfExcerpts.take(8).joinToString("\n") { "- ${it.take(360)}" }
+        val excerptsBank = buildString {
+            var remaining = 18_000
+            for (excerpt in pdfExcerpts) {
+                val trimmed = excerpt.trim()
+                if (trimmed.isEmpty()) continue
+                if (remaining <= 160) break
+                val slice = trimmed.take(remaining.coerceAtMost(2400))
+                append("- ").append(slice).append("\n")
+                remaining -= (slice.length + 3)
+            }
+        }.trimEnd()
 
         val fullPrompt = """
             $personaPrompt
@@ -199,10 +209,10 @@ class LiveOralExamManager(
             - Habla SIEMPRE en español natural, directo y conversacional (NO digas etiquetas técnicas ni corchetes en voz alta).
             - Explica PASO A PASO con precisión y al menos un ejemplo claro para que la pizarra en pantalla vaya escribiendo cada paso en sincronía con tu voz.
             - Si el estudiante se equivoca: menciona claramente qué respondió mal, cuál es la respuesta correcta exacta y por qué es así según sus PDFs.
-            - Basa TODAS tus preguntas, correcciones y explicaciones exclusivamente en los PDFs del estudiante. Si un dato o pregunta NO aparece en los PDFs cargados, avísalo explícitamente diciendo que no aparece en sus PDFs y no inventes información.
+            - Basa TODAS tus preguntas, correcciones y explicaciones exclusivamente en los PDFs del estudiante citando página cuando aplique. Si un dato o pregunta NO aparece en los PDFs cargados, avísalo explícitamente diciendo que no aparece en sus PDFs y no inventes información.
             - Termina SIEMPRE cada explicación con UNA pregunta para comprobar que el estudiante entendió y hacerlo razonar, y luego espera su respuesta.
             - Temas activos seleccionados: ${topicNames.joinToString(", ").ifBlank { "Estudio General" }}.
-            ${if (excerptsBank.isNotBlank()) "Fragmentos reales de los PDFs del estudiante:\n$excerptsBank" else "AVISO: No hay fragmentos de PDF cargados todavía en estos temas; advierte esto si preguntan detalles específicos."}
+            ${if (excerptsBank.isNotBlank()) "Fragmentos reales de los PDFs del estudiante (todo el documento y mapa de conceptos):\n$excerptsBank" else "AVISO: No hay fragmentos de PDF cargados todavía en estos temas; advierte esto si preguntan detalles específicos."}
             ${if (studyBank.isNotBlank()) "Preguntas clave del material:\n$studyBank" else "Si no hay preguntas indexadas aún, usa los fragmentos disponibles o pide definiciones y ejemplos concretos sobre los temas activos."}
             - Comienza de inmediato saludando fiel a tu personalidad y lanzando la primera explicación breve con su pregunta de verificación.
         """.trimIndent()

@@ -10,6 +10,7 @@ import com.example.data.ai.configureAppCheck
 import com.example.data.local.PdfChunkEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.SenseiDao
+import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfVaultManager
 import com.example.data.util.AppDiagnosticLogger
 import com.example.model.AiPersonality
@@ -47,7 +48,8 @@ class GuidedClassGenerator(
     private val dao: SenseiDao,
     private val pdfVault: PdfVaultManager,
     private val aiService: SenseiAiService,
-    private val progressStore: GuidedClassProgressStore
+    private val progressStore: GuidedClassProgressStore,
+    private val contextRetriever: PdfContextRetriever = PdfContextRetriever(dao)
 ) {
 
     private val classSchema: Schema by lazy {
@@ -374,36 +376,41 @@ class GuidedClassGenerator(
         profanityIntensity: Int
     ): Result<GuidedClassPlan> {
         return try {
-            val contextMaterial = buildString {
-                if (chunks.isNotEmpty()) {
-                    chunks.take(14).forEach { c ->
-                        append("=== Fragmento ${c.batchIndex + 1} | Págs. ${c.startPage}-${c.endPage} | ${c.chapterTitle} ===\n")
-                        if (c.aiSummary.isNotBlank()) {
-                            append("Resumen previo: ").append(c.aiSummary.trim()).append("\n")
-                        }
-                        val cleanBody = c.contentText.replace(Regex("\\s+"), " ").trim().take(1200)
-                        if (cleanBody.isNotBlank()) {
-                            append(cleanBody).append("\n")
-                        }
-                        append("\n")
-                    }
-                } else {
-                    append("(PDF sin texto embebido; analiza exclusivamente las páginas adjuntas como imagen).\n")
-                }
-            }.take(16_000)
+            val retrieved = contextRetriever.retrieveForPdf(
+                pdfId = pdf.id,
+                queryText = topicName,
+                maxChars = 28_000,
+                maxChunks = 24,
+                fallbackChunks = chunks
+            )
+            val contextMaterial = if (retrieved.formattedContext.isNotBlank()) {
+                retrieved.formattedContext
+            } else if (chunks.isNotEmpty()) {
+                chunks.joinToString("\n\n") { c ->
+                    "=== Fragmento ${c.batchIndex + 1} | Págs. ${c.startPage}-${c.endPage} | ${c.chapterTitle} ===\n" +
+                        c.contentText.replace(Regex("\\s+"), " ").trim()
+                }.take(28_000)
+            } else {
+                "(PDF sin texto embebido; analiza exclusivamente las páginas adjuntas como imagen).\n"
+            }
+
+            val conceptRoster = if (retrieved.targetConcepts.isNotEmpty()) {
+                "\nConceptos clave del mapa a cubrir (${retrieved.targetConcepts.size}): " +
+                    retrieved.targetConcepts.take(24).joinToString("; ") { "${it.conceptName} (pág. ${it.pagesCsv})" }
+            } else ""
 
             val promptContent = content {
                 text(
                     """
                     Prepara la clase guiada paso a paso como ${tutor.characterName} para el tema "$topicName" basada EXCLUSIVAMENTE en el PDF "${pdf.title}" (${pdf.pageCount} páginas totales).
                     Reglas obligatorias:
-                    - Divide el contenido en entre 5 y 8 partes progresivas (de lo simple a lo complejo).
+                    - Divide el contenido en entre 5 y 8 partes progresivas (de lo simple a lo complejo) cubriendo desde las primeras hasta las últimas páginas del rango.
                     - NO inventes información ni ejemplos ajenos al PDF.
                     - Indica siempre `sourcePage1Based` entre ${pdf.rangeStartPage.coerceIn(1, pdf.pageCount)} y ${pdf.rangeEndPage.coerceIn(1, pdf.pageCount)}.
                     - Pon `hasVisualInPdf = true` si en esa página del PDF hay tablas, figuras, fórmulas gráficas o diagramas relevantes que convenga mostrar en el pizarrón.
                     - Cuando no haya imagen en el PDF (o para reforzar la idea), llena `diagramType` (FLOW_STEPS, CONCEPT_CARDS, COMPARISON_TABLE o PROCESS_ARROWS) con nodos/filas breves y claros.
                     - En `toshiroExplanation`, redacta la explicación de ${tutor.characterName} en español paso a paso, citando la página y usando un ejemplo o analogía clínica/concreta del PDF (sé conciso para evitar respuestas demasiado largas).
-                    - Incluye `checkpointQuestion` y `expectedAnswerHint` en las partes importantes (al menos 3 partes) basadas SOLO en el PDF; en partes de transición déjalos vacíos ''.
+                    - Incluye `checkpointQuestion` y `expectedAnswerHint` en las partes importantes (al menos 3 partes) basadas SOLO en el PDF; en partes de transición déjalos vacíos ''$conceptRoster
 
                     Material del PDF:
                     $contextMaterial
@@ -884,7 +891,7 @@ class GuidedClassGenerator(
                     Respuesta de referencia del PDF: ${step.expectedAnswerHint.ifBlank { step.keyIdeas.firstOrNull().orEmpty() }}
 
                     Fragmentos reales del PDF:
-                    ${pdfContext.take(7500).ifBlank { step.toshiroExplanation }}
+                    ${pdfContext.take(14_000).ifBlank { step.toshiroExplanation }}
 
                     Respuesta del estudiante:
                     "$cleanAnswer"
@@ -949,7 +956,7 @@ class GuidedClassGenerator(
                     ${currentStep.keyIdeas.joinToString("\n") { "- $it" }}
 
                     Fragmentos reales de los PDFs de este tema:
-                    ${pdfContext.take(9000).ifBlank { currentStep.toshiroExplanation }}
+                    ${pdfContext.take(14_000).ifBlank { currentStep.toshiroExplanation }}
 
                     Instrucciones obligatorias:
                     1. Responde como Prof. ${tutor.characterName} de forma clara en español usando ÚNICAMENTE la información de los PDFs proporcionados y citando página si aplica.
@@ -1023,37 +1030,21 @@ class GuidedClassGenerator(
     ): String {
         val pdf = dao.getPdfById(pdfId)
         val dbChunks = dao.getChunksForPdfOnce(pdfId)
-        val chunks = if (dbChunks.any { it.contentText.isNotBlank() || it.aiSummary.isNotBlank() }) {
-            dbChunks
+        val fallback = if (dbChunks.any { it.contentText.isNotBlank() || it.aiSummary.isNotBlank() }) {
+            emptyList()
         } else if (pdf != null) {
             extractFallbackChunksFromDisk(pdf)
         } else {
             emptyList()
         }
-        if (chunks.isEmpty()) return ""
-
-        val keywords = queryText.lowercase()
-            .split(Regex("[^a-záéíóúñü0-9]+"))
-            .filter { it.length >= 4 }
-            .distinct()
-
-        val sorted = chunks.sortedByDescending { chunk ->
-            var score = 0
-            if (preferredPage != null && preferredPage in chunk.startPage..chunk.endPage) {
-                score += 6
-            }
-            val lower = (chunk.chapterTitle + " " + chunk.aiSummary + " " + chunk.contentText).lowercase()
-            score += keywords.count { it in lower } * 2
-            score
-        }
-
-        return sorted.take(6).joinToString("\n\n") { c ->
-            buildString {
-                append("=== Págs. ${c.startPage}-${c.endPage} (${c.chapterTitle}) ===\n")
-                if (c.aiSummary.isNotBlank()) append("Resumen: ${c.aiSummary.trim()}\n")
-                append(c.contentText.replace(Regex("\\s+"), " ").trim().take(1500))
-            }
-        }
+        return contextRetriever.retrieveForPdf(
+            pdfId = pdfId,
+            queryText = queryText,
+            preferredPage = preferredPage,
+            maxChars = 14_000,
+            maxChunks = 10,
+            fallbackChunks = fallback
+        ).formattedContext
     }
 
     private fun parseCheckpointEvaluationJson(

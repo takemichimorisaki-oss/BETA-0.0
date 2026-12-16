@@ -189,4 +189,56 @@ interface SenseiDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSession(session: StudySessionEntity): Long
+
+    // --- Concept Map & Section Coverage ---
+    @Query("SELECT * FROM concept_map ORDER BY pdfId ASC, startPage ASC, id ASC")
+    fun observeAllConcepts(): Flow<List<ConceptEntity>>
+
+    @Query("SELECT * FROM concept_map WHERE pdfId = :pdfId ORDER BY startPage ASC, endPage ASC, id ASC")
+    fun observeConceptsForPdf(pdfId: Long): Flow<List<ConceptEntity>>
+
+    @Query("SELECT * FROM concept_map WHERE pdfId = :pdfId ORDER BY startPage ASC, endPage ASC, id ASC")
+    suspend fun getConceptsForPdfOnce(pdfId: Long): List<ConceptEntity>
+
+    @Query("""
+        SELECT DISTINCT cm.* FROM concept_map cm
+        INNER JOIN pdf_topic_cross_ref r ON cm.pdfId = r.pdfId
+        WHERE r.topicId IN (:topicIds)
+        ORDER BY cm.pdfId ASC, cm.startPage ASC, cm.id ASC
+    """)
+    suspend fun getConceptsForTopicsOnce(topicIds: List<Long>): List<ConceptEntity>
+
+    @Query("SELECT * FROM concept_map ORDER BY pdfId ASC, startPage ASC, id ASC")
+    suspend fun getAllConceptsOnce(): List<ConceptEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertConceptsIgnore(concepts: List<ConceptEntity>): List<Long>
+
+    @Update
+    suspend fun updateConcept(concept: ConceptEntity)
+
+    @Query("UPDATE concept_map SET masteryState = :masteryState, reviewCount = reviewCount + 1, lastReviewedAt = :reviewedAt WHERE id = :conceptId")
+    suspend fun updateConceptMastery(conceptId: Long, masteryState: String, reviewedAt: Long)
+
+    @Query("DELETE FROM concept_map WHERE pdfId = :pdfId")
+    suspend fun deleteConceptsForPdf(pdfId: Long)
+
+    @Query("SELECT * FROM pdf_concept_sections ORDER BY pdfId ASC, sectionIndex ASC")
+    fun observeAllConceptSections(): Flow<List<PdfConceptSectionEntity>>
+
+    @Query("SELECT * FROM pdf_concept_sections WHERE pdfId = :pdfId ORDER BY sectionIndex ASC")
+    suspend fun getConceptSectionsForPdfOnce(pdfId: Long): List<PdfConceptSectionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConceptSections(sections: List<PdfConceptSectionEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConceptSection(section: PdfConceptSectionEntity): Long
+
+    @Query("UPDATE pdf_concept_sections SET status = 'PENDING', lastErrorMessage = '' WHERE pdfId = :pdfId AND status = 'FAILED'")
+    suspend fun resetFailedConceptSectionsForPdf(pdfId: Long)
+
+    @Query("DELETE FROM pdf_concept_sections WHERE pdfId = :pdfId")
+    suspend fun deleteConceptSectionsForPdf(pdfId: Long)
 }
+

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,17 +28,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Topic
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +51,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,9 +84,16 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.ai.GeminiQuotaSnapshot
+import com.example.data.local.ConceptCoverageSummary
+import com.example.data.local.ConceptEntity
+import com.example.data.local.ConceptImportance
+import com.example.data.local.ConceptMasteryState
+import com.example.data.local.ConceptType
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfWithTopics
 import com.example.data.local.TopicEntity
+import com.example.data.pdf.ConceptMapPdfSectionStats
+import com.example.data.pdf.ConceptMapProgress
 import com.example.data.pdf.PdfIndexingWorkScheduler
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.PdfBatchProgress
@@ -94,6 +108,7 @@ import com.example.ui.components.libraryPenguinDrawableRes
 import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.theme.LocalSenseiSemanticColors
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -120,6 +135,14 @@ fun PdfVaultScreen(
     quotaSnapshot: GeminiQuotaSnapshot = GeminiQuotaSnapshot(),
     failedBatchCountsByPdf: Map<Long, Int> = emptyMap(),
     onRetryFailedBatches: (PdfDocumentEntity) -> Unit = {},
+    libraryCoverageSummary: ConceptCoverageSummary = ConceptCoverageSummary(),
+    pdfCoverageSummaries: Map<Long, ConceptCoverageSummary> = emptyMap(),
+    conceptMapSectionStatsByPdf: Map<Long, ConceptMapPdfSectionStats> = emptyMap(),
+    activeConceptMapProgress: Map<Long, ConceptMapProgress> = emptyMap(),
+    conceptsByPdf: Map<Long, List<ConceptEntity>> = emptyMap(),
+    onGenerateConceptMap: (PdfDocumentEntity) -> Unit = {},
+    onPauseConceptMap: (Long) -> Unit = {},
+    onRetryFailedConceptSections: (PdfDocumentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -127,6 +150,7 @@ fun PdfVaultScreen(
     var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var replaceTargetPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var editTopicsForPdf by remember { mutableStateOf<PdfWithTopics?>(null) }
+    var viewerConceptsForPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var showLimitWarningDialog by remember { mutableStateOf(false) }
     var batteryPromptDismissed by remember { mutableStateOf(false) }
     var hasNotifPermission by remember {
@@ -164,6 +188,15 @@ fun PdfVaultScreen(
             state = pdfViewerState,
             onPageChange = onLoadViewerPage,
             onDismiss = onClosePdfViewer
+        )
+    }
+
+    viewerConceptsForPdf?.let { targetPdf ->
+        ConceptMapViewerDialog(
+            pdf = targetPdf,
+            concepts = conceptsByPdf[targetPdf.id].orEmpty(),
+            coverage = pdfCoverageSummaries[targetPdf.id] ?: ConceptCoverageSummary(),
+            onDismiss = { viewerConceptsForPdf = null }
         )
     }
 
@@ -401,6 +434,65 @@ fun PdfVaultScreen(
             }
         }
 
+        // Library-wide Concept Map Coverage & Mastery Meter
+        if (pdfsWithTopics.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth().testTag("library_concept_coverage_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AccountTree,
+                                    contentDescription = "Mapa de conceptos en Biblioteca",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Cobertura del mapa en Biblioteca",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                            }
+                            if (libraryCoverageSummary.total > 0) {
+                                Text(
+                                    text = "${(libraryCoverageSummary.masteredRatio * 100f).toInt()}% dominado",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semantics.success
+                                )
+                            }
+                        }
+                        if (libraryCoverageSummary.total > 0) {
+                            Text(
+                                text = libraryCoverageSummary.formatSummaryLine(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.testTag("library_concept_coverage_summary_text")
+                            )
+                            LinearProgressIndicator(
+                                progress = { libraryCoverageSummary.masteredRatio.coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "Usa \"Generar mapa\" en cada PDF que quieras mapear página por página (en cola, de uno en uno).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         if (isAnyIndexing && !ignoringBattery && !batteryPromptDismissed) {
             item {
                 Card(
@@ -616,11 +708,142 @@ fun PdfVaultScreen(
                             }
                         }
 
+                        // Concept map status & progress per PDF
+                        val mapProgress = activeConceptMapProgress[pdf.id]
+                        val sectionStats = conceptMapSectionStatsByPdf[pdf.id]
+                        val pdfCoverage = pdfCoverageSummaries[pdf.id] ?: ConceptCoverageSummary()
+                        val pdfConcepts = conceptsByPdf[pdf.id].orEmpty()
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.fillMaxWidth().testTag("pdf_concept_status_${pdf.id}")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AccountTree,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Mapa de conceptos",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                    if (sectionStats != null && sectionStats.hasStarted) {
+                                        Text(
+                                            text = "${sectionStats.doneSections}/${sectionStats.totalSections} secciones",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                if (mapProgress != null) {
+                                    LinearProgressIndicator(
+                                        progress = {
+                                            (mapProgress.completedSections.toFloat() / mapProgress.totalSections.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Text(
+                                        text = mapProgress.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (mapProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary
+                                    )
+                                } else if (sectionStats != null && sectionStats.hasStarted) {
+                                    val detailParts = buildList {
+                                        if (pdfCoverage.total > 0) add(pdfCoverage.formatSummaryLine())
+                                        if (sectionStats.noTextSections > 0) add("${sectionStats.noTextSections} sin texto")
+                                        if (sectionStats.failedSections > 0) add("${sectionStats.failedSections} con error")
+                                    }
+                                    Text(
+                                        text = detailParts.joinToString(" • ").ifBlank { "En cola / preparado" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (sectionStats.failedSections > 0) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Sin mapa generado aún (pulsa \"Generar mapa\" cuando quieras procesarlo).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
                         // Actions row
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (mapProgress != null) {
+                                OutlinedButton(
+                                    onClick = { onPauseConceptMap(pdf.id) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pause_concept_map_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Pausar mapa")
+                                }
+                            } else {
+                                val generateLabel = when {
+                                    sectionStats == null || !sectionStats.hasStarted -> "Generar mapa"
+                                    sectionStats.pendingSections > 0 -> "Continuar mapa"
+                                    else -> "Actualizar mapa"
+                                }
+                                FilledTonalButton(
+                                    onClick = { onGenerateConceptMap(pdf) },
+                                    enabled = isOnline,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("generate_concept_map_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(generateLabel)
+                                }
+                            }
+                            if ((sectionStats?.failedSections ?: 0) > 0 && mapProgress == null) {
+                                Button(
+                                    onClick = { onRetryFailedConceptSections(pdf) },
+                                    enabled = isOnline,
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("retry_concept_map_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reintentar mapa (${sectionStats!!.failedSections})")
+                                }
+                            }
+                            if (pdfConcepts.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { viewerConceptsForPdf = pdf },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("view_concept_map_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Ver mapa (${pdfConcepts.size})")
+                                }
+                            }
                             if (pdf.localFilePath.isNotBlank()) {
                                 OutlinedButton(onClick = { onOpenPdfViewer(pdf) }) {
                                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1130,6 +1353,222 @@ private fun OfflinePdfViewerDialog(
                                         Text(chunk.aiSummary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                                     }
                                     Text(chunk.contentText.take(600), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConceptMapViewerDialog(
+    pdf: PdfDocumentEntity,
+    concepts: List<ConceptEntity>,
+    coverage: ConceptCoverageSummary,
+    onDismiss: () -> Unit
+) {
+    val semantics = LocalSenseiSemanticColors.current
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedMasteryFilter by remember { mutableStateOf<ConceptMasteryState?>(null) }
+
+    val filteredConcepts = remember(concepts, searchQuery, selectedMasteryFilter) {
+        val q = searchQuery.trim().lowercase()
+        concepts.filter { c ->
+            val masteryOk = selectedMasteryFilter == null ||
+                ConceptMasteryState.fromId(c.masteryState) == selectedMasteryFilter
+            val queryOk = q.isBlank() ||
+                c.conceptName.lowercase().contains(q) ||
+                c.sourceExcerpt.lowercase().contains(q) ||
+                c.pagesCsv.contains(q)
+            masteryOk && queryOk
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Mapa de conceptos • ${pdf.title}",
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${coverage.formatSummaryLine()} • Págs. ${pdf.rangeStartPage}–${pdf.rangeEndPage}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("close_concept_map_viewer")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cerrar mapa de conceptos")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Buscar concepto o página (ej. 62)...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("concept_map_search_input")
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedMasteryFilter == null,
+                        onClick = { selectedMasteryFilter = null },
+                        label = { Text("Todos (${concepts.size})") }
+                    )
+                    ConceptMasteryState.entries.forEach { state ->
+                        val count = concepts.count { ConceptMasteryState.fromId(it.masteryState) == state }
+                        FilterChip(
+                            selected = selectedMasteryFilter == state,
+                            onClick = {
+                                selectedMasteryFilter = if (selectedMasteryFilter == state) null else state
+                            },
+                            label = { Text("${state.label} ($count)") }
+                        )
+                    }
+                }
+
+                if (filteredConcepts.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No hay conceptos que coincidan con el filtro.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("concept_map_viewer_list"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredConcepts, key = { it.id }) { concept ->
+                            val mastery = ConceptMasteryState.fromId(concept.masteryState)
+                            val typeLabel = ConceptType.fromRaw(concept.conceptType).label
+                            val impLabel = ConceptImportance.fromRaw(concept.importance).label
+                            val relatedList = remember(concept.relatedConceptKeysJson) {
+                                runCatching {
+                                    val arr = JSONArray(concept.relatedConceptKeysJson)
+                                    (0 until arr.length()).mapNotNull { i ->
+                                        arr.optString(i).trim().takeIf(String::isNotEmpty)
+                                    }
+                                }.getOrDefault(emptyList())
+                            }
+                            Card(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = MaterialTheme.shapes.extraSmall
+                                        ) {
+                                            Text(
+                                                text = "Pág(s). ${concept.pagesCsv}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = MaterialTheme.shapes.extraSmall
+                                        ) {
+                                            Text(
+                                                text = typeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            shape = MaterialTheme.shapes.extraSmall
+                                        ) {
+                                            Text(
+                                                text = "Imp. $impLabel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            color = when (mastery) {
+                                                ConceptMasteryState.MASTERED -> semantics.success.copy(alpha = 0.16f)
+                                                ConceptMasteryState.WEAK -> MaterialTheme.colorScheme.errorContainer
+                                                ConceptMasteryState.SEEN -> MaterialTheme.colorScheme.tertiaryContainer
+                                                ConceptMasteryState.UNSEEN -> MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            shape = MaterialTheme.shapes.extraSmall
+                                        ) {
+                                            Text(
+                                                text = mastery.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = when (mastery) {
+                                                    ConceptMasteryState.MASTERED -> semantics.success
+                                                    ConceptMasteryState.WEAK -> MaterialTheme.colorScheme.onErrorContainer
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = concept.conceptName,
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Text(
+                                        text = concept.sourceExcerpt,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (relatedList.isNotEmpty()) {
+                                        Text(
+                                            text = "Relacionados: ${relatedList.joinToString(", ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                             }
                         }
