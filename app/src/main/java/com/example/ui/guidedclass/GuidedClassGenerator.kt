@@ -474,88 +474,15 @@ class GuidedClassGenerator(
                 retrieverContext.take(18_000)
             }
 
-            if (!isOnline) {
-                val localStep = buildLocalSectionStep(
-                    pdf = pdf,
-                    blueprint = blueprint,
-                    sourceMaterial = sourceMaterial,
-                    tutor = tutor
-                )
-                return@withContext Result.success(localStep)
-            }
+            val localStep = buildLocalSectionStep(
+                pdf = pdf,
+                blueprint = blueprint,
+                sourceMaterial = sourceMaterial,
+                tutor = tutor,
+                isFallbackNotice = false
+            )
 
-            val sectionBitmaps = if (sourceMaterial.length < 120) {
-                renderSectionPages(pdf, blueprint.startPage, blueprint.endPage)
-            } else {
-                emptyList()
-            }
-
-            if (sourceMaterial.isBlank() && sectionBitmaps.isEmpty() && blueprint.targetConcepts.isEmpty()) {
-                val localEmpty = buildLocalSectionStep(pdf, blueprint, "", tutor)
-                return@withContext Result.success(localEmpty)
-            }
-
-            val conceptsRoster = if (blueprint.targetConcepts.isNotEmpty()) {
-                blueprint.targetConcepts.joinToString("\n") { c ->
-                    "- ${c.conceptName} [${c.conceptType}, págs. ${c.pagesCsv}, imp. ${c.importance}]: \"${c.sourceExcerpt}\""
-                }
-            } else {
-                "(Sin mapa previo; cubre TODOS los conceptos presentes en estas páginas ${blueprint.startPage}–${blueprint.endPage})"
-            }
-
-            val continuityNote = if (previousConceptNames.isNotEmpty()) {
-                "Conceptos recién vistos en la sección previa (úsalos para conectar en `rel`): ${previousConceptNames.takeLast(6).joinToString(", ")}."
-            } else {
-                "Esta es la primera sección del documento."
-            }
-
-            val promptContent = content {
-                text(
-                    """
-                    Imparte la SECCIÓN ${blueprint.sectionIndex + 1} de ${plan.blueprints.size.coerceAtLeast(1)} de la clase "${plan.topicName}" (PDF: "${pdf.title}", Páginas ${blueprint.startPage} a ${blueprint.endPage}) como Prof. ${tutor.characterName}.
-                    $continuityNote
-
-                    CONCEPTOS QUE DEBES CUBRIR AL 100% EN ESTA SECCIÓN (prohibido omitir alguno):
-                    $conceptsRoster
-
-                    REQUISITOS PEDAGÓGICOS OBLIGATORIOS (NO resumas de forma superficial):
-                    1. `obj`: formula el objetivo de esta sección para el estudiante antes de un examen.
-                    2. `concepts`: incluye UNA entrada completa por CADA concepto listado arriba (y cualquier otro clave de estas páginas), explicando:
-                       - `def`: definición y mecanismo completo basado en el PDF;
-                       - `why`: por qué importa en examen o en la práctica clínica;
-                       - `rel`: relación explícita con conceptos anteriores o vecinos;
-                       - `data`: cifras, medidas, porcentajes o clasificaciones literales del PDF;
-                       - `pg`: número de página exacto (entre ${blueprint.startPage} y ${blueprint.endPage}).
-                    3. `facts` y `rules`: extrae todos los datos numéricos, criterios o fórmulas textuales del PDF.
-                    4. `ex`: desarrolla una analogía didáctica o ejemplo clínico concreto basado en el PDF.
-                    5. `mistake`: señala el error típico del estudiante o confusión frecuente en este bloque.
-                    6. `mnem`: incluye regla mnemotécnica cuando ayude a recordar clasificaciones o secuencias.
-                    7. `diagType` / `nodes` / `rows`: usa tabla comparativa (`COMPARISON_TABLE`) o esquema (`FLOW_STEPS` / `CONCEPT_CARDS` / `PROCESS_ARROWS`) cuando ayude a visualizar.
-                    8. `lecture`: redacta la explicación hablada completa de Prof. ${tutor.characterName} en español, desarrollando paso a paso cada concepto con sus citas de página y sin inventar información externa al PDF.
-                    9. `rem`: cierre **"Lo que debes recordar"** con 3 a 5 ideas indispensables de esta sección.
-                    10. `qs`: redacta entre **2 y 3 preguntas de comprobación** (`q`, `ans`, `cNames`) basadas SOLO en estas páginas para verificar comprensión antes de avanzar.
-
-                    TEXTO ORIGINAL DEL PDF (Páginas ${blueprint.startPage}–${blueprint.endPage}):
-                    ${sourceMaterial.ifBlank { "(Usa el mapa de conceptos y las páginas adjuntas como imagen)" }}
-                    """.trimIndent()
-                )
-                sectionBitmaps.take(3).forEach { bmp -> image(bmp) }
-            }
-
-            val primary = createSectionModel("gemini-4-hydrogen", ThinkingLevel.LOW, tutor, profanityIntensity)
-            val fallback = createSectionModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, tutor, profanityIntensity)
-
-            val parsedStep = runJsonClassWithRetriesAndFallback(
-                primary = primary,
-                fallback = fallback,
-                promptContent = promptContent,
-                priority = priority,
-                operationLabel = "Clase S${blueprint.sectionIndex + 1} (${blueprint.startPage}-${blueprint.endPage})"
-            ) { rawJson ->
-                parseSectionStepJson(rawJson, pdf, blueprint, tutor)
-            }
-
-            val coveredIds = computeSectionCoveredConceptIds(parsedStep, blueprint.targetConcepts)
+            val coveredIds = computeSectionCoveredConceptIds(localStep, blueprint.targetConcepts)
             val cacheEntity = GuidedClassSectionCacheEntity(
                 pdfId = pdf.id,
                 sectionIndex = blueprint.sectionIndex,
@@ -563,14 +490,14 @@ class GuidedClassGenerator(
                 endPage = blueprint.endPage,
                 tutorId = tutor.id,
                 contentFingerprint = fingerprint,
-                sectionJson = GuidedClassProgressStore.serializeStep(parsedStep),
+                sectionJson = GuidedClassProgressStore.serializeStep(localStep),
                 coveredConceptIdsJson = GuidedClassProgressStore.encodeLongSet(coveredIds),
                 isGapFill = blueprint.isGapFill,
-                generatedWithAi = true
+                generatedWithAi = false
             )
             dao.upsertGuidedClassSectionCache(cacheEntity)
 
-            Result.success(parsedStep)
+            Result.success(localStep)
         } catch (e: CancellationException) {
             throw e
         } catch (e: DailyQuotaExhaustedException) {
@@ -1154,68 +1081,13 @@ class GuidedClassGenerator(
     ): GuidedClassAnswerEvaluation = withContext(Dispatchers.IO) {
         val cleanAnswer = studentAnswer.trim()
         val pdfContext = buildRelevantPdfContext(pdfId, step.sourcePage1Based, cleanAnswer)
-
-        if (!isOnline) {
-            return@withContext evaluateCheckpointLocally(
-                step = step,
-                expectedAnswerHint = expectedAnswerHint,
-                studentAnswer = cleanAnswer,
-                pdfContext = pdfContext,
-                noticeBanner = "Modo sin conexión: ${tutor.characterName} evaluó tu respuesta comparándola localmente con tu PDF."
-            )
-        }
-
-        try {
-            val prompt = content {
-                text(
-                    """
-                    Estamos en medio de la clase "$topicName" del PDF "$pdfTitle", sección "${step.title}" (Págs. ${step.startPage1Based}–${step.endPage1Based}).
-                    Pregunta que hizo Prof. ${tutor.characterName} al estudiante:
-                    "$checkpointQuestion"
-
-                    Conceptos e ideas del pizarrón en esta parte:
-                    ${step.keyIdeas.joinToString("\n") { "- $it" }}
-                    ${if (step.formulasOrRules.isNotEmpty()) "Datos/Fórmulas/reglas: ${step.formulasOrRules.joinToString(" | ")}" else ""}
-                    Respuesta de referencia del PDF: ${expectedAnswerHint.ifBlank { step.expectedAnswerHint.ifBlank { step.keyIdeas.firstOrNull().orEmpty() } }}
-
-                    Fragmentos reales del PDF:
-                    ${pdfContext.take(14_000).ifBlank { step.toshiroExplanation }}
-
-                    Respuesta del estudiante:
-                    "$cleanAnswer"
-
-                    Instrucciones obligatorias:
-                    1. Evalúa usando ÚNICAMENTE la evidencia del PDF.
-                    2. Si verdict = CORRECT: felicita en spokenFeedback con el estilo de ${tutor.characterName} y confirma qué acertó; deja boardCorrectionTitle vacío.
-                    3. Si verdict = PARTIAL o INCORRECT: corrige en spokenFeedback manteniendo tu estilo docente, llena boardCorrectionTitle, boardCorrectionSummary, remedialExample (sacado del PDF) y, si ayuda a entender, llena remedialDiagramType (FLOW_STEPS, CONCEPT_CARDS o COMPARISON_TABLE) con nodos o filas breves.
-                    """.trimIndent()
-                )
-            }
-
-            val primary = createInteractiveJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, checkpointEvalSchema, tutor, profanityIntensity)
-            val fallback = createInteractiveJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, checkpointEvalSchema, tutor, profanityIntensity)
-            runJsonClassWithRetriesAndFallback(
-                primary = primary,
-                fallback = fallback,
-                promptContent = prompt,
-                priority = GeminiRequestPriority.INTERACTIVE,
-                operationLabel = "Evaluar checkpoint clase"
-            ) { raw ->
-                parseCheckpointEvaluationJson(raw, step, expectedAnswerHint)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val technical = aiService.toFriendlySpanishError(e)
-            AppDiagnosticLogger.warn(TAG, "Error evaluando checkpoint en clase: $technical", e)
-            evaluateCheckpointLocally(
-                step = step,
-                expectedAnswerHint = expectedAnswerHint,
-                studentAnswer = cleanAnswer,
-                pdfContext = pdfContext,
-                noticeBanner = "Reconectando con tu tutor… Evaluación local activada con el contenido guardado del PDF."
-            )
-        }
+        evaluateCheckpointLocally(
+            step = step,
+            expectedAnswerHint = expectedAnswerHint,
+            studentAnswer = cleanAnswer,
+            pdfContext = pdfContext,
+            noticeBanner = "${tutor.characterName} evaluó tu respuesta localmente con el contenido de tu PDF (sin consumo de cuota)."
+        )
     }
 
     suspend fun answerStudentClassQuestion(
@@ -1230,60 +1102,12 @@ class GuidedClassGenerator(
     ): GuidedClassStudentQuestionReply = withContext(Dispatchers.IO) {
         val cleanQuestion = studentQuestion.trim()
         val pdfContext = buildRelevantPdfContext(pdfId, currentStep.sourcePage1Based, cleanQuestion)
-
-        if (!isOnline) {
-            return@withContext answerQuestionLocally(
-                currentStep = currentStep,
-                studentQuestion = cleanQuestion,
-                pdfContext = pdfContext,
-                noticeBanner = "Modo sin conexión: respuesta generada con los fragmentos locales de tu PDF."
-            )
-        }
-
-        try {
-            val prompt = content {
-                text(
-                    """
-                    El estudiante interrumpió momentáneamente la clase "$topicName" (PDF: "$pdfTitle", Sección actual: "${currentStep.title}", Págs. ${currentStep.startPage1Based}–${currentStep.endPage1Based}) para hacer esta pregunta:
-                    "$cleanQuestion"
-
-                    Contexto actual del pizarrón:
-                    ${currentStep.keyIdeas.joinToString("\n") { "- $it" }}
-
-                    Fragmentos reales de los PDFs de este tema:
-                    ${pdfContext.take(14_000).ifBlank { currentStep.toshiroExplanation }}
-
-                    Instrucciones obligatorias:
-                    1. Responde como Prof. ${tutor.characterName} de forma clara y completa en español usando ÚNICAMENTE la información de los PDFs proporcionados y citando página si aplica.
-                    2. Si el PDF NO contiene la respuesta o falta información, marca notInPdf = true y dilo explícitamente sin inventar datos.
-                    3. Llena boardNoteTitle, boardNotePoints (1-3 viñetas) y boardExample si ayuda en el pizarrón, y opcionalmente diagramType/diagramNodes para un esquema simple.
-                    """.trimIndent()
-                )
-            }
-
-            val primary = createInteractiveJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, studentQuestionSchema, tutor, profanityIntensity)
-            val fallback = createInteractiveJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, studentQuestionSchema, tutor, profanityIntensity)
-            runJsonClassWithRetriesAndFallback(
-                primary = primary,
-                fallback = fallback,
-                promptContent = prompt,
-                priority = GeminiRequestPriority.INTERACTIVE,
-                operationLabel = "Responder duda en clase"
-            ) { raw ->
-                parseStudentQuestionReplyJson(raw)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val technical = aiService.toFriendlySpanishError(e)
-            AppDiagnosticLogger.warn(TAG, "Error respondiendo duda en clase: $technical", e)
-            answerQuestionLocally(
-                currentStep = currentStep,
-                studentQuestion = cleanQuestion,
-                pdfContext = pdfContext,
-                noticeBanner = "Reconectando con tu tutor… Se usó el texto local de tu PDF para responder."
-            )
-        }
+        answerQuestionLocally(
+            currentStep = currentStep,
+            studentQuestion = cleanQuestion,
+            pdfContext = pdfContext,
+            noticeBanner = "${tutor.characterName} respondió tu duda usando los fragmentos locales de tu PDF (sin consumo de cuota)."
+        )
     }
 
     suspend fun transcribeAudioWavWithGemini(wavBytes: ByteArray): Result<String> = withContext(Dispatchers.IO) {
