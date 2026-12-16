@@ -112,6 +112,15 @@ data class ConceptMapSectionAiResult(
     val discardedSamples: List<String> = emptyList()
 )
 
+data class PageOcrAiResult(
+    val pageNumber: Int,
+    val transcribedText: String,
+    val visualDescription: String,
+    val isImageOnlyNoReadableText: Boolean,
+    val illegibilityNotes: String = "",
+    val wasJsonRepaired: Boolean = false
+)
+
 data class TutorChatReply(
     val text: String,
     val missingMaterialInfo: Boolean = false,
@@ -305,6 +314,15 @@ class SenseiAiService(
         )
     )
 
+    private val pageOcrSchema = Schema.obj(
+        properties = mapOf(
+            "textoTranscrito" to Schema.string("Transcripción estrictamente literal del texto visible en la diapositiva o página (sin corregir, traducir ni completar términos; usa [ilegible] si algo no se lee con claridad)"),
+            "descripcionVisual" to Schema.string("Descripción breve y objetiva de esquemas, diagramas, tablas o imágenes clínicas relevantes; no inventar datos"),
+            "soloImagenSinTexto" to Schema.boolean("true únicamente si la página es solo fotografía clínica, radiografía o ilustración sin texto estudiable útil; false si contiene texto legible"),
+            "notasIlegibilidad" to Schema.string("Detalle breve si hubo zonas marcadas como [ilegible]; cadena vacía si todo fue legible")
+        )
+    )
+
     private val primaryBatchModel by lazy {
         createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, batchSchema, maxTokens = 8192)
     }
@@ -316,6 +334,12 @@ class SenseiAiService(
     }
     private val fallbackConceptMapModel by lazy {
         createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, conceptMapSchema, maxTokens = 16384)
+    }
+    private val primaryOcrModel by lazy {
+        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.LOW, pageOcrSchema, maxTokens = 4096)
+    }
+    private val fallbackOcrModel by lazy {
+        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, pageOcrSchema, maxTokens = 4096)
     }
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
@@ -940,6 +964,134 @@ class SenseiAiService(
         )
     }
 
+    suspend fun extractPageOcrWithRetry(
+        pdfTitle: String,
+        pageNumber: Int,
+        totalPages: Int,
+        pageBitmap: Bitmap,
+        onRetryStatus: suspend (attempt: Int, maxAttempts: Int, message: String) -> Unit = { _, _, _ -> }
+    ): Result<PageOcrAiResult> {
+        val maxAttempts = 3
+        var lastError: Throwable? = null
+
+        for (attempt in 1..maxAttempts) {
+            try {
+                AppDiagnosticLogger.info(
+                    TAG,
+                    "OCR Visión pág. $pageNumber/$totalPages de '$pdfTitle' (${pageBitmap.width}x${pageBitmap.height}px, intento=$attempt/$maxAttempts)"
+                )
+                val promptContent: Content = content {
+                    text(
+                        """
+                        Realiza OCR estricto de la página $pageNumber (de $totalPages) del documento "$pdfTitle".
+
+                        REGLAS INQUEBRANTABLES DE TRANSCRIPCIÓN LITERAL:
+                        1. Transcribe el texto visible DE FORMA ESTRICTAMENTE LITERAL (palabra por palabra, cifras, unidades, símbolos y títulos tal como aparecen en la imagen). Si hay tablas o cuadros, represéntalos de forma fiel manteniendo sus encabezados y valores exactos.
+                        2. PROHIBIDO corregir ortografía clínica, completar palabras cortadas, traducir idiomas, parafrasear, resumir o "arreglar" términos que no se distingan con certeza.
+                        3. Todo fragmento, cifra o palabra borrosa, pixelada, tapada o dudosa DEBE escribirse exactamente como `[ilegible]` (sin intentar adivinar).
+                        4. En `descripcionVisual`, describe brevemente (1–2 frases objetivas) los esquemas, diagramas, tablas o imágenes clínicas visibles, sin inventar diagnósticos ni conceptos no escritos.
+                        5. Si la página es ÚNICAMENTE una fotografía clínica, radiografía o ilustración sin texto estudiable legible: marca `soloImagenSinTexto = true`, deja `textoTranscrito = ""` y describe objetivamente la imagen en `descripcionVisual`. No inventes texto ni conceptos.
+                        6. Responde únicamente con el esquema JSON.
+                        """.trimIndent()
+                    )
+                    image(pageBitmap)
+                }
+
+                val jsonString = runWithFallback(
+                    primary = primaryOcrModel,
+                    fallback = fallbackOcrModel,
+                    operationName = "OCR Pág. $pageNumber ($pdfTitle)",
+                    priority = GeminiRequestPriority.BACKGROUND,
+                    onWaitingStatus = { waitMsg ->
+                        onRetryStatus(attempt, maxAttempts, waitMsg)
+                    }
+                ) { model ->
+                    val sb = StringBuilder()
+                    model.generateContentStream(promptContent).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) sb.append(delta)
+                    }
+                    sb.toString()
+                }
+
+                if (jsonString.isBlank()) {
+                    throw IllegalStateException("El modelo devolvió respuesta OCR vacía en pág. $pageNumber.")
+                }
+
+                val parsed = parsePageOcrJson(rawJson = jsonString, pageNumber = pageNumber)
+                AppDiagnosticLogger.info(
+                    TAG,
+                    "OCR pág. $pageNumber completado (chars=${parsed.transcribedText.length}, soloImagen=${parsed.isImageOnlyNoReadableText})"
+                )
+                return Result.success(parsed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DailyQuotaExhaustedException) {
+                return Result.failure(e)
+            } catch (e: Exception) {
+                lastError = e
+                AppDiagnosticLogger.error(
+                    TAG,
+                    "Fallo OCR pág. $pageNumber de '$pdfTitle' (intento $attempt/$maxAttempts)",
+                    e
+                )
+                if (!isTransientAiFailure(e) || attempt >= maxAttempts) {
+                    break
+                }
+                val baseDelay = 1_500L * (1L shl (attempt - 1))
+                val jitter = kotlin.random.Random.nextLong(200L, 650L)
+                val waitMs = (baseDelay + jitter).coerceAtMost(GeminiRateLimiterQueue.MAX_BACKOFF_MS)
+                val waitSec = ((waitMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                onRetryStatus(
+                    attempt,
+                    maxAttempts,
+                    "Reintento $attempt/$maxAttempts OCR pág. $pageNumber en $waitSec s..."
+                )
+                delay(waitMs)
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("No se pudo leer con OCR la página $pageNumber."))
+    }
+
+    internal fun parsePageOcrJson(
+        rawJson: String,
+        pageNumber: Int
+    ): PageOcrAiResult {
+        val cleaned = rawJson.trim()
+            .removePrefix("```json").removePrefix("```JSON").removePrefix("```")
+            .removeSuffix("```").trim()
+
+        var wasRepaired = false
+        val obj = runCatching {
+            val firstBrace = cleaned.indexOf('{')
+            JSONObject(if (firstBrace >= 0) cleaned.substring(firstBrace) else cleaned)
+        }.getOrNull() ?: run {
+            wasRepaired = true
+            TruncatedJsonRepair.repairAndParseObject(rawJson)
+        } ?: throw org.json.JSONException("JSON de OCR inválido o truncado en página $pageNumber.")
+
+        val transcribed = obj.optString("textoTranscrito").trim()
+        val visual = obj.optString("descripcionVisual").trim()
+        val rawImageOnly = obj.optBoolean("soloImagenSinTexto", false)
+        val notes = obj.optString("notasIlegibilidad").trim()
+        val meaningfulText = transcribed.replace("[ilegible]", "").trim()
+        val isImageOnly = rawImageOnly || meaningfulText.isBlank()
+        val mergedVisual = if (isImageOnly && visual.isBlank() && transcribed.isNotBlank()) {
+            transcribed
+        } else {
+            visual
+        }
+
+        return PageOcrAiResult(
+            pageNumber = pageNumber,
+            transcribedText = if (isImageOnly) "" else transcribed,
+            visualDescription = mergedVisual,
+            isImageOnlyNoReadableText = isImageOnly,
+            illegibilityNotes = notes,
+            wasJsonRepaired = wasRepaired
+        )
+    }
+
     suspend fun evaluateAnswer(
         question: StudyQuestionEntity,
         userAnswer: String,
@@ -1475,6 +1627,50 @@ class SenseiAiService(
                 correctAnswer = sentence,
                 keyConcept = "$keyword (Págs. $startPage–$endPage)",
                 sourceHint = "Págs. $startPage–$endPage • Fragmento ${idx + 1}"
+            )
+        }
+    }
+
+    /**
+     * Genera preguntas locales marcadas explícitamente con origen "OCR" en `sourceHint`,
+     * excluyendo páginas marcadas como SOLO IMAGEN para no inventar contenido ni preguntas.
+     */
+    fun buildLocalOcrQuestionsFromChunk(
+        topicId: Long,
+        pdfId: Long,
+        chunkId: Long,
+        pdfTitle: String,
+        startPage: Int,
+        endPage: Int,
+        chunkContentText: String
+    ): List<StudyQuestionEntity> {
+        val readableOcrOnly = com.example.data.pdf.PdfOcrContentMerger
+            .extractReadableTextFromOcrBlocksOnly(chunkContentText)
+        if (readableOcrOnly.length < 30) return emptyList()
+
+        val sentences = readableOcrOnly
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .split(Regex("[.!?]+"))
+            .map { it.trim() }
+            .filter { it.length in 45..260 && "[ilegible]" !in it.lowercase() }
+            .distinct()
+            .take(3)
+
+        if (sentences.isEmpty()) return emptyList()
+
+        return sentences.mapIndexed { idx, sentence ->
+            val words = sentence.split(" ").filter { it.length > 4 }
+            val keyword = words.maxByOrNull { it.length } ?: "concepto OCR"
+            StudyQuestionEntity(
+                topicId = topicId,
+                pdfId = pdfId,
+                chunkId = chunkId,
+                questionText = "Según el texto leído por OCR sobre \"$keyword\" ($pdfTitle, págs. $startPage–$endPage), explica qué indica:",
+                questionType = "OPEN",
+                correctAnswer = sentence,
+                keyConcept = "$keyword (OCR Págs. $startPage–$endPage)",
+                sourceHint = "OCR • Págs. $startPage–$endPage • Fragmento ${idx + 1}"
             )
         }
     }

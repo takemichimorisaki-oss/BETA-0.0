@@ -69,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +100,9 @@ import com.example.data.pdf.ConceptMapPdfSectionStats
 import com.example.data.pdf.ConceptMapProgress
 import com.example.data.pdf.ConceptMapRegenStagingStatus
 import com.example.data.pdf.PdfIndexingWorkScheduler
+import com.example.data.pdf.PdfOcrCostEstimate
+import com.example.data.pdf.PdfOcrPdfStatusSnapshot
+import com.example.data.pdf.PdfOcrRunProgress
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.PdfBatchProgress
 import com.example.model.PdfQueueStatus
@@ -112,7 +116,14 @@ import com.example.ui.components.libraryPenguinDrawableRes
 import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.theme.LocalSenseiSemanticColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
+
+private data class OcrConfirmRequest(
+    val pdf: PdfDocumentEntity,
+    val estimate: PdfOcrCostEstimate,
+    val onlyFailedPages: Boolean
+)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -154,16 +165,24 @@ fun PdfVaultScreen(
     onRetryFailedRegenSections: (PdfDocumentEntity) -> Unit = {},
     onApplyPartialRegen: (PdfDocumentEntity) -> Unit = {},
     onDiscardRegenDraft: (PdfDocumentEntity) -> Unit = {},
+    ocrSnapshotsByPdf: Map<Long, PdfOcrPdfStatusSnapshot> = emptyMap(),
+    activeOcrProgress: Map<Long, PdfOcrRunProgress> = emptyMap(),
+    onRequestOcrCostEstimate: suspend (PdfDocumentEntity, Boolean) -> PdfOcrCostEstimate? = { _, _ -> null },
+    onStartPageOcr: (PdfDocumentEntity, Boolean) -> Unit = { _, _ -> },
+    onPausePageOcr: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val semantics = LocalSenseiSemanticColors.current
+    val coroutineScope = rememberCoroutineScope()
     var pendingImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var replaceTargetPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var editTopicsForPdf by remember { mutableStateOf<PdfWithTopics?>(null) }
     var viewerConceptsForPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var regenerateConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var applyPartialConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var ocrConfirmRequest by remember { mutableStateOf<OcrConfirmRequest?>(null) }
+    var estimatingOcrPdfId by remember { mutableStateOf<Long?>(null) }
     var showLimitWarningDialog by remember { mutableStateOf(false) }
     var batteryPromptDismissed by remember { mutableStateOf(false) }
     var hasNotifPermission by remember {
@@ -211,7 +230,54 @@ fun PdfVaultScreen(
             sections = conceptSectionsByPdf[targetPdf.id].orEmpty(),
             coverage = pdfCoverageSummaries[targetPdf.id] ?: ConceptCoverageSummary(),
             diagnostics = conceptDiagnosticsByPdf[targetPdf.id],
+            ocrSnapshot = ocrSnapshotsByPdf[targetPdf.id],
             onDismiss = { viewerConceptsForPdf = null }
+        )
+    }
+
+    ocrConfirmRequest?.let { req ->
+        val est = req.estimate
+        AlertDialog(
+            onDismissRequest = { ocrConfirmRequest = null },
+            title = { Text("Leer páginas con imágenes (OCR)") },
+            text = {
+                Text(
+                    buildString {
+                        append("Documento: \"${est.pdfTitle}\"\n\n")
+                        append("• Páginas sin texto embebido: ${est.totalNoTextPages}\n")
+                        append("• Ya leídas y guardadas (texto/caché): ${est.alreadyReadPages}\n")
+                        append("• Llamadas de visión Gemini a consumir ahora: ~${est.pendingOcrApiCalls}\n")
+                        if (est.hasExistingConceptMap || est.estimatedMapCallsAfterOcr > 0) {
+                            append("• Actualización del mapa de este PDF al terminar sin errores: ~${est.estimatedMapCallsAfterOcr} llamada(s)\n")
+                        }
+                        append("\nModelo: gemini-3.5-flash-lite (respaldo gemini-4-hydrogen) en cola segura.\n")
+                        append("El texto OCR se guardará dentro de tus apuntes (pdf_chunks) y las imágenes sin texto legible no inventarán conceptos.")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        ocrConfirmRequest = null
+                        onStartPageOcr(req.pdf, req.onlyFailedPages)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_start_ocr_${req.pdf.id}")
+                ) {
+                    Text(if (est.pendingOcrApiCalls > 0) "Iniciar OCR" else "Actualizar mapa")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { ocrConfirmRequest = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_start_ocr_${req.pdf.id}")
+                ) {
+                    Text("Cancelar")
+                }
+            }
         )
     }
 
@@ -797,13 +863,17 @@ fun PdfVaultScreen(
                         val pdfDiagnostics = conceptDiagnosticsByPdf[pdf.id]
                         val pdfCoverage = pdfCoverageSummaries[pdf.id] ?: ConceptCoverageSummary()
                         val pdfConcepts = conceptsByPdf[pdf.id].orEmpty()
-                        val gapReport = remember(pdf.id, pdf.rangeStartPage, pdf.rangeEndPage, pdfConcepts, pdfSections) {
+                        val ocrSnapshot = ocrSnapshotsByPdf[pdf.id]
+                        val ocrProgress = activeOcrProgress[pdf.id]
+                        val imageOnlyOcrSet = ocrSnapshot?.imageOnlyOcrPages.orEmpty()
+                        val gapReport = remember(pdf.id, pdf.rangeStartPage, pdf.rangeEndPage, pdfConcepts, pdfSections, imageOnlyOcrSet) {
                             if (pdfSections.isNotEmpty()) {
                                 ConceptMapGenerator.computePageCoverageGaps(
                                     startPage = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1)),
                                     endPage = pdf.rangeEndPage.coerceIn(pdf.rangeStartPage.coerceAtLeast(1), pdf.pageCount.coerceAtLeast(1)),
                                     concepts = pdfConcepts,
-                                    sections = pdfSections
+                                    sections = pdfSections,
+                                    imageOnlyPages = imageOnlyOcrSet
                                 )
                             } else null
                         }
@@ -1017,6 +1087,63 @@ fun PdfVaultScreen(
                                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Reintentar mapa (${sectionStats!!.failedSections})")
+                                }
+                            }
+                            if (ocrProgress != null) {
+                                OutlinedButton(
+                                    onClick = { onPausePageOcr(pdf.id) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pause_ocr_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Pausar OCR")
+                                }
+                            } else if (ocrSnapshot != null && ocrSnapshot.hasNoTextPages) {
+                                if (ocrSnapshot.pendingOcrPages.isNotEmpty()) {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            estimatingOcrPdfId = pdf.id
+                                            coroutineScope.launch {
+                                                val est = onRequestOcrCostEstimate(pdf, false)
+                                                estimatingOcrPdfId = null
+                                                if (est != null) {
+                                                    ocrConfirmRequest = OcrConfirmRequest(pdf, est, onlyFailedPages = false)
+                                                }
+                                            }
+                                        },
+                                        enabled = isOnline && estimatingOcrPdfId != pdf.id,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("start_ocr_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Leer páginas con imágenes (${ocrSnapshot.pendingOcrPages.size})")
+                                    }
+                                }
+                                if (ocrSnapshot.failedOcrPages.isNotEmpty()) {
+                                    Button(
+                                        onClick = {
+                                            estimatingOcrPdfId = pdf.id
+                                            coroutineScope.launch {
+                                                val est = onRequestOcrCostEstimate(pdf, true)
+                                                estimatingOcrPdfId = null
+                                                if (est != null) {
+                                                    ocrConfirmRequest = OcrConfirmRequest(pdf, est, onlyFailedPages = true)
+                                                }
+                                            }
+                                        },
+                                        enabled = isOnline && estimatingOcrPdfId != pdf.id,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("retry_failed_ocr_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reintentar OCR fallidas (${ocrSnapshot.failedOcrPages.size})")
+                                    }
                                 }
                             }
                             if (pdfConcepts.isNotEmpty() || (sectionStats?.hasStarted == true)) {
@@ -1558,18 +1685,22 @@ private fun ConceptMapViewerDialog(
     sections: List<PdfConceptSectionEntity>,
     coverage: ConceptCoverageSummary,
     diagnostics: ConceptMapPdfDiagnostics?,
+    ocrSnapshot: PdfOcrPdfStatusSnapshot? = null,
     onDismiss: () -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedMasteryFilter by remember { mutableStateOf<ConceptMasteryState?>(null) }
+    var onlyOcrFilter by remember { mutableStateOf(false) }
     var showSectionDiagnostics by remember { mutableStateOf(false) }
     var showDiscardedSamples by remember { mutableStateOf(false) }
 
+    val ocrPagesSet = ocrSnapshot?.completedOcrPages.orEmpty()
+    val imageOnlyOcrSet = ocrSnapshot?.imageOnlyOcrPages.orEmpty()
     val safeStart = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1))
     val safeEnd = pdf.rangeEndPage.coerceIn(safeStart, pdf.pageCount.coerceAtLeast(1))
-    val gapReport = remember(pdf.id, safeStart, safeEnd, concepts, sections) {
-        ConceptMapGenerator.computePageCoverageGaps(safeStart, safeEnd, concepts, sections)
+    val gapReport = remember(pdf.id, safeStart, safeEnd, concepts, sections, imageOnlyOcrSet) {
+        ConceptMapGenerator.computePageCoverageGaps(safeStart, safeEnd, concepts, sections, imageOnlyOcrSet)
     }
 
     val conceptsPerSection = remember(concepts, sections) {
@@ -1584,16 +1715,32 @@ private fun ConceptMapViewerDialog(
         }
     }
 
-    val filteredConcepts = remember(concepts, searchQuery, selectedMasteryFilter) {
+    val ocrConceptsCount = remember(concepts, ocrPagesSet) {
+        if (ocrPagesSet.isEmpty()) 0
+        else concepts.count { c ->
+            val pages = c.pagesCsv.split(',').mapNotNull { it.trim().toIntOrNull() }
+                .ifEmpty { (c.startPage..c.endPage).toList() }
+            pages.any { it in ocrPagesSet }
+        }
+    }
+
+    val filteredConcepts = remember(concepts, searchQuery, selectedMasteryFilter, onlyOcrFilter, ocrPagesSet) {
         val q = searchQuery.trim().lowercase()
         concepts.filter { c ->
             val masteryOk = selectedMasteryFilter == null ||
                 ConceptMasteryState.fromId(c.masteryState) == selectedMasteryFilter
+            val ocrOk = if (!onlyOcrFilter) {
+                true
+            } else {
+                val pages = c.pagesCsv.split(',').mapNotNull { it.trim().toIntOrNull() }
+                    .ifEmpty { (c.startPage..c.endPage).toList() }
+                pages.any { it in ocrPagesSet }
+            }
             val queryOk = q.isBlank() ||
                 c.conceptName.lowercase().contains(q) ||
                 c.sourceExcerpt.lowercase().contains(q) ||
                 c.pagesCsv.contains(q)
-            masteryOk && queryOk
+            masteryOk && ocrOk && queryOk
         }
     }
 
@@ -1717,6 +1864,14 @@ private fun ConceptMapViewerDialog(
                                 color = semantics.success
                             )
                         }
+                        if (gapReport.imageOnlyOcrPages.isNotEmpty()) {
+                            Text(
+                                text = "Solo imagen (descrita por OCR, sin conceptos inventados): págs. ${gapReport.imageOnlyOcrPages.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("concept_map_image_only_pages_note")
+                            )
+                        }
 
                         if (showDiscardedSamples && diagnostics != null && diagnostics.discardedSamples.isNotEmpty()) {
                             Surface(
@@ -1834,6 +1989,14 @@ private fun ConceptMapViewerDialog(
                                 label = { Text("${state.label} ($count)") }
                             )
                         }
+                        if (ocrPagesSet.isNotEmpty()) {
+                            FilterChip(
+                                selected = onlyOcrFilter,
+                                onClick = { onlyOcrFilter = !onlyOcrFilter },
+                                label = { Text("Solo OCR ($ocrConceptsCount)") },
+                                modifier = Modifier.testTag("filter_ocr_concepts")
+                            )
+                        }
                     }
 
                     if (filteredConcepts.isEmpty()) {
@@ -1869,6 +2032,11 @@ private fun ConceptMapViewerDialog(
                                         }
                                     }.getOrDefault(emptyList())
                                 }
+                                val conceptPages = remember(concept.pagesCsv, concept.startPage, concept.endPage) {
+                                    concept.pagesCsv.split(',').mapNotNull { it.trim().toIntOrNull() }
+                                        .ifEmpty { (concept.startPage..concept.endPage).toList() }
+                                }
+                                val isFromOcr = conceptPages.any { it in ocrPagesSet }
                                 Card(modifier = Modifier.fillMaxWidth()) {
                                     Column(
                                         modifier = Modifier.padding(12.dp),
@@ -1887,6 +2055,20 @@ private fun ConceptMapViewerDialog(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
+                                            }
+                                            if (isFromOcr) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                                    shape = MaterialTheme.shapes.extraSmall,
+                                                    modifier = Modifier.testTag("concept_ocr_badge_${concept.id}")
+                                                ) {
+                                                    Text(
+                                                        text = "OCR",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                             Surface(
                                                 color = MaterialTheme.colorScheme.secondaryContainer,

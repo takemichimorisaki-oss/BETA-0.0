@@ -55,6 +55,8 @@ class PdfIndexingWorker(
         val onlyFailedConceptSections = inputData.getBoolean(KEY_ONLY_FAILED_CONCEPT_SECTIONS, false)
         val regenerateConceptMap = inputData.getBoolean(KEY_REGENERATE_CONCEPT_MAP, false)
         val resumeStagedRegen = inputData.getBoolean(KEY_RESUME_STAGED_REGEN, true)
+        val runPageOcr = inputData.getBoolean(KEY_RUN_PAGE_OCR, false)
+        val onlyFailedOcrPages = inputData.getBoolean(KEY_ONLY_FAILED_OCR_PAGES, false)
 
         val container = AppContainer.getInstance(applicationContext)
         container.networkMonitor.refresh()
@@ -137,6 +139,137 @@ class PdfIndexingWorker(
                         KEY_STATUS_MESSAGE to "Iniciando lotes..."
                     )
                 )
+
+                val onMapProg: suspend (ConceptMapProgress) -> Unit = { mapProg ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastNotificationUpdateMs >= 450L || mapProg.completedSections >= mapProg.totalSections) {
+                        lastNotificationUpdateMs = now
+                        val notifTitle = if (regenerateConceptMap || runPageOcr || mapProg.isRegeneration) {
+                            "Regenerando mapa: $docHeader"
+                        } else {
+                            "Mapa de conceptos: $docHeader"
+                        }
+                        runCatching {
+                            setForeground(
+                                createForegroundInfo(
+                                    title = notifTitle,
+                                    text = mapProg.message,
+                                    currentProgress = mapProg.completedSections.coerceIn(0, mapProg.totalSections.coerceAtLeast(1)),
+                                    maxProgress = mapProg.totalSections.coerceAtLeast(1),
+                                    indeterminate = mapProg.isRetrying
+                                )
+                            )
+                        }
+                    }
+                }
+
+                if (runPageOcr) {
+                    setForeground(
+                        createForegroundInfo(
+                            title = "Leyendo imágenes (OCR): $docHeader",
+                            text = "Preparando páginas escaneadas...",
+                            currentProgress = 0,
+                            maxProgress = 1,
+                            indeterminate = true
+                        )
+                    )
+                    val ocrResult = container.pageOcrProcessor.runOcrForPdf(
+                        pdfId = pdfId,
+                        isOnline = container.networkMonitor.isOnline.value,
+                        onlyFailedPages = onlyFailedOcrPages,
+                        onProgress = { ocrProg ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotificationUpdateMs >= 450L || ocrProg.processedPages >= ocrProg.totalTargetPages) {
+                                lastNotificationUpdateMs = now
+                                runCatching {
+                                    setForeground(
+                                        createForegroundInfo(
+                                            title = "Leyendo imágenes (OCR): $docHeader",
+                                            text = ocrProg.message,
+                                            currentProgress = ocrProg.processedPages.coerceIn(0, ocrProg.totalTargetPages.coerceAtLeast(1)),
+                                            maxProgress = ocrProg.totalTargetPages.coerceAtLeast(1),
+                                            indeterminate = ocrProg.isRetrying
+                                        )
+                                    )
+                                }
+                                runCatching {
+                                    setProgress(
+                                        workDataOf(
+                                            KEY_ACTIVE_PDF_ID to pdfId,
+                                            KEY_ACTIVE_TITLE to pdf.title,
+                                            KEY_CURRENT_BATCH to ocrProg.processedPages,
+                                            KEY_TOTAL_BATCHES to ocrProg.totalTargetPages.coerceAtLeast(1),
+                                            KEY_STATUS_MESSAGE to ocrProg.message
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    )
+                    lastOutcomeMessage = ocrResult.message
+                    when (ocrResult.outcome) {
+                        PdfOcrRunOutcome.DAILY_QUOTA_EXHAUSTED -> {
+                            pausedOrFailedPdfs++
+                            container.preferences.setDailyQuotaBlock(
+                                resetAtMs = ocrResult.dailyResetAtMs,
+                                resetLabel = ocrResult.dailyResetLabel
+                            )
+                            if (ocrResult.dailyResetAtMs > 0L) {
+                                PdfIndexingWorkScheduler.scheduleAutoResumeAt(
+                                    context = applicationContext,
+                                    resetAtMs = ocrResult.dailyResetAtMs
+                                )
+                            }
+                            break
+                        }
+                        PdfOcrRunOutcome.PAUSED,
+                        PdfOcrRunOutcome.OFFLINE,
+                        PdfOcrRunOutcome.PARTIAL_WITH_ERRORS,
+                        PdfOcrRunOutcome.ERROR -> {
+                            pausedOrFailedPdfs++
+                        }
+                        PdfOcrRunOutcome.COMPLETED,
+                        PdfOcrRunOutcome.NO_IMAGE_PAGES -> {
+                            if (ocrResult.failedPagesCount == 0 && !isStopped && !container.conceptMapGenerator.isPaused(pdfId)) {
+                                val mapResult = container.conceptMapGenerator.regenerateConceptMapForPdf(
+                                    pdfId = pdfId,
+                                    isOnline = container.networkMonitor.isOnline.value,
+                                    onlyFailedSections = false,
+                                    resumeExistingStaging = false,
+                                    onProgress = onMapProg
+                                )
+                                lastOutcomeMessage = "${ocrResult.message} • ${mapResult.message}"
+                                when (mapResult.outcome) {
+                                    ConceptMapRunOutcome.COMPLETED,
+                                    ConceptMapRunOutcome.NO_TEXT_ONLY -> completedPdfs++
+                                    ConceptMapRunOutcome.DAILY_QUOTA_EXHAUSTED -> {
+                                        pausedOrFailedPdfs++
+                                        container.preferences.setDailyQuotaBlock(
+                                            resetAtMs = mapResult.dailyResetAtMs,
+                                            resetLabel = mapResult.dailyResetLabel
+                                        )
+                                        if (mapResult.dailyResetAtMs > 0L) {
+                                            PdfIndexingWorkScheduler.scheduleAutoResumeAt(
+                                                context = applicationContext,
+                                                resetAtMs = mapResult.dailyResetAtMs
+                                            )
+                                        }
+                                        break
+                                    }
+                                    ConceptMapRunOutcome.PAUSED,
+                                    ConceptMapRunOutcome.OFFLINE,
+                                    ConceptMapRunOutcome.PARTIAL_WITH_ERRORS,
+                                    ConceptMapRunOutcome.ERROR -> pausedOrFailedPdfs++
+                                }
+                            } else if (ocrResult.failedPagesCount == 0) {
+                                completedPdfs++
+                            } else {
+                                pausedOrFailedPdfs++
+                            }
+                        }
+                    }
+                    continue
+                }
 
                 val batchOutcome = if (!onlyConceptMap) {
                     val runResult = container.pdfVault.processPdfBatches(
@@ -223,28 +356,6 @@ class PdfIndexingWorker(
                     !container.conceptMapGenerator.isPaused(pdfId)
 
                 if (shouldRunConceptMap) {
-                    val onMapProg: suspend (ConceptMapProgress) -> Unit = { mapProg ->
-                        val now = System.currentTimeMillis()
-                        if (now - lastNotificationUpdateMs >= 450L || mapProg.completedSections >= mapProg.totalSections) {
-                            lastNotificationUpdateMs = now
-                            val notifTitle = if (regenerateConceptMap || mapProg.isRegeneration) {
-                                "Regenerando mapa: $docHeader"
-                            } else {
-                                "Mapa de conceptos: $docHeader"
-                            }
-                            runCatching {
-                                setForeground(
-                                    createForegroundInfo(
-                                        title = notifTitle,
-                                        text = mapProg.message,
-                                        currentProgress = mapProg.completedSections.coerceIn(0, mapProg.totalSections.coerceAtLeast(1)),
-                                        maxProgress = mapProg.totalSections.coerceAtLeast(1),
-                                        indeterminate = mapProg.isRetrying
-                                    )
-                                )
-                            }
-                        }
-                    }
                     val mapResult = if (regenerateConceptMap) {
                         container.conceptMapGenerator.regenerateConceptMapForPdf(
                             pdfId = pdfId,
@@ -306,7 +417,8 @@ class PdfIndexingWorker(
                 completedPdfs = completedPdfs,
                 localOnlyPdfs = localOnlyPdfs,
                 pausedOrFailedPdfs = pausedOrFailedPdfs,
-                lastMessage = lastOutcomeMessage
+                lastMessage = lastOutcomeMessage,
+                wasOcrRun = runPageOcr
             )
 
             return Result.success(
@@ -363,10 +475,13 @@ class PdfIndexingWorker(
         completedPdfs: Int,
         localOnlyPdfs: Int,
         pausedOrFailedPdfs: Int,
-        lastMessage: String
+        lastMessage: String,
+        wasOcrRun: Boolean = false
     ) {
         if (!PdfIndexingWorkScheduler.hasNotificationPermission(applicationContext)) return
         val title = when {
+            wasOcrRun && pausedOrFailedPdfs == 0 && completedPdfs > 0 -> "Lectura OCR y mapa completados"
+            wasOcrRun -> "Lectura OCR finalizada con avisos"
             pausedOrFailedPdfs == 0 && completedPdfs > 0 -> "Biblioteca indexada"
             pausedOrFailedPdfs == 0 && localOnlyPdfs > 0 -> "PDFs listos en modo local"
             else -> "Indexación finalizada con avisos"
@@ -424,6 +539,8 @@ class PdfIndexingWorker(
         const val KEY_ONLY_FAILED_CONCEPT_SECTIONS = "only_failed_concept_sections"
         const val KEY_REGENERATE_CONCEPT_MAP = "regenerate_concept_map"
         const val KEY_RESUME_STAGED_REGEN = "resume_staged_regen"
+        const val KEY_RUN_PAGE_OCR = "run_page_ocr"
+        const val KEY_ONLY_FAILED_OCR_PAGES = "only_failed_ocr_pages"
         const val KEY_AUTO_RESUME_PAUSED = "auto_resume_paused"
         const val KEY_ACTIVE_PDF_ID = "active_pdf_id"
         const val KEY_ACTIVE_TITLE = "active_title"
@@ -474,6 +591,32 @@ object PdfIndexingWorkScheduler {
                     PdfIndexingWorker.KEY_USE_AI to useAiIndexing,
                     PdfIndexingWorker.KEY_INCLUDE_FAILED_BATCHES to includeFailedBatches,
                     PdfIndexingWorker.KEY_GENERATE_CONCEPT_MAP to generateConceptMap
+                )
+            )
+            .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(
+                PdfIndexingWorker.UNIQUE_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                request
+            )
+    }
+
+    fun enqueuePageOcrForPdf(
+        context: Context,
+        pdfId: Long,
+        onlyFailedPages: Boolean = false
+    ) {
+        val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
+            .setInputData(
+                workDataOf(
+                    PdfIndexingWorker.KEY_PDF_IDS to longArrayOf(pdfId),
+                    PdfIndexingWorker.KEY_START_BATCHES to intArrayOf(0),
+                    PdfIndexingWorker.KEY_USE_AI to true,
+                    PdfIndexingWorker.KEY_RUN_PAGE_OCR to true,
+                    PdfIndexingWorker.KEY_ONLY_FAILED_OCR_PAGES to onlyFailedPages
                 )
             )
             .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)

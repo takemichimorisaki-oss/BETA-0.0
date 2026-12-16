@@ -336,17 +336,28 @@ class PdfContextRetriever(
                     }
                 }
 
+                val chunkOcrPages = PdfOcrContentMerger.extractOcrPagesInText(c.contentText)
                 val conceptsHeader = if (prioritizedConcepts.isNotEmpty()) {
                     val tags = prioritizedConcepts.take(8).joinToString("; ") { concept ->
                         val typeLabel = ConceptType.fromRaw(concept.conceptType).label
                         val masteryLabel = ConceptMasteryState.fromId(concept.masteryState).label
-                        "${concept.conceptName} [$typeLabel, págs. ${concept.pagesCsv}, $masteryLabel]"
+                        val conceptPages = concept.pagesCsv.split(',').mapNotNull { it.trim().toIntOrNull() }
+                        val isConceptFromOcr = if (conceptPages.isNotEmpty()) {
+                            conceptPages.any { it in chunkOcrPages }
+                        } else {
+                            (concept.startPage..concept.endPage).any { it in chunkOcrPages }
+                        }
+                        val ocrMark = if (isConceptFromOcr) " (OCR)" else ""
+                        "${concept.conceptName} [$typeLabel, págs. ${concept.pagesCsv}$ocrMark, $masteryLabel]"
                     }
                     "Conceptos clave del mapa: $tags\n"
                 } else ""
 
                 val cleanSource = c.contentText.replace(Regex("\\s+"), " ").trim()
-                val header = "[${item.pdfTitle} • Págs. ${c.startPage}-${c.endPage} • ${c.chapterTitle.ifBlank { "Sección ${c.batchIndex + 1}" }}]\n"
+                val ocrChunkTag = if (chunkOcrPages.isNotEmpty()) {
+                    " • OCR págs. ${chunkOcrPages.sorted().joinToString(",")}"
+                } else ""
+                val header = "[${item.pdfTitle} • Págs. ${c.startPage}-${c.endPage}$ocrChunkTag • ${c.chapterTitle.ifBlank { "Sección ${c.batchIndex + 1}" }}]\n"
                 val fixedPrefixLen = header.length + conceptsHeader.length
                 val availableForText = (remainingBudget - fixedPrefixLen - 8).coerceAtLeast(0)
                 if (availableForText <= 80 && cleanSource.length > 80) continue

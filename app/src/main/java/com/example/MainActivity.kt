@@ -170,6 +170,8 @@ private fun SenseiPinguiApp(
     val conceptDiagnosticsByPdf by viewModel.conceptDiagnosticsByPdf.collectAsStateWithLifecycle()
     val activeConceptMapProgress by viewModel.activeConceptMapProgress.collectAsStateWithLifecycle()
     val conceptsByPdf by viewModel.conceptsByPdf.collectAsStateWithLifecycle()
+    val ocrSnapshotsByPdf by viewModel.ocrSnapshotsByPdf.collectAsStateWithLifecycle()
+    val activeOcrProgress by viewModel.activeOcrProgress.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(bannerMessage) {
@@ -412,6 +414,11 @@ private fun SenseiPinguiApp(
                                 onRetryFailedRegenSections = viewModel::retryFailedRegenConceptSections,
                                 onApplyPartialRegen = viewModel::applyPartialRegenConceptMap,
                                 onDiscardRegenDraft = viewModel::discardRegenConceptMap,
+                                ocrSnapshotsByPdf = ocrSnapshotsByPdf,
+                                activeOcrProgress = activeOcrProgress,
+                                onRequestOcrCostEstimate = viewModel::estimatePdfOcrCost,
+                                onStartPageOcr = viewModel::startPdfPageOcr,
+                                onPausePageOcr = viewModel::pausePdfPageOcr,
                                 modifier = Modifier.fillMaxWidth()
                             )
 

@@ -931,6 +931,7 @@ class GuidedClassGenerator(
         startPage: Int,
         endPage: Int
     ): String {
+        val ocrByPage = com.example.data.pdf.PdfOcrContentMerger.extractOcrRecordsFromChunks(chunks)
         val file = File(pdf.localFilePath)
         if (file.exists()) {
             pdfVault.ensurePdfBoxInitialized()
@@ -946,11 +947,24 @@ class GuidedClassGenerator(
                         val clean = runCatching { stripper.getText(doc) }.getOrDefault("")
                             .filter { ch -> ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch)) }
                             .trim()
-                        if (clean.isNotBlank()) "[PÁGINA $pageNum]\n$clean" else ""
+                        if (clean.length >= 20) {
+                            "[PÁGINA $pageNum]\n$clean"
+                        } else {
+                            val ocrRec = ocrByPage[pageNum]
+                            when {
+                                ocrRec != null && ocrRec.isReadableTextAvailable ->
+                                    "[PÁGINA $pageNum (OCR)]\n${ocrRec.toCombinedReadableText()}"
+                                ocrRec != null && ocrRec.status == com.example.data.pdf.PageOcrStatus.IMAGE_ONLY_NO_TEXT &&
+                                    ocrRec.visualDescription.isNotBlank() ->
+                                    "[PÁGINA $pageNum (OCR - Solo imagen)]\n${ocrRec.visualDescription}"
+                                clean.isNotBlank() -> "[PÁGINA $pageNum]\n$clean"
+                                else -> ""
+                            }
+                        }
                     }.trim()
                 }
             }.getOrDefault("")
-            if (extracted.length >= 40) return extracted
+            if (extracted.length >= 20) return extracted
         }
 
         return chunks

@@ -36,7 +36,9 @@ private const val TAG = "ConceptMapGenerator"
 
 data class PageTextSlice(
     val pageNumber: Int,
-    val text: String
+    val text: String,
+    val isOcrSource: Boolean = false,
+    val isImageOnlyNoText: Boolean = false
 )
 
 data class AdaptiveConceptWindow(
@@ -45,7 +47,9 @@ data class AdaptiveConceptWindow(
     val endPage: Int,
     val hasText: Boolean,
     val combinedTextWithMarkers: String,
-    val contentHash: String
+    val contentHash: String,
+    val isImageOnlyOcr: Boolean = false,
+    val containsOcrPages: Boolean = false
 )
 
 data class ConceptMapProgress(
@@ -105,6 +109,7 @@ data class ConceptMapPageCoverageReport(
     val startPage: Int,
     val endPage: Int,
     val noTextPages: List<Int> = emptyList(),
+    val imageOnlyOcrPages: List<Int> = emptyList(),
     val failedPages: List<Int> = emptyList(),
     val emptyWithTextPages: List<Int> = emptyList(),
     val coveredPagesCount: Int = 0
@@ -235,7 +240,8 @@ class ConceptMapHashCache(context: Context) {
 class ConceptMapGenerator(
     private val context: Context,
     private val dao: SenseiDao,
-    private val aiService: SenseiAiService
+    private val aiService: SenseiAiService,
+    private val pageOcrStore: PdfPageOcrStore? = null
 ) {
     private val hashCache: ConceptMapHashCache by lazy { ConceptMapHashCache(context.applicationContext) }
     private val regenerationStore: ConceptMapRegenerationStore by lazy {
@@ -392,6 +398,7 @@ class ConceptMapGenerator(
         val startP = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1))
         val endP = pdf.rangeEndPage.coerceIn(startP, pdf.pageCount.coerceAtLeast(1))
         val pageSlices = extractPageSlices(pdf, file, startP, endP)
+        val imageOnlyPages = pageSlices.filter { it.isImageOnlyNoText }.map { it.pageNumber }.toSet()
         val pageLengths = pageSlices.associate { it.pageNumber to it.text.length }
         val windows = buildAdaptivePageWindows(pageSlices, fileSha256)
 
@@ -415,9 +422,16 @@ class ConceptMapGenerator(
                     startPage = win.startPage,
                     endPage = win.endPage,
                     status = SECTION_STATUS_NO_TEXT,
-                    lastErrorMessage = "Sin texto embebido (página escaneada)"
+                    lastErrorMessage = if (win.isImageOnlyOcr) {
+                        "Solo imagen sin texto legible (descrita por OCR)"
+                    } else {
+                        "Sin texto embebido (página escaneada)"
+                    }
                 )
-                prev != null && prev.startPage == win.startPage && prev.endPage == win.endPage -> prev
+                prev != null &&
+                    prev.startPage == win.startPage &&
+                    prev.endPage == win.endPage &&
+                    prev.status != SECTION_STATUS_NO_TEXT -> prev
                 else -> PdfConceptSectionEntity(
                     id = prev?.id ?: 0,
                     pdfId = pdfId,
@@ -456,7 +470,7 @@ class ConceptMapGenerator(
         if (pendingSections.isEmpty()) {
             clearProgress(pdfId)
             val storedConcepts = dao.getConceptsForPdfOnce(pdfId)
-            val gapReport = computePageCoverageGaps(startP, endP, storedConcepts, currentSections)
+            val gapReport = computePageCoverageGaps(startP, endP, storedConcepts, currentSections, imageOnlyPages)
             return@withContext when {
                 noTextSections == totalSections -> ConceptMapRunResult(
                     outcome = ConceptMapRunOutcome.NO_TEXT_ONLY,
@@ -523,7 +537,11 @@ class ConceptMapGenerator(
                     dao.insertConceptSection(
                         sec.copy(
                             status = SECTION_STATUS_NO_TEXT,
-                            lastErrorMessage = "Sin texto embebido (página escaneada)",
+                            lastErrorMessage = if (win?.isImageOnlyOcr == true) {
+                                "Solo imagen sin texto legible (descrita por OCR)"
+                            } else {
+                                "Sin texto embebido (página escaneada)"
+                            },
                             updatedAt = System.currentTimeMillis()
                         )
                     )
@@ -672,7 +690,7 @@ class ConceptMapGenerator(
             val finalConcepts = dao.getConceptsForPdfOnce(pdfId)
             val finalSections = dao.getConceptSectionsForPdfOnce(pdfId)
             currentConceptsCount = finalConcepts.size
-            val gapReport = computePageCoverageGaps(startP, endP, finalConcepts, finalSections)
+            val gapReport = computePageCoverageGaps(startP, endP, finalConcepts, finalSections, imageOnlyPages)
             if (gapReport.emptyWithTextPages.isNotEmpty()) {
                 AppDiagnosticLogger.warn(
                     TAG,
@@ -832,7 +850,11 @@ class ConceptMapGenerator(
                         startPage = win.startPage,
                         endPage = win.endPage,
                         status = if (win.hasText) SECTION_STATUS_PENDING else SECTION_STATUS_NO_TEXT,
-                        lastErrorMessage = if (win.hasText) "" else "Sin texto embebido (página escaneada)"
+                        lastErrorMessage = when {
+                            win.hasText -> ""
+                            win.isImageOnlyOcr -> "Solo imagen sin texto legible (descrita por OCR)"
+                            else -> "Sin texto embebido (página escaneada)"
+                        }
                     )
                 }
             )
@@ -903,7 +925,11 @@ class ConceptMapGenerator(
                         if (it.sectionIndex == secIdx) {
                             it.copy(
                                 status = SECTION_STATUS_NO_TEXT,
-                                lastErrorMessage = "Sin texto embebido (página escaneada)"
+                                lastErrorMessage = if (win?.isImageOnlyOcr == true) {
+                                    "Solo imagen sin texto legible (descrita por OCR)"
+                                } else {
+                                    "Sin texto embebido (página escaneada)"
+                                }
                             )
                         } else it
                     }
@@ -1229,7 +1255,15 @@ class ConceptMapGenerator(
 
         regenerationStore.clearPlan(pdf.id)
 
-        val gapReport = computePageCoverageGaps(startP, endP, finalConcepts, newSectionEntities)
+        val currentChunks = dao.getChunksForPdfOnce(pdf.id)
+        val ocrRecords = pageOcrStore?.getEffectiveOcrRecordsForPdf(pdf.id, plan.fileSha256, currentChunks)
+            ?: PdfOcrContentMerger.extractOcrRecordsFromChunks(currentChunks, plan.fileSha256)
+        val imageOnlyPages = ocrRecords.values
+            .filter { it.status == PageOcrStatus.IMAGE_ONLY_NO_TEXT }
+            .map { it.pageNumber }
+            .toSet()
+
+        val gapReport = computePageCoverageGaps(startP, endP, finalConcepts, newSectionEntities, imageOnlyPages)
         if (gapReport.emptyWithTextPages.isNotEmpty()) {
             AppDiagnosticLogger.warn(
                 TAG,
@@ -1263,6 +1297,15 @@ class ConceptMapGenerator(
         startP: Int,
         endP: Int
     ): List<PageTextSlice> {
+        val chunks = dao.getChunksForPdfOnce(pdf.id)
+        val fileSha256 = if (file.exists()) {
+            PdfIndexHashCache.computeFileSha256(file)
+        } else {
+            "db_${pdf.id}_${pdf.fileSizeBytes}_${pdf.pageCount}"
+        }
+        val ocrRecords = pageOcrStore?.getEffectiveOcrRecordsForPdf(pdf.id, fileSha256, chunks)
+            ?: PdfOcrContentMerger.extractOcrRecordsFromChunks(chunks, fileSha256)
+
         if (file.exists()) {
             ensurePdfBox()
             val fromFile = runCatching {
@@ -1275,15 +1318,36 @@ class ConceptMapGenerator(
                         stripper.startPage = pageNum
                         stripper.endPage = pageNum
                         val cleaned = sanitizePdfText(runCatching { stripper.getText(doc) }.getOrDefault(""))
-                        PageTextSlice(pageNumber = pageNum, text = cleaned)
+                        if (cleaned.length >= MIN_PAGE_TEXT_CHARS) {
+                            PageTextSlice(pageNumber = pageNum, text = cleaned)
+                        } else {
+                            val ocr = ocrRecords[pageNum]
+                            when {
+                                ocr != null && ocr.status == PageOcrStatus.IMAGE_ONLY_NO_TEXT ->
+                                    PageTextSlice(
+                                        pageNumber = pageNum,
+                                        text = "",
+                                        isOcrSource = true,
+                                        isImageOnlyNoText = true
+                                    )
+                                ocr != null && ocr.isReadableTextAvailable ->
+                                    PageTextSlice(
+                                        pageNumber = pageNum,
+                                        text = ocr.toCombinedReadableText(),
+                                        isOcrSource = true,
+                                        isImageOnlyNoText = false
+                                    )
+                                else ->
+                                    PageTextSlice(pageNumber = pageNum, text = cleaned)
+                            }
+                        }
                     }
                 }
             }.getOrNull()
             if (!fromFile.isNullOrEmpty()) return fromFile
         }
 
-        val chunks = dao.getChunksForPdfOnce(pdf.id)
-        return splitChunksIntoPageSlices(chunks, startP, endP)
+        return splitChunksIntoPageSlices(chunks, startP, endP, ocrRecords)
     }
 
     private fun updateProgress(pdfId: Long, progress: ConceptMapProgress) {
@@ -1313,17 +1377,38 @@ class ConceptMapGenerator(
         internal fun splitChunksIntoPageSlices(
             chunks: List<PdfChunkEntity>,
             startP: Int,
-            endP: Int
+            endP: Int,
+            ocrRecords: Map<Int, PageOcrRecord> = PdfOcrContentMerger.extractOcrRecordsFromChunks(chunks)
         ): List<PageTextSlice> {
             val out = mutableListOf<PageTextSlice>()
             for (p in startP..endP) {
+                val ocr = ocrRecords[p]
+                if (ocr != null) {
+                    if (ocr.status == PageOcrStatus.IMAGE_ONLY_NO_TEXT) {
+                        out.add(PageTextSlice(p, "", isOcrSource = true, isImageOnlyNoText = true))
+                    } else {
+                        out.add(
+                            PageTextSlice(
+                                pageNumber = p,
+                                text = ocr.toCombinedReadableText(),
+                                isOcrSource = true,
+                                isImageOnlyNoText = false
+                            )
+                        )
+                    }
+                    continue
+                }
                 val matching = chunks.firstOrNull { p in it.startPage..it.endPage }
                 if (matching == null) {
                     out.add(PageTextSlice(p, ""))
                     continue
                 }
-                val clean = sanitizePdfText(matching.contentText)
-                if (clean.startsWith("[Páginas ") && clean.length < 140) {
+                val clean = sanitizePdfText(
+                    PdfOcrContentMerger.stripPlaceholders(
+                        PdfOcrContentMerger.stripAllOcrBlocks(matching.contentText)
+                    )
+                )
+                if (clean.isBlank()) {
                     out.add(PageTextSlice(p, ""))
                     continue
                 }
@@ -1345,7 +1430,8 @@ class ConceptMapGenerator(
             startPage: Int,
             endPage: Int,
             concepts: List<ConceptEntity>,
-            sections: List<PdfConceptSectionEntity>
+            sections: List<PdfConceptSectionEntity>,
+            imageOnlyPages: Set<Int> = emptySet()
         ): ConceptMapPageCoverageReport {
             val safeStart = startPage.coerceAtLeast(1)
             val safeEnd = endPage.coerceAtLeast(safeStart)
@@ -1373,12 +1459,14 @@ class ConceptMapGenerator(
             }
 
             val noTextPages = mutableListOf<Int>()
+            val imageOnlyOcrPages = mutableListOf<Int>()
             val failedPages = mutableListOf<Int>()
             val emptyWithTextPages = mutableListOf<Int>()
 
             for (p in safeStart..safeEnd) {
                 if (p in coveredPages) continue
                 when {
+                    p in imageOnlyPages -> imageOnlyOcrPages.add(p)
                     p in noTextSet -> noTextPages.add(p)
                     p in failedSet -> failedPages.add(p)
                     else -> emptyWithTextPages.add(p)
@@ -1389,6 +1477,7 @@ class ConceptMapGenerator(
                 startPage = safeStart,
                 endPage = safeEnd,
                 noTextPages = noTextPages,
+                imageOnlyOcrPages = imageOnlyOcrPages,
                 failedPages = failedPages,
                 emptyWithTextPages = emptyWithTextPages,
                 coveredPagesCount = coveredPages.size
@@ -1411,16 +1500,19 @@ class ConceptMapGenerator(
 
             while (idx < pages.size) {
                 val first = pages[idx]
-                val firstHasText = first.text.length >= MIN_PAGE_TEXT_CHARS &&
+                val firstHasText = !first.isImageOnlyNoText &&
+                    first.text.length >= MIN_PAGE_TEXT_CHARS &&
                     !(first.text.startsWith("[Páginas ") && first.text.length < 140)
 
                 if (!firstHasText) {
                     var endIdx = idx
+                    val groupImageOnly = first.isImageOnlyNoText
                     while (endIdx + 1 < pages.size && (endIdx - idx + 1) < 3) {
                         val next = pages[endIdx + 1]
-                        val nextHasText = next.text.length >= MIN_PAGE_TEXT_CHARS &&
+                        val nextHasText = !next.isImageOnlyNoText &&
+                            next.text.length >= MIN_PAGE_TEXT_CHARS &&
                             !(next.text.startsWith("[Páginas ") && next.text.length < 140)
-                        if (nextHasText) break
+                        if (nextHasText || next.isImageOnlyNoText != groupImageOnly) break
                         endIdx++
                     }
                     val startPage = pages[idx].pageNumber
@@ -1432,7 +1524,8 @@ class ConceptMapGenerator(
                             endPage = endPage,
                             hasText = false,
                             combinedTextWithMarkers = "",
-                            contentHash = ConceptMapHashCache.computeSectionHash(fileSha256, startPage, endPage, "")
+                            contentHash = ConceptMapHashCache.computeSectionHash(fileSha256, startPage, endPage, ""),
+                            isImageOnlyOcr = groupImageOnly
                         )
                     )
                     idx = endIdx + 1
@@ -1444,14 +1537,16 @@ class ConceptMapGenerator(
 
                 if (accumulatedChars <= SINGLE_PAGE_DENSE_CHARS && idx + 1 < pages.size) {
                     val second = pages[idx + 1]
-                    val secondHasText = second.text.length >= MIN_PAGE_TEXT_CHARS &&
+                    val secondHasText = !second.isImageOnlyNoText &&
+                        second.text.length >= MIN_PAGE_TEXT_CHARS &&
                         !(second.text.startsWith("[Páginas ") && second.text.length < 140)
                     if (secondHasText && (accumulatedChars + second.text.length) <= TWO_PAGE_MAX_CHARS) {
                         endIdx = idx + 1
                         accumulatedChars += second.text.length
                         if (idx + 2 < pages.size) {
                             val third = pages[idx + 2]
-                            val thirdHasText = third.text.length >= MIN_PAGE_TEXT_CHARS &&
+                            val thirdHasText = !third.isImageOnlyNoText &&
+                                third.text.length >= MIN_PAGE_TEXT_CHARS &&
                                 !(third.text.startsWith("[Páginas ") && third.text.length < 140)
                             if (thirdHasText && (accumulatedChars + third.text.length) <= THREE_PAGE_MAX_CHARS) {
                                 endIdx = idx + 2
@@ -1464,7 +1559,8 @@ class ConceptMapGenerator(
                 val startPage = sliceGroup.first().pageNumber
                 val endPage = sliceGroup.last().pageNumber
                 val markedText = sliceGroup.joinToString("\n\n") { slice ->
-                    "[PÁGINA ${slice.pageNumber}]\n${slice.text}"
+                    val ocrBadge = if (slice.isOcrSource) " (OCR)" else ""
+                    "[PÁGINA ${slice.pageNumber}$ocrBadge]\n${slice.text}"
                 }
 
                 windows.add(
@@ -1474,7 +1570,9 @@ class ConceptMapGenerator(
                         endPage = endPage,
                         hasText = true,
                         combinedTextWithMarkers = markedText,
-                        contentHash = ConceptMapHashCache.computeSectionHash(fileSha256, startPage, endPage, markedText)
+                        contentHash = ConceptMapHashCache.computeSectionHash(fileSha256, startPage, endPage, markedText),
+                        isImageOnlyOcr = false,
+                        containsOcrPages = sliceGroup.any { it.isOcrSource }
                     )
                 )
                 idx = endIdx + 1

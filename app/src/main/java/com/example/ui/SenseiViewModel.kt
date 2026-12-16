@@ -32,6 +32,9 @@ import com.example.data.pdf.ConceptMapRegenStagingStatus
 import com.example.data.pdf.PdfBatchOutcome
 import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfIndexingWorkScheduler
+import com.example.data.pdf.PdfOcrCostEstimate
+import com.example.data.pdf.PdfOcrPdfStatusSnapshot
+import com.example.data.pdf.PdfOcrRunProgress
 import com.example.data.pdf.PdfVaultManager
 import com.example.data.pdf.RetrievedPdfContext
 import com.example.model.AiPersonality
@@ -61,6 +64,7 @@ import com.example.model.StudyPlanOverview
 import com.example.model.TtsVoiceProfile
 import com.example.model.TutorChatMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -73,8 +77,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 data class StudySessionUiState(
@@ -161,11 +167,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val liveOral = container.liveOralExamManager
     private val vault = container.pdfVault
     private val conceptGenerator = container.conceptMapGenerator
+    private val pageOcrStore = container.pageOcrStore
+    private val ocrProcessor = container.pageOcrProcessor
     private val contextRetriever = container.contextRetriever
     private val tts = container.ttsManager
     private val penguinSound = container.penguinSoundManager
     private val backup = container.backupManager
     private val network = container.networkMonitor
+    private val scannedOcrSignatureByPdf = ConcurrentHashMap<Long, String>()
 
     val soundSettings: StateFlow<PenguinSoundSettings> = prefs.soundSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, PenguinSoundSettings())
@@ -327,6 +336,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         conceptGenerator.stagingStatusesByPdf
     val conceptDiagnosticsByPdf: StateFlow<Map<Long, ConceptMapPdfDiagnostics>> =
         conceptGenerator.diagnosticsByPdf
+    val ocrSnapshotsByPdf: StateFlow<Map<Long, PdfOcrPdfStatusSnapshot>> =
+        pageOcrStore.statusSnapshotsByPdf
+    val activeOcrProgress: StateFlow<Map<Long, PdfOcrRunProgress>> =
+        ocrProcessor.activeProgress
     val isOnline: StateFlow<Boolean> = network.isOnline
     val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
     val ttsReady: StateFlow<Boolean> = tts.isReady
@@ -408,6 +421,19 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         // Limpieza 100% determinista de metadatos de portada/ruido ya guardados (sin llamadas a IA)
         viewModelScope.launch {
             runCatching { conceptGenerator.cleanupStoredNoiseConcepts() }
+        }
+        // Detección local determinista de páginas sin texto embebido y reconstrucción desde pdf_chunks (cero llamadas a IA)
+        viewModelScope.launch(Dispatchers.IO) {
+            pdfsWithTopics.collectLatest { items ->
+                items.forEach { pwt ->
+                    val p = pwt.pdf
+                    val sig = "${p.localFilePath}|${p.fileSizeBytes}|${p.rangeStartPage}|${p.rangeEndPage}|${p.status}|${p.completedBatches}"
+                    if (scannedOcrSignatureByPdf[p.id] != sig) {
+                        scannedOcrSignatureByPdf[p.id] = sig
+                        runCatching { ocrProcessor.refreshSnapshotForPdf(p) }
+                    }
+                }
+            }
         }
         // Nunca reproducir sonidos de la mascota mientras habla un tutor (TTS o Examen Oral en vivo)
         viewModelScope.launch {
@@ -1174,9 +1200,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deletePdf(pdf: PdfDocumentEntity) {
         viewModelScope.launch {
+            ocrProcessor.pausePdfOcr(pdf.id)
             conceptGenerator.pausePdfConceptMap(pdf.id)
             conceptGenerator.discardRegenerationDraft(pdf.id)
             vault.cancelPdfProcessing(pdf.id)
+            scannedOcrSignatureByPdf.remove(pdf.id)
             _importQueue.update { list -> list.filterNot { it.pdfId == pdf.id } }
             vault.deletePdf(pdf)
             refreshStorageStats()
@@ -1269,6 +1297,50 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             isRegeneration = false
         )
         showBanner("Reintentando secciones con error del mapa de \"${pdf.title}\"...")
+    }
+
+    // --- Manual Per-PDF Gemini Vision OCR Controls ---
+    suspend fun estimatePdfOcrCost(
+        pdf: PdfDocumentEntity,
+        onlyFailedPages: Boolean = false
+    ): PdfOcrCostEstimate? = ocrProcessor.estimateCostForPdf(pdf.id, onlyFailedPages = onlyFailedPages)
+
+    fun startPdfPageOcr(
+        pdf: PdfDocumentEntity,
+        onlyFailedPages: Boolean = false
+    ) {
+        network.refresh()
+        if (!isOnline.value) {
+            showBanner("Conéctate a internet para leer las páginas con imágenes (OCR) de \"${pdf.title}\".")
+            return
+        }
+        ocrProcessor.clearPauseFlag(pdf.id)
+        conceptGenerator.clearPauseFlag(pdf.id)
+        PdfIndexingWorkScheduler.enqueuePageOcrForPdf(
+            context = container.appContext,
+            pdfId = pdf.id,
+            onlyFailedPages = onlyFailedPages
+        )
+        val actionMsg = if (onlyFailedPages) {
+            "Reintentando páginas OCR fallidas de \"${pdf.title}\" en segundo plano..."
+        } else {
+            "Leyendo páginas con imágenes (OCR) de \"${pdf.title}\" en segundo plano..."
+        }
+        showBanner(actionMsg)
+    }
+
+    fun pausePdfPageOcr(pdfId: Long) {
+        ocrProcessor.pausePdfOcr(pdfId)
+        showBanner("Pausando lectura OCR al terminar la página actual...")
+    }
+
+    fun refreshAllOcrSnapshotsFromStorage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val all = dao.getPdfsWithTopicsOnce()
+            all.forEach { pwt ->
+                runCatching { ocrProcessor.refreshSnapshotForPdf(pwt.pdf, forceRescan = true) }
+            }
+        }
     }
 
     // --- Offline PDF Viewer ---
@@ -2929,6 +3001,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             _backupBusy.value = false
             refreshStorageStats()
             if (res.isSuccess) {
+                scannedOcrSignatureByPdf.clear()
+                refreshAllOcrSnapshotsFromStorage()
                 val s = res.getOrThrow()
                 val limitNote = if (s.skippedDueToLimit > 0) " (${s.skippedDueToLimit} omitidos por límite de 100 PDFs)." else "."
                 showBanner(

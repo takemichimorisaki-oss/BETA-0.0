@@ -75,7 +75,8 @@ data class PdfBatchRunResult(
 class PdfVaultManager(
     private val context: Context,
     private val dao: SenseiDao,
-    private val aiService: SenseiAiService
+    private val aiService: SenseiAiService,
+    private val pageOcrStore: PdfPageOcrStore? = null
 ) {
     private val vaultDir: File by lazy {
         File(context.filesDir, "sensei_pdfs").apply { if (!exists()) mkdirs() }
@@ -227,6 +228,7 @@ class PdfVaultManager(
     }
 
     suspend fun deletePdf(pdf: PdfDocumentEntity) = withContext(Dispatchers.IO) {
+        pageOcrStore?.clearPdfRuntimeState(pdf.id)
         runCatching { File(pdf.localFilePath).delete() }
         dao.deletePdf(pdf.id)
     }
@@ -332,10 +334,12 @@ class PdfVaultManager(
                     continue
                 }
 
-                val extractedText = if (existing != null && existing.contentText.isNotBlank() &&
-                    !existing.contentText.startsWith("[Páginas ")
-                ) {
-                    existing.contentText
+                val existingBaseText = existing?.contentText
+                    ?.let { PdfOcrContentMerger.stripPlaceholders(PdfOcrContentMerger.stripAllOcrBlocks(it)) }
+                    .orEmpty()
+
+                val baseExtractedText = if (existingBaseText.isNotBlank()) {
+                    existingBaseText
                 } else {
                     if (batchIdx > 0 && batchIdx % 8 == 0) {
                         runCatching { pdDoc?.close() }
@@ -365,10 +369,28 @@ class PdfVaultManager(
                     sanitizePdfText(rawExtracted)
                 }
 
+                // Re-indexado o "Sustituir" con mismo archivo nunca borra ni duplica bloques [OCR Pág. N]
+                val cachedOcrForBatch = pageOcrStore
+                    ?.getCachedPagesForSha(fileSha256)
+                    ?.filterKeys { it in batchStartPage..batchEndPage }
+                    ?.mapValues { (_, rec) -> rec.toChunkBlock() }
+                    .orEmpty()
+                val placeholderText = "[Páginas $batchStartPage–$batchEndPage con contenido visual o escaneado. Puedes consultarlas en el lector PDF offline.]"
+                val mergedContentText = PdfOcrContentMerger.mergeChunkContent(
+                    existingContent = existing?.contentText.orEmpty(),
+                    newBaseEmbeddedText = baseExtractedText,
+                    updatedOcrBlocks = cachedOcrForBatch,
+                    fallbackPlaceholder = placeholderText
+                )
+                val extractedText = PdfOcrContentMerger.stripPlaceholders(mergedContentText)
+
                 val isSparseBatch = extractedText.length < 40
                 if (isSparseBatch) sparseDetected = true
 
                 val rawChunkId = if (existing != null) {
+                    if (existing.contentText != mergedContentText) {
+                        dao.insertChunk(existing.copy(contentText = mergedContentText))
+                    }
                     existing.id
                 } else {
                     dao.deleteChunksForBatch(pdfId, batchIdx)
@@ -379,9 +401,7 @@ class PdfVaultManager(
                             startPage = batchStartPage,
                             endPage = batchEndPage,
                             chapterTitle = "Páginas $batchStartPage–$batchEndPage",
-                            contentText = extractedText.ifBlank {
-                                "[Páginas $batchStartPage–$batchEndPage con contenido visual o escaneado. Puedes consultarlas en el lector PDF offline.]"
-                            },
+                            contentText = mergedContentText,
                             aiSummary = "",
                             isAiIndexed = false
                         )
@@ -624,6 +644,12 @@ class PdfVaultManager(
                                 }
 
                                 dbProgressMutex.withLock {
+                                    val latestChunk = dao.getChunksForPdfOnce(pdfId).firstOrNull { it.id == item.rawChunkId }
+                                    val safeContentText = PdfOcrContentMerger.mergeChunkContent(
+                                        existingContent = latestChunk?.contentText.orEmpty(),
+                                        newBaseEmbeddedText = item.extractedText.ifBlank { batchData.summary },
+                                        fallbackPlaceholder = "[Páginas ${item.startPage}–${item.endPage} disponibles localmente.]"
+                                    )
                                     dao.insertChunk(
                                         PdfChunkEntity(
                                             id = item.rawChunkId,
@@ -632,7 +658,7 @@ class PdfVaultManager(
                                             startPage = item.startPage,
                                             endPage = item.endPage,
                                             chapterTitle = batchData.chapterTitle,
-                                            contentText = item.extractedText.ifBlank { batchData.summary },
+                                            contentText = safeContentText,
                                             aiSummary = batchData.summary,
                                             isAiIndexed = true,
                                             batchStatus = "INDEXED",
@@ -696,6 +722,12 @@ class PdfVaultManager(
                                         err
                                     )
                                     dbProgressMutex.withLock {
+                                        val latestChunk = dao.getChunksForPdfOnce(pdfId).firstOrNull { it.id == item.rawChunkId }
+                                        val safeContentText = PdfOcrContentMerger.mergeChunkContent(
+                                            existingContent = latestChunk?.contentText.orEmpty(),
+                                            newBaseEmbeddedText = item.extractedText,
+                                            fallbackPlaceholder = "[Páginas ${item.startPage}–${item.endPage} disponibles localmente.]"
+                                        )
                                         dao.insertChunk(
                                             PdfChunkEntity(
                                                 id = item.rawChunkId,
@@ -704,9 +736,7 @@ class PdfVaultManager(
                                                 startPage = item.startPage,
                                                 endPage = item.endPage,
                                                 chapterTitle = "Páginas ${item.startPage}–${item.endPage}",
-                                                contentText = item.extractedText.ifBlank {
-                                                    "[Páginas ${item.startPage}–${item.endPage} disponibles localmente.]"
-                                                },
+                                                contentText = safeContentText,
                                                 aiSummary = "",
                                                 isAiIndexed = false,
                                                 batchStatus = "FAILED",
@@ -875,6 +905,116 @@ class PdfVaultManager(
             runCatching { renderer?.close() }
             runCatching { pfd?.close() }
         }
+    }
+
+    /**
+     * Renderiza una única página 1-based a resolución legible para OCR (~1400 px en el lado largo,
+     * dentro del rango 1200–1600 px) usando PdfRenderer nativo. El llamador debe reciclar el Bitmap
+     * en un bloque `finally` justo tras terminar la llamada a Gemini.
+     */
+    suspend fun renderPdfPageForOcr(
+        localFilePath: String,
+        page1Based: Int,
+        longEdgeTargetPx: Int = 1400
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val file = File(localFilePath)
+        if (!file.exists()) return@withContext null
+        val clampedTarget = longEdgeTargetPx.coerceIn(1200, 1600)
+        val pageIndex = (page1Based - 1).coerceAtLeast(0)
+        renderMutex.withLock {
+            var pfd: ParcelFileDescriptor? = null
+            var renderer: PdfRenderer? = null
+            var page: PdfRenderer.Page? = null
+            try {
+                pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                renderer = PdfRenderer(pfd)
+                if (pageIndex < 0 || pageIndex >= renderer.pageCount) return@withLock null
+                page = renderer.openPage(pageIndex)
+                val pw = page.width.coerceAtLeast(1)
+                val ph = page.height.coerceAtLeast(1)
+                val currentLong = maxOf(pw, ph).toFloat()
+                val scale = clampedTarget.toFloat() / currentLong
+                val targetW = (pw * scale).toInt().coerceAtLeast(480)
+                val targetH = (ph * scale).toInt().coerceAtLeast(480)
+                val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            } catch (e: Exception) {
+                Log.e(TAG, "PdfRenderer OCR failed for page $page1Based", e)
+                null
+            } finally {
+                runCatching { page?.close() }
+                runCatching { renderer?.close() }
+                runCatching { pfd?.close() }
+            }
+        }
+    }
+
+    /**
+     * Inspecciona localmente qué páginas del rango del PDF carecen de texto embebido (< 20 caracteres).
+     * No realiza ninguna llamada a IA.
+     */
+    suspend fun inspectNoTextPagesForPdf(
+        pdf: PdfDocumentEntity,
+        forceRescan: Boolean = false
+    ): List<Int> = withContext(Dispatchers.IO) {
+        val startP = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1))
+        val endP = pdf.rangeEndPage.coerceIn(startP, pdf.pageCount.coerceAtLeast(1))
+        val file = File(pdf.localFilePath)
+        val fileSha256 = if (file.exists()) {
+            PdfIndexHashCache.computeFileSha256(file)
+        } else {
+            "db_${pdf.id}_${pdf.fileSizeBytes}_${pdf.pageCount}"
+        }
+
+        val store = pageOcrStore
+        if (!forceRescan && store != null) {
+            store.getCachedNoTextScanIfMatches(pdf.id, fileSha256, startP, endP)?.let { cached ->
+                return@withContext cached
+            }
+        }
+
+        val noTextPages = if (file.exists()) {
+            ensurePdfBoxInitialized()
+            runCatching {
+                PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                    val maxP = doc.numberOfPages.coerceAtLeast(1)
+                    val s = startP.coerceIn(1, maxP)
+                    val e = endP.coerceIn(s, maxP)
+                    val stripper = PDFTextStripper().apply { sortByPosition = true }
+                    (s..e).filter { p ->
+                        stripper.startPage = p
+                        stripper.endPage = p
+                        val clean = sanitizePdfText(runCatching { stripper.getText(doc) }.getOrDefault(""))
+                        clean.length < 20
+                    }
+                }
+            }.getOrDefault(emptyList())
+        } else {
+            val chunks = dao.getChunksForPdfOnce(pdf.id)
+            (startP..endP).filter { p ->
+                val ch = chunks.firstOrNull { p in it.startPage..it.endPage }
+                val base = ch?.contentText?.let {
+                    PdfOcrContentMerger.stripPlaceholders(PdfOcrContentMerger.stripAllOcrBlocks(it))
+                }.orEmpty()
+                val hasOcrInChunk = ch?.contentText?.let { p in PdfOcrContentMerger.extractOcrPagesInText(it) } == true
+                base.length < 20 || hasOcrInChunk
+            }
+        }
+
+        if (store != null) {
+            val chunks = dao.getChunksForPdfOnce(pdf.id)
+            store.syncNoTextScanAndChunks(
+                pdfId = pdf.id,
+                fileSha256 = fileSha256,
+                rangeStartPage = startP,
+                rangeEndPage = endP,
+                noTextPages = noTextPages,
+                chunks = chunks
+            )
+        }
+        noTextPages
     }
 
     private fun renderPagesForAi(file: File, startPage1Based: Int, endPage1Based: Int): List<Bitmap> {
