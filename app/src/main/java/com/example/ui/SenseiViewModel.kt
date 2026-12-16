@@ -733,7 +733,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         topicIds: List<Long>,
         startPage: Int? = null,
         endPage: Int? = null,
-        useAiIndexing: Boolean = true,
+        useAiIndexing: Boolean = false,
         createTopicPerPdf: Boolean = false,
         replacePdfId: Long? = null
     ) {

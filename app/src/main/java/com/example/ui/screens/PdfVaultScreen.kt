@@ -1386,7 +1386,7 @@ private fun ImportPdfOptionsDialog(
     var useCustomRange by remember { mutableStateOf(false) }
     var startPageText by remember { mutableStateOf("1") }
     var endPageText by remember { mutableStateOf("") }
-    var useAi by remember { mutableStateOf(isOnline) }
+    var useAi by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
