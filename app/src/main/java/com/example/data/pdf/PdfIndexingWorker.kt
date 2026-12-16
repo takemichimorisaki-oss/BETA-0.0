@@ -53,6 +53,8 @@ class PdfIndexingWorker(
         val generateConceptMap = inputData.getBoolean(KEY_GENERATE_CONCEPT_MAP, false)
         val onlyConceptMap = inputData.getBoolean(KEY_ONLY_CONCEPT_MAP, false)
         val onlyFailedConceptSections = inputData.getBoolean(KEY_ONLY_FAILED_CONCEPT_SECTIONS, false)
+        val regenerateConceptMap = inputData.getBoolean(KEY_REGENERATE_CONCEPT_MAP, false)
+        val resumeStagedRegen = inputData.getBoolean(KEY_RESUME_STAGED_REGEN, true)
 
         val container = AppContainer.getInstance(applicationContext)
         container.networkMonitor.refresh()
@@ -221,28 +223,44 @@ class PdfIndexingWorker(
                     !container.conceptMapGenerator.isPaused(pdfId)
 
                 if (shouldRunConceptMap) {
-                    val mapResult = container.conceptMapGenerator.generateConceptMapForPdf(
-                        pdfId = pdfId,
-                        isOnline = container.networkMonitor.isOnline.value,
-                        onlyFailedSections = onlyFailedConceptSections,
-                        onProgress = { mapProg ->
-                            val now = System.currentTimeMillis()
-                            if (now - lastNotificationUpdateMs >= 450L || mapProg.completedSections >= mapProg.totalSections) {
-                                lastNotificationUpdateMs = now
-                                runCatching {
-                                    setForeground(
-                                        createForegroundInfo(
-                                            title = "Mapa de conceptos: $docHeader",
-                                            text = mapProg.message,
-                                            currentProgress = mapProg.completedSections.coerceIn(0, mapProg.totalSections.coerceAtLeast(1)),
-                                            maxProgress = mapProg.totalSections.coerceAtLeast(1),
-                                            indeterminate = mapProg.isRetrying
-                                        )
+                    val onMapProg: suspend (ConceptMapProgress) -> Unit = { mapProg ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotificationUpdateMs >= 450L || mapProg.completedSections >= mapProg.totalSections) {
+                            lastNotificationUpdateMs = now
+                            val notifTitle = if (regenerateConceptMap || mapProg.isRegeneration) {
+                                "Regenerando mapa: $docHeader"
+                            } else {
+                                "Mapa de conceptos: $docHeader"
+                            }
+                            runCatching {
+                                setForeground(
+                                    createForegroundInfo(
+                                        title = notifTitle,
+                                        text = mapProg.message,
+                                        currentProgress = mapProg.completedSections.coerceIn(0, mapProg.totalSections.coerceAtLeast(1)),
+                                        maxProgress = mapProg.totalSections.coerceAtLeast(1),
+                                        indeterminate = mapProg.isRetrying
                                     )
-                                }
+                                )
                             }
                         }
-                    )
+                    }
+                    val mapResult = if (regenerateConceptMap) {
+                        container.conceptMapGenerator.regenerateConceptMapForPdf(
+                            pdfId = pdfId,
+                            isOnline = container.networkMonitor.isOnline.value,
+                            onlyFailedSections = onlyFailedConceptSections,
+                            resumeExistingStaging = resumeStagedRegen,
+                            onProgress = onMapProg
+                        )
+                    } else {
+                        container.conceptMapGenerator.generateConceptMapForPdf(
+                            pdfId = pdfId,
+                            isOnline = container.networkMonitor.isOnline.value,
+                            onlyFailedSections = onlyFailedConceptSections,
+                            onProgress = onMapProg
+                        )
+                    }
                     if (onlyConceptMap) {
                         lastOutcomeMessage = mapResult.message
                         when (mapResult.outcome) {
@@ -404,6 +422,8 @@ class PdfIndexingWorker(
         const val KEY_GENERATE_CONCEPT_MAP = "generate_concept_map"
         const val KEY_ONLY_CONCEPT_MAP = "only_concept_map"
         const val KEY_ONLY_FAILED_CONCEPT_SECTIONS = "only_failed_concept_sections"
+        const val KEY_REGENERATE_CONCEPT_MAP = "regenerate_concept_map"
+        const val KEY_RESUME_STAGED_REGEN = "resume_staged_regen"
         const val KEY_AUTO_RESUME_PAUSED = "auto_resume_paused"
         const val KEY_ACTIVE_PDF_ID = "active_pdf_id"
         const val KEY_ACTIVE_TITLE = "active_title"
@@ -488,7 +508,9 @@ object PdfIndexingWorkScheduler {
     fun enqueueConceptMapForPdf(
         context: Context,
         pdfId: Long,
-        onlyFailedSections: Boolean = false
+        onlyFailedSections: Boolean = false,
+        isRegeneration: Boolean = false,
+        resumeExistingStaging: Boolean = true
     ) {
         val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
             .setInputData(
@@ -498,7 +520,9 @@ object PdfIndexingWorkScheduler {
                     PdfIndexingWorker.KEY_USE_AI to true,
                     PdfIndexingWorker.KEY_GENERATE_CONCEPT_MAP to true,
                     PdfIndexingWorker.KEY_ONLY_CONCEPT_MAP to true,
-                    PdfIndexingWorker.KEY_ONLY_FAILED_CONCEPT_SECTIONS to onlyFailedSections
+                    PdfIndexingWorker.KEY_ONLY_FAILED_CONCEPT_SECTIONS to onlyFailedSections,
+                    PdfIndexingWorker.KEY_REGENERATE_CONCEPT_MAP to isRegeneration,
+                    PdfIndexingWorker.KEY_RESUME_STAGED_REGEN to resumeExistingStaging
                 )
             )
             .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)

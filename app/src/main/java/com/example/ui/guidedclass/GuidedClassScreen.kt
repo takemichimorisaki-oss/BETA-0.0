@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -39,11 +42,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -55,6 +60,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,6 +80,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,12 +107,18 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.AppContainer
+import com.example.data.pdf.ConceptMapProgress
 import com.example.model.AiPersonality
 import com.example.ui.components.CharacterAvatarBadge
 import com.example.ui.components.JapaneseDojoBackdrop
 import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.components.ToriiGateMotifIcon
 import com.example.ui.theme.LocalSenseiSemanticColors
+
+private enum class PortraitLecturePane {
+    CHALKBOARD,
+    INTERACTION
+}
 
 @Composable
 fun GuidedClassHost(
@@ -130,6 +143,12 @@ fun GuidedClassHost(
 
     BackHandler {
         when {
+            uiState.pendingTutorSwitch != null -> {
+                vm.dismissPendingTutorSwitch()
+            }
+            uiState.missingConceptMapPrompt != null -> {
+                vm.dismissMissingConceptMapPrompt()
+            }
             uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION -> {
                 vm.resumeClassAfterStudentQuestion()
             }
@@ -168,6 +187,9 @@ fun GuidedClassHost(
             onRestartPdfFromStart = { topic, pdfId ->
                 vm.startClassForPdf(topic, pdfId, resumeSaved = false)
             },
+            onGenerateMapFirst = vm::generateConceptMapFirstForMissingPrompt,
+            onUseFallbackWithoutMap = vm::cancelWaitingConceptMapAndUseFallback,
+            onDismissMissingMapPrompt = vm::dismissMissingConceptMapPrompt,
             onOpenPdfPicker = vm::openPdfPickerForCurrentTopic,
             onBackToTopics = vm::backToTopicList,
             onRetryFailedPdf = vm::retryFailedPdfLoad,
@@ -175,7 +197,13 @@ fun GuidedClassHost(
                 val topic = uiState.selectedTopic
                 val plan = uiState.activePlan
                 if (topic != null && plan != null) {
-                    vm.startClassForPdf(topic, plan.pdfId, resumeSaved = false, forceRegenerate = true)
+                    vm.startClassForPdf(
+                        topic = topic,
+                        pdfId = plan.pdfId,
+                        resumeSaved = false,
+                        forceRegenerate = true,
+                        allowFallbackWithoutMap = !plan.usedConceptMap
+                    )
                 }
             },
             onNextStep = vm::nextStep,
@@ -184,7 +212,9 @@ fun GuidedClassHost(
             onRepeatExplanation = vm::repeatCurrentExplanation,
             onToggleVoiceMuted = vm::toggleVoiceMutedInClass,
             onSwitchTutor = vm::switchClassTutor,
-            onOpenCheckpointQuestion = vm::openCheckpointQuestionForCurrentStep,
+            onConfirmTutorSwitch = vm::confirmPendingTutorSwitch,
+            onDismissTutorSwitch = vm::dismissPendingTutorSwitch,
+            onOpenCheckpointQuestion = { vm.openCheckpointQuestionForCurrentStep() },
             onOpenStudentQuestion = { vm.openStudentQuestionPrompt(startVoiceImmediately = false) },
             onStudentInputTextChange = vm::updateStudentInputText,
             onSubmitTypedInteraction = vm::submitTypedInteraction,
@@ -230,6 +260,9 @@ private fun GuidedClassContent(
     onSelectTopic: (GuidedClassTopicItem) -> Unit,
     onSelectPdf: (GuidedClassTopicItem, Long) -> Unit,
     onRestartPdfFromStart: (GuidedClassTopicItem, Long) -> Unit,
+    onGenerateMapFirst: () -> Unit,
+    onUseFallbackWithoutMap: () -> Unit,
+    onDismissMissingMapPrompt: () -> Unit,
     onOpenPdfPicker: () -> Unit,
     onBackToTopics: () -> Unit,
     onRetryFailedPdf: () -> Unit,
@@ -240,6 +273,8 @@ private fun GuidedClassContent(
     onRepeatExplanation: () -> Unit,
     onToggleVoiceMuted: () -> Unit,
     onSwitchTutor: (AiPersonality) -> Unit,
+    onConfirmTutorSwitch: () -> Unit,
+    onDismissTutorSwitch: () -> Unit,
     onOpenCheckpointQuestion: () -> Unit,
     onOpenStudentQuestion: () -> Unit,
     onStudentInputTextChange: (String) -> Unit,
@@ -261,11 +296,62 @@ private fun GuidedClassContent(
     onOpenLibrary: () -> Unit,
     onExit: () -> Unit
 ) {
+    uiState.pendingTutorSwitch?.let { pending ->
+        val totalSections = uiState.activePlan?.steps?.size?.coerceAtLeast(1) ?: 1
+        AlertDialog(
+            onDismissRequest = onDismissTutorSwitch,
+            title = {
+                Text("Cambiar a Prof. ${pending.newTutor.characterName}")
+            },
+            text = {
+                Text(
+                    "Se regenerará esta sección (\"${pending.sectionTitle}\") con ${pending.newTutor.characterName} y consumirá 1 petición de tu cuota.\n\n" +
+                        "Se conservarán tu sección actual (${uiState.currentStepIndex + 1} de $totalSections), tu progreso y los ${uiState.coveredConceptIds.size} conceptos cubiertos."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmTutorSwitch,
+                    modifier = Modifier.testTag("confirm_tutor_switch_btn")
+                ) {
+                    Text("Regenerar sección")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = onDismissTutorSwitch,
+                    modifier = Modifier.testTag("cancel_tutor_switch_btn")
+                ) {
+                    Text("Cancelar")
+                }
+            },
+            modifier = Modifier.testTag("tutor_switch_confirm_dialog")
+        )
+    }
+
     when {
-        uiState.isLoading -> {
+        uiState.missingConceptMapPrompt != null -> {
+            MissingConceptMapView(
+                prompt = uiState.missingConceptMapPrompt,
+                activeTutor = uiState.activeTutor,
+                isGeneratingMap = uiState.generatingConceptMapPdfId == uiState.missingConceptMapPrompt.pdf.pdfId,
+                mapProgress = uiState.conceptMapWaitProgress,
+                onGenerateMapFirst = onGenerateMapFirst,
+                onUseFallbackWithoutMap = onUseFallbackWithoutMap,
+                onBack = onDismissMissingMapPrompt
+            )
+        }
+        uiState.isLoading || uiState.isSectionLoading -> {
+            val plan = uiState.activePlan
+            val sectionSubtitle = if (plan != null) {
+                "Sección ${uiState.currentStepIndex + 1} de ${plan.steps.size.coerceAtLeast(1)} • Generando explicación completa sin recortes"
+            } else {
+                "Leyendo tus PDFs para armar la estructura de cobertura completa..."
+            }
             GuidedClassLoadingView(
                 activeTutor = uiState.activeTutor,
                 message = uiState.loadingMessage,
+                subtitle = sectionSubtitle,
                 onExit = onExit
             )
         }
@@ -283,6 +369,7 @@ private fun GuidedClassContent(
         uiState.activePlan != null && uiState.isClassCompleted -> {
             GuidedClassCompletedView(
                 plan = uiState.activePlan,
+                coverageReport = uiState.coverageReport,
                 activeTutor = uiState.activeTutor,
                 onLaunchOralExam = { onLaunchOralExam(uiState.activePlan.topicId) },
                 onLaunchActiveStudy = { onLaunchActiveStudy(uiState.activePlan.topicId) },
@@ -361,6 +448,137 @@ private fun GuidedClassContent(
 }
 
 @Composable
+private fun MissingConceptMapView(
+    prompt: MissingConceptMapPrompt,
+    activeTutor: AiPersonality,
+    isGeneratingMap: Boolean,
+    mapProgress: ConceptMapProgress?,
+    onGenerateMapFirst: () -> Unit,
+    onUseFallbackWithoutMap: () -> Unit,
+    onBack: () -> Unit
+) {
+    val semantics = LocalSenseiSemanticColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.4.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().testTag("missing_concept_map_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CharacterAvatarBadge(personality = activeTutor, size = 60.dp)
+                Icon(
+                    imageVector = Icons.Default.AccountTree,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(34.dp)
+                )
+                Text(
+                    text = "Este PDF aún no tiene mapa de conceptos",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "\"${prompt.pdf.title}\" (${prompt.pdf.pageCount} págs.) todavía no tiene un mapa de conceptos. " +
+                        "Generar el mapa primero permite cubrir el 100% de los conceptos en orden página por página y verificar tu avance.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                if (isGeneratingMap) {
+                    val total = (mapProgress?.totalSections ?: 1).coerceAtLeast(1)
+                    val done = (mapProgress?.completedSections ?: 0).coerceIn(0, total)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = mapProgress?.message ?: "Generando mapa de conceptos por la cola...",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            LinearProgressIndicator(
+                                progress = { done.toFloat() / total.toFloat() },
+                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                            )
+                            Text(
+                                text = "Bloques: $done/$total • Conceptos detectados: ${mapProgress?.extractedConceptsCount ?: 0}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    Button(
+                        onClick = onGenerateMapFirst,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("guided_generate_map_first_btn")
+                    ) {
+                        Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Generar mapa primero (recomendado)", textAlign = TextAlign.Center)
+                    }
+                }
+
+                HorizontalDivider()
+
+                Surface(
+                    color = semantics.gold.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, semantics.gold.copy(alpha = 0.55f)),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Modo respaldo sin mapa: avanzará en ventanas de 1–3 páginas usando el recuperador, sin lista verificada de conceptos ni reporte por concepto.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onUseFallbackWithoutMap,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("guided_use_fallback_no_map_btn")
+                ) {
+                    Text("Usar respaldo sin mapa (solo recuperador)", textAlign = TextAlign.Center)
+                }
+
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.minimumInteractiveComponentSize()
+                ) {
+                    Text("Volver")
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TopicClassSelectorView(
     topics: List<GuidedClassTopicItem>,
     activeTutor: AiPersonality,
@@ -389,7 +607,7 @@ private fun TopicClassSelectorView(
                 Column {
                     Text("Dar la clase con ${activeTutor.characterName}", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "Clase guiada en pizarrón usando solo tus PDFs",
+                        "Clase guiada de cobertura completa sobre tus PDFs",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -423,11 +641,11 @@ private fun TopicClassSelectorView(
                     )
                     Text("Aún no hay clases con PDFs", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Sube al menos un PDF a cualquier tema desde Biblioteca para que Prof. ${activeTutor.characterName} pueda preparar el pizarrón e impartir la clase.",
+                        "Sube al menos un PDF a cualquier tema desde Biblioteca para que Prof. ${activeTutor.characterName} pueda impartir la clase.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(onClick = onOpenLibrary, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = onOpenLibrary, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("Ir a Biblioteca PDF")
                     }
                 }
@@ -471,8 +689,10 @@ private fun TopicClassSelectorView(
                                         Text(
                                             text = if (progress.completed) {
                                                 "Completada"
+                                            } else if (progress.totalConceptsCount > 0) {
+                                                "Sec. ${progress.lastStepIndex + 1}/${progress.totalSteps} • ${progress.coveredConceptsCount}/${progress.totalConceptsCount}"
                                             } else {
-                                                "Parte ${progress.lastStepIndex + 1} de ${progress.totalSteps}"
+                                                "Sección ${progress.lastStepIndex + 1}/${progress.totalSteps}"
                                             },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = semantics.gold,
@@ -492,7 +712,7 @@ private fun TopicClassSelectorView(
                             }
                             Button(
                                 onClick = { onSelectTopic(topic) },
-                                modifier = Modifier.fillMaxWidth().testTag("topic_give_class_btn_${topic.topicId}")
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("topic_give_class_btn_${topic.topicId}")
                             ) {
                                 Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
@@ -534,7 +754,7 @@ private fun PdfClassPickerView(
                 modifier = Modifier.weight(1f)
             ) {
                 if (canGoBackToTopics) {
-                    IconButton(onClick = onBackToTopics) {
+                    IconButton(onClick = onBackToTopics, modifier = Modifier.minimumInteractiveComponentSize()) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver a temas")
                     }
                 }
@@ -547,7 +767,7 @@ private fun PdfClassPickerView(
                     )
                 }
             }
-            OutlinedButton(onClick = onExit) {
+            OutlinedButton(onClick = onExit, modifier = Modifier.minimumInteractiveComponentSize()) {
                 Text("Salir")
             }
         }
@@ -585,7 +805,14 @@ private fun PdfClassPickerView(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(pdfItem.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${pdfItem.pageCount} páginas • ${pdfItem.statusLabel}",
+                                    text = buildString {
+                                        append("${pdfItem.pageCount} páginas • ${pdfItem.statusLabel}")
+                                        if (pdfItem.conceptMapCount > 0) {
+                                            append(" • ${pdfItem.conceptMapCount} conceptos")
+                                        } else {
+                                            append(" • Sin mapa")
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -604,10 +831,11 @@ private fun PdfClassPickerView(
 
                         if (prog != null) {
                             Text(
-                                text = if (prog.completed) {
-                                    "Clase completada (${prog.totalSteps} partes)"
-                                } else {
-                                    "Te quedaste en Parte ${prog.lastStepIndex + 1} de ${prog.totalSteps}"
+                                text = when {
+                                    prog.completed -> "Clase completada (${prog.totalSteps} secciones)"
+                                    prog.totalConceptsCount > 0 ->
+                                        "Sección ${prog.lastStepIndex + 1} de ${prog.totalSteps} • ${prog.coveredConceptsCount} de ${prog.totalConceptsCount} conceptos"
+                                    else -> "Te quedaste en Sección ${prog.lastStepIndex + 1} de ${prog.totalSteps}"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (prog.completed) semantics.success else semantics.gold
@@ -620,12 +848,12 @@ private fun PdfClassPickerView(
                         ) {
                             Button(
                                 onClick = { onSelectPdf(pdfItem.pdfId) },
-                                modifier = Modifier.weight(1f).testTag("select_pdf_class_${pdfItem.pdfId}")
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("select_pdf_class_${pdfItem.pdfId}")
                             ) {
                                 Text(
                                     when {
                                         prog != null && !prog.completed && prog.lastStepIndex > 0 ->
-                                            "Continuar (Parte ${prog.lastStepIndex + 1})"
+                                            "Continuar (Sec. ${prog.lastStepIndex + 1})"
                                         prog?.completed == true -> "Repasar clase"
                                         else -> "Dar la clase"
                                     },
@@ -634,7 +862,10 @@ private fun PdfClassPickerView(
                                 )
                             }
                             if (prog != null && !prog.completed && prog.lastStepIndex > 0) {
-                                OutlinedButton(onClick = { onRestartPdf(pdfItem.pdfId) }) {
+                                OutlinedButton(
+                                    onClick = { onRestartPdf(pdfItem.pdfId) },
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
                                     Text("Desde inicio")
                                 }
                             }
@@ -650,6 +881,7 @@ private fun PdfClassPickerView(
 private fun GuidedClassLoadingView(
     activeTutor: AiPersonality,
     message: String,
+    subtitle: String,
     onExit: () -> Unit
 ) {
     Column(
@@ -670,12 +902,13 @@ private fun GuidedClassLoadingView(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Leyendo exclusivamente tus PDFs para armar el pizarrón, esquemas y explicación...",
+            text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
-        OutlinedButton(onClick = onExit) {
+        OutlinedButton(onClick = onExit, modifier = Modifier.heightIn(min = 48.dp)) {
             Text("Cancelar y salir")
         }
     }
@@ -722,23 +955,23 @@ private fun GuidedClassErrorView(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (canRetry) {
-                Button(onClick = onRetry, modifier = Modifier.weight(1f)) {
+                Button(onClick = onRetry, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Reintentar")
                 }
             }
-            OutlinedButton(onClick = onChooseOther, modifier = Modifier.weight(1f)) {
+            OutlinedButton(onClick = onChooseOther, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
                 Text("Elegir otro")
             }
-            TextButton(onClick = onExit) {
+            TextButton(onClick = onExit, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Salir")
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun GuidedClassLectureView(
     plan: GuidedClassPlan,
@@ -785,6 +1018,23 @@ private fun GuidedClassLectureView(
     var showFullPagePreview by remember(stepIndex) { mutableStateOf(false) }
     var showTutorSwitcherSheet by remember { mutableStateOf(false) }
 
+    val isInteractiveOpen = uiState.interactionMode != ClassInteractionMode.NONE
+    var portraitPane by remember(stepIndex, uiState.interactionMode) {
+        mutableStateOf(
+            if (uiState.interactionMode != ClassInteractionMode.NONE) {
+                PortraitLecturePane.INTERACTION
+            } else {
+                PortraitLecturePane.CHALKBOARD
+            }
+        )
+    }
+
+    LaunchedEffect(uiState.interactionMode) {
+        if (uiState.interactionMode != ClassInteractionMode.NONE) {
+            portraitPane = PortraitLecturePane.INTERACTION
+        }
+    }
+
     if (showTutorSwitcherSheet) {
         ModalBottomSheet(onDismissRequest = { showTutorSwitcherSheet = false }) {
             Column(
@@ -799,7 +1049,7 @@ private fun GuidedClassLectureView(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "Cambia al profesor sin perder tu página, progreso ni respuestas. Tu tutor global del Dojo no se modifica.",
+                    text = "Si esta sección ya está en caché con ese profesor no consumirá cuota; si no, te pedirá confirmación antes de regenerarla.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -889,7 +1139,7 @@ private fun GuidedClassLectureView(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { showFullPagePreview = false }) {
+                        IconButton(onClick = { showFullPagePreview = false }, modifier = Modifier.minimumInteractiveComponentSize()) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar página")
                         }
                     }
@@ -913,13 +1163,20 @@ private fun GuidedClassLectureView(
         }
     }
 
+    val checkpoints = step.effectiveCheckpoints()
+    val pendingCheckpointIdx = uiState.currentStepPendingCheckpointIndex
+    val activeQIdx = uiState.activeCheckpointQuestionIndex.coerceIn(0, (checkpoints.size - 1).coerceAtLeast(0))
+    val activeQText = checkpoints.getOrNull(activeQIdx)?.question ?: step.checkpointQuestion
+    val doneQSet = uiState.completedCheckpointsByStep[step.index].orEmpty()
+    val hasMoreCheckpoints = checkpoints.indices.any { it != activeQIdx && it !in doneQSet }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Header + Progress Bar + Mid-class Tutor Switcher
+        // Header + Mid-class Tutor Switcher
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -945,49 +1202,32 @@ private fun GuidedClassLectureView(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    onClick = { showTutorSwitcherSheet = true },
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    shape = MaterialTheme.shapes.extraSmall,
+                    modifier = Modifier.testTag("guided_class_switch_tutor_btn")
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = MaterialTheme.shapes.extraSmall
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
+                        CharacterAvatarBadge(personality = activeTutor, size = 18.dp)
                         Text(
-                            text = "Parte ${stepIndex + 1}/$totalSteps",
+                            text = "Prof. ${activeTutor.characterName}",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1
                         )
-                    }
-                    Surface(
-                        onClick = { showTutorSwitcherSheet = true },
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                        shape = MaterialTheme.shapes.extraSmall,
-                        modifier = Modifier.testTag("guided_class_switch_tutor_btn")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            CharacterAvatarBadge(personality = activeTutor, size = 18.dp)
-                            Text(
-                                text = activeTutor.characterName,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                maxLines = 1
-                            )
-                            Icon(
-                                imageVector = Icons.Default.KeyboardArrowDown,
-                                contentDescription = "Cambiar tutor",
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Cambiar tutor",
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     }
                 }
             }
@@ -1025,12 +1265,60 @@ private fun GuidedClassLectureView(
             }
         }
 
-        LinearProgressIndicator(
-            progress = { (stepIndex + 1).toFloat() / totalSteps.toFloat() },
-            modifier = Modifier.fillMaxWidth().height(6.dp)
-        )
+        // Real Progress Bar: "Sección X de Y • A de B conceptos"
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val coveredCount = (uiState.coveredConceptIds + step.targetConceptIds).size.coerceAtMost(plan.totalConceptCount.coerceAtLeast(1))
+            val progressText = if (plan.usedConceptMap && plan.totalConceptCount > 0) {
+                "Sección ${stepIndex + 1} de $totalSteps • $coveredCount de ${plan.totalConceptCount} conceptos"
+            } else {
+                "Sección ${stepIndex + 1} de $totalSteps (Págs. ${step.startPage1Based}–${step.endPage1Based})"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = progressText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.testTag("guided_class_progress_summary")
+                )
+                Text(
+                    text = "${((stepIndex + 1) * 100) / totalSteps}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            LinearProgressIndicator(
+                progress = { (stepIndex + 1).toFloat() / totalSteps.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(6.dp)
+            )
+        }
 
-        if (!plan.warningBanner.isNullOrBlank()) {
+        if (!plan.usedConceptMap) {
+            Surface(
+                color = semantics.gold.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, semantics.gold),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth().testTag("guided_no_map_fallback_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = plan.warningBanner
+                            ?: "Modo respaldo sin mapa de conceptos (solo recuperador por ventanas de páginas).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        } else if (!plan.warningBanner.isNullOrBlank()) {
             Surface(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 shape = MaterialTheme.shapes.small,
@@ -1045,14 +1333,28 @@ private fun GuidedClassLectureView(
             }
         }
 
-        // Responsive Split: Chalkboard + Tutor Lecturer / Interactive Q&A
+        if (step.isGapFillSection) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Sección adicional de cobertura: completando conceptos pendientes del mapa para asegurar 100% de cobertura.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        // Responsive Split: Side-by-Side on tablets, Tabbed/Balanced without clipping on phones
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
         ) {
             val sideBySide = maxWidth >= 720.dp
-            val isInteractiveOpen = uiState.interactionMode != ClassInteractionMode.NONE
             if (sideBySide) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -1066,7 +1368,7 @@ private fun GuidedClassLectureView(
                         isPageBitmapLoading = isPageBitmapLoading,
                         boardOverlay = uiState.boardOverlay,
                         onExpandPage = { showFullPagePreview = true },
-                        modifier = Modifier.weight(1.2f).fillMaxHeight()
+                        modifier = Modifier.weight(1.25f).fillMaxHeight()
                     )
                     if (isInteractiveOpen) {
                         GuidedClassInteractiveQaPanel(
@@ -1093,6 +1395,10 @@ private fun GuidedClassLectureView(
                             onContinueAfterCheckpoint = onContinueAfterCheckpoint,
                             onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
                             onAskAnotherDoubt = onAskAnotherDoubt,
+                            checkpointIndex = activeQIdx,
+                            checkpointTotal = checkpoints.size.coerceAtLeast(1),
+                            currentQuestionText = activeQText,
+                            hasMoreCheckpointsInSection = hasMoreCheckpoints,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     } else {
@@ -1102,8 +1408,8 @@ private fun GuidedClassLectureView(
                             isPaused = isPaused,
                             isSpeaking = isTutorSpeaking,
                             voiceMuted = voiceMuted,
-                            hasPendingCheckpoint = step.checkpointQuestion.isNotBlank() &&
-                                step.index !in uiState.completedCheckpointSteps,
+                            pendingCheckpointIndex = pendingCheckpointIdx,
+                            totalCheckpoints = checkpoints.size,
                             onRepeat = onRepeat,
                             onOpenCheckpointQuestion = onOpenCheckpointQuestion,
                             onOpenStudentQuestion = onOpenStudentQuestion,
@@ -1111,10 +1417,111 @@ private fun GuidedClassLectureView(
                         )
                     }
                 }
-            } else {
+            } else if (isInteractiveOpen) {
+                // Dedicated full-height pane switcher when Q&A is active so nothing clips
                 Column(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val onBoard = portraitPane == PortraitLecturePane.CHALKBOARD
+                        FilledTonalButton(
+                            onClick = { portraitPane = PortraitLecturePane.CHALKBOARD },
+                            colors = if (onBoard) {
+                                androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                androidx.compose.material3.ButtonDefaults.filledTonalButtonColors()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (uiState.boardOverlay != null) "Pizarrón (aclaración)" else "Pizarrón",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { portraitPane = PortraitLecturePane.INTERACTION },
+                            colors = if (!onBoard) {
+                                androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                androidx.compose.material3.ButtonDefaults.filledTonalButtonColors()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = if (uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION) {
+                                    "Comprobación (${activeQIdx + 1}/${checkpoints.size.coerceAtLeast(1)})"
+                                } else {
+                                    "Tu pregunta"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (portraitPane == PortraitLecturePane.CHALKBOARD) {
+                        ChalkboardSurface(
+                            plan = plan,
+                            step = step,
+                            revealedUnits = revealedUnits,
+                            pageBitmap = pageBitmap,
+                            isPageBitmapLoading = isPageBitmapLoading,
+                            boardOverlay = uiState.boardOverlay,
+                            onExpandPage = { showFullPagePreview = true },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    } else {
+                        GuidedClassInteractiveQaPanel(
+                            mode = uiState.interactionMode,
+                            activeTutor = activeTutor,
+                            step = step,
+                            voiceState = voiceState,
+                            typedText = uiState.studentInputText,
+                            isEvaluating = uiState.isEvaluatingInteraction,
+                            isTutorSpeaking = isTutorSpeaking,
+                            checkpointEvaluation = uiState.checkpointEvaluation,
+                            studentQuestionReply = uiState.studentQuestionReply,
+                            fishRewardNotice = uiState.fishRewardNotice,
+                            onTypedTextChange = onStudentInputTextChange,
+                            onSubmitTyped = onSubmitTypedInteraction,
+                            onStartVoiceListening = onStartVoiceListening,
+                            onStopVoiceListening = onStopVoiceListening,
+                            onRepeatVoiceListening = onRepeatVoiceListening,
+                            onUpdateCapturedTranscript = onUpdateCapturedTranscript,
+                            onConfirmVoiceTranscript = onConfirmVoiceTranscript,
+                            onClearVoiceTranscript = onClearVoiceTranscript,
+                            onMicPermissionDenied = onMicPermissionDenied,
+                            onRetryCheckpoint = onRetryCheckpoint,
+                            onContinueAfterCheckpoint = onContinueAfterCheckpoint,
+                            onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
+                            onAskAnotherDoubt = onAskAnotherDoubt,
+                            checkpointIndex = activeQIdx,
+                            checkpointTotal = checkpoints.size.coerceAtLeast(1),
+                            currentQuestionText = activeQText,
+                            hasMoreCheckpointsInSection = hasMoreCheckpoints,
+                            onSwitchToChalkboard = { portraitPane = PortraitLecturePane.CHALKBOARD },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
+                }
+            } else {
+                // Normal Portrait Lecture Mode: generous balanced panes, both scrollable
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ChalkboardSurface(
                         plan = plan,
@@ -1125,56 +1532,29 @@ private fun GuidedClassLectureView(
                         boardOverlay = uiState.boardOverlay,
                         onExpandPage = { showFullPagePreview = true },
                         modifier = Modifier
-                            .weight(if (isInteractiveOpen) 0.85f else 1.2f)
+                            .weight(1.15f)
                             .fillMaxWidth()
                     )
-                    if (isInteractiveOpen) {
-                        GuidedClassInteractiveQaPanel(
-                            mode = uiState.interactionMode,
-                            activeTutor = activeTutor,
-                            step = step,
-                            voiceState = voiceState,
-                            typedText = uiState.studentInputText,
-                            isEvaluating = uiState.isEvaluatingInteraction,
-                            isTutorSpeaking = isTutorSpeaking,
-                            checkpointEvaluation = uiState.checkpointEvaluation,
-                            studentQuestionReply = uiState.studentQuestionReply,
-                            fishRewardNotice = uiState.fishRewardNotice,
-                            onTypedTextChange = onStudentInputTextChange,
-                            onSubmitTyped = onSubmitTypedInteraction,
-                            onStartVoiceListening = onStartVoiceListening,
-                            onStopVoiceListening = onStopVoiceListening,
-                            onRepeatVoiceListening = onRepeatVoiceListening,
-                            onUpdateCapturedTranscript = onUpdateCapturedTranscript,
-                            onConfirmVoiceTranscript = onConfirmVoiceTranscript,
-                            onClearVoiceTranscript = onClearVoiceTranscript,
-                            onMicPermissionDenied = onMicPermissionDenied,
-                            onRetryCheckpoint = onRetryCheckpoint,
-                            onContinueAfterCheckpoint = onContinueAfterCheckpoint,
-                            onResumeAfterStudentQuestion = onResumeAfterStudentQuestion,
-                            onAskAnotherDoubt = onAskAnotherDoubt,
-                            modifier = Modifier.weight(1.35f).fillMaxWidth()
-                        )
-                    } else {
-                        LecturerPanel(
-                            activeTutor = activeTutor,
-                            step = step,
-                            isPaused = isPaused,
-                            isSpeaking = isTutorSpeaking,
-                            voiceMuted = voiceMuted,
-                            hasPendingCheckpoint = step.checkpointQuestion.isNotBlank() &&
-                                step.index !in uiState.completedCheckpointSteps,
-                            onRepeat = onRepeat,
-                            onOpenCheckpointQuestion = onOpenCheckpointQuestion,
-                            onOpenStudentQuestion = onOpenStudentQuestion,
-                            modifier = Modifier.weight(0.95f).fillMaxWidth()
-                        )
-                    }
+                    LecturerPanel(
+                        activeTutor = activeTutor,
+                        step = step,
+                        isPaused = isPaused,
+                        isSpeaking = isTutorSpeaking,
+                        voiceMuted = voiceMuted,
+                        pendingCheckpointIndex = pendingCheckpointIdx,
+                        totalCheckpoints = checkpoints.size,
+                        onRepeat = onRepeat,
+                        onOpenCheckpointQuestion = onOpenCheckpointQuestion,
+                        onOpenStudentQuestion = onOpenStudentQuestion,
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .fillMaxWidth()
+                    )
                 }
             }
         }
 
-        // Playback & Step Controls Bar (compact padding + wrapping to avoid clipped labels)
+        // Bottom Controls Bar — generous height, clean wrapping, zero clipped text
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
             shape = MaterialTheme.shapes.medium,
@@ -1194,8 +1574,8 @@ private fun GuidedClassLectureView(
                     OutlinedButton(
                         onClick = onPrevious,
                         enabled = stepIndex > 0,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_prev_button")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("guided_prev_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(3.dp))
@@ -1205,8 +1585,8 @@ private fun GuidedClassLectureView(
                     FilledTonalButton(
                         onClick = onTogglePause,
                         enabled = uiState.interactionMode == ClassInteractionMode.NONE,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_pause_resume_button")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("guided_pause_resume_button")
                     ) {
                         Icon(
                             imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
@@ -1224,8 +1604,8 @@ private fun GuidedClassLectureView(
 
                     Button(
                         onClick = onNext,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_next_button")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.05f).heightIn(min = 48.dp).testTag("guided_next_button")
                     ) {
                         Text(
                             text = if (stepIndex >= totalSteps - 1) "Finalizar" else "Siguiente",
@@ -1238,15 +1618,15 @@ private fun GuidedClassLectureView(
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     TextButton(
                         onClick = onRepeat,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("guided_repeat_button")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("guided_repeat_button")
                     ) {
                         Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -1254,8 +1634,8 @@ private fun GuidedClassLectureView(
                     }
                     FilledTonalButton(
                         onClick = onOpenStudentQuestion,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).testTag("interrupt_ask_toshiro_btn")
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f, fill = true).heightIn(min = 48.dp).testTag("interrupt_ask_toshiro_btn")
                     ) {
                         Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -1289,9 +1669,11 @@ private fun ChalkboardSurface(
     val chalkWhite = Color(0xFFF3F6F4)
     val chalkMuted = Color(0xFFBBD0CA)
     val chalkGold = Color(0xFFF7C96E)
+    val chalkMint = Color(0xFF7BE3B5)
+    val chalkCoral = Color(0xFFFFAB91)
     val scrollState = rememberScrollState()
 
-    androidx.compose.runtime.LaunchedEffect(boardOverlay) {
+    LaunchedEffect(boardOverlay) {
         if (boardOverlay != null) {
             scrollState.animateScrollTo(scrollState.maxValue)
         }
@@ -1346,39 +1728,42 @@ private fun ChalkboardSurface(
                             color = chalkGold
                         )
                     }
-                    if (step.sourcePage1Based != null) {
-                        Surface(
-                            color = Color.White.copy(alpha = 0.10f),
-                            shape = MaterialTheme.shapes.extraSmall,
-                            modifier = Modifier.clickable(enabled = pageBitmap != null, onClick = onExpandPage)
+                    val pageLabel = if (step.startPage1Based == step.endPage1Based) {
+                        "Pág. ${step.startPage1Based}/${plan.totalPages}"
+                    } else {
+                        "Págs. ${step.startPage1Based}–${step.endPage1Based}/${plan.totalPages}"
+                    }
+                    Surface(
+                        color = Color.White.copy(alpha = 0.10f),
+                        shape = MaterialTheme.shapes.extraSmall,
+                        modifier = Modifier.clickable(enabled = pageBitmap != null, onClick = onExpandPage)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.ZoomIn,
-                                    contentDescription = "Ver página del PDF",
-                                    tint = chalkGold,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "Pág. ${step.sourcePage1Based}/${plan.totalPages}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = chalkGold
-                                )
-                            }
+                            Icon(
+                                Icons.Default.ZoomIn,
+                                contentDescription = "Ver página del PDF",
+                                tint = chalkGold,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = pageLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = chalkGold
+                            )
                         }
                     }
                 }
 
-                // Unit 1: Title
+                // Unit 1: Title + Section Objective
                 AnimatedVisibility(
                     visible = revealedUnits >= 1,
                     enter = fadeIn(spring(stiffness = Spring.StiffnessLow)) + expandVertically()
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = step.title,
                             style = MaterialTheme.typography.titleLarge,
@@ -1392,33 +1777,150 @@ private fun ChalkboardSurface(
                                 color = chalkMuted
                             )
                         }
+                        if (step.sectionObjective.isNotBlank()) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.08f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Objetivo: ${step.sectionObjective}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = chalkMint,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
                         HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
                     }
                 }
 
-                // Unit 2..N: Progressive Key Ideas
-                step.keyIdeas.forEachIndexed { idx, idea ->
-                    AnimatedVisibility(
-                        visible = revealedUnits >= (2 + idx),
-                        enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + expandVertically()
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top
+                // Unit 2..N: Concept-by-concept explanations OR fallback keyIdeas
+                if (step.conceptExplanations.isNotEmpty()) {
+                    step.conceptExplanations.forEachIndexed { idx, detail ->
+                        AnimatedVisibility(
+                            visible = revealedUnits >= (2 + idx),
+                            enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + expandVertically()
                         ) {
-                            Text("•", color = chalkGold, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = idea,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = chalkWhite
-                            )
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.28f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = detail.conceptName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = chalkGold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (detail.pageCitation.isNotBlank()) {
+                                            Text(
+                                                text = detail.pageCitation,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = chalkMuted
+                                            )
+                                        }
+                                    }
+                                    if (detail.definition.isNotBlank()) {
+                                        Text(
+                                            text = detail.definition,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = chalkWhite
+                                        )
+                                    }
+                                    if (detail.whyItMatters.isNotBlank()) {
+                                        Text(
+                                            text = "Por qué importa: ${detail.whyItMatters}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = chalkMint
+                                        )
+                                    }
+                                    if (detail.relationToPrevious.isNotBlank()) {
+                                        Text(
+                                            text = "Relación: ${detail.relationToPrevious}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = chalkMuted
+                                        )
+                                    }
+                                    if (detail.exactData.isNotBlank()) {
+                                        Text(
+                                            text = "Dato exacto: ${detail.exactData}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                            color = chalkGold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    step.keyIdeas.forEachIndexed { idx, idea ->
+                        AnimatedVisibility(
+                            visible = revealedUnits >= (2 + idx),
+                            enter = fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) + expandVertically()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text("•", color = chalkGold, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = idea,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = chalkWhite
+                                )
+                            }
                         }
                     }
                 }
 
-                // Formulas / Exact Rules Box
-                val formulaStartUnit = 2 + step.keyIdeas.size
+                // Exact Figures, Rules & Formulas
+                val conceptUnitCount = if (step.conceptExplanations.isNotEmpty()) {
+                    step.conceptExplanations.size
+                } else {
+                    step.keyIdeas.size
+                }
+                val formulaStartUnit = 2 + conceptUnitCount
+                if (step.exactFactsAndNumbers.isNotEmpty() && revealedUnits >= formulaStartUnit) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.25f),
+                        border = BorderStroke(1.dp, chalkGold.copy(alpha = 0.4f)),
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "DATOS Y CIFRAS EXACTAS DEL PDF",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = chalkGold
+                            )
+                            step.exactFactsAndNumbers.forEach { fact ->
+                                Text(
+                                    text = "• $fact",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = chalkWhite
+                                )
+                            }
+                        }
+                    }
+                }
+
                 step.formulasOrRules.forEachIndexed { fIdx, formula ->
                     AnimatedVisibility(
                         visible = revealedUnits >= (formulaStartUnit + fIdx),
@@ -1440,7 +1942,7 @@ private fun ChalkboardSurface(
                     }
                 }
 
-                // Final Chalkboard Unit: PDF Page Figure OR Compose Diagram
+                // Pedagogical Visuals + Clinical Example + Common Mistake + Mnemonic + Must Remember
                 val visualUnitThreshold = formulaStartUnit + step.formulasOrRules.size
                 AnimatedVisibility(
                     visible = revealedUnits >= visualUnitThreshold,
@@ -1466,7 +1968,7 @@ private fun ChalkboardSurface(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            text = "Imagen / Tabla del PDF (Pág. ${step.sourcePage1Based ?: 1})",
+                                            text = "Página de origen (Pág. ${step.sourcePage1Based ?: step.startPage1Based})",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = chalkGold
                                         )
@@ -1481,7 +1983,7 @@ private fun ChalkboardSurface(
                                     when {
                                         isPageBitmapLoading -> {
                                             Box(
-                                                modifier = Modifier.fillMaxWidth().height(120.dp),
+                                                modifier = Modifier.fillMaxWidth().height(110.dp),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 CircularProgressIndicator(modifier = Modifier.size(24.dp), color = chalkGold)
@@ -1494,7 +1996,7 @@ private fun ChalkboardSurface(
                                                 contentScale = ContentScale.FillWidth,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(175.dp)
+                                                    .height(170.dp)
                                                     .clip(MaterialTheme.shapes.small)
                                             )
                                         }
@@ -1512,6 +2014,87 @@ private fun ChalkboardSurface(
                                 chalkMuted = chalkMuted,
                                 chalkGold = chalkGold
                             )
+                        }
+
+                        if (step.clinicalExampleOrAnalogy.isNotBlank()) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.07f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Ejemplo / Analogía: ${step.clinicalExampleOrAnalogy}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = chalkMint,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        if (step.commonMistake.isNotBlank()) {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.30f),
+                                border = BorderStroke(1.dp, chalkCoral.copy(alpha = 0.55f)),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Error común de examen: ${step.commonMistake}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = chalkCoral,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        if (step.mnemonicRule.isNotBlank()) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.09f),
+                                border = BorderStroke(1.dp, chalkGold.copy(alpha = 0.5f)),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Icon(Icons.Default.Lightbulb, contentDescription = null, tint = chalkGold, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Mnemotecnia: ${step.mnemonicRule}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = chalkGold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (step.mustRemember.isNotEmpty()) {
+                            Surface(
+                                color = chalkGold.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, chalkGold),
+                                shape = MaterialTheme.shapes.medium,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "LO QUE DEBES RECORDAR",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = chalkGold
+                                    )
+                                    step.mustRemember.forEach { item ->
+                                        Text(
+                                            text = "✓ $item",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = chalkWhite
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1653,7 +2236,8 @@ private fun LecturerPanel(
     isPaused: Boolean,
     isSpeaking: Boolean,
     voiceMuted: Boolean,
-    hasPendingCheckpoint: Boolean,
+    pendingCheckpointIndex: Int?,
+    totalCheckpoints: Int,
     onRepeat: () -> Unit,
     onOpenCheckpointQuestion: () -> Unit,
     onOpenStudentQuestion: () -> Unit,
@@ -1700,7 +2284,7 @@ private fun LecturerPanel(
                         )
                     }
                 }
-                IconButton(onClick = onRepeat) {
+                IconButton(onClick = onRepeat, modifier = Modifier.minimumInteractiveComponentSize()) {
                     Icon(Icons.Default.Replay, contentDescription = "Repetir explicación")
                 }
             }
@@ -1723,19 +2307,24 @@ private fun LecturerPanel(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (hasPendingCheckpoint) {
+                if (pendingCheckpointIndex != null) {
+                    val label = if (totalCheckpoints > 1) {
+                        "Comprobación (${pendingCheckpointIndex + 1}/$totalCheckpoints)"
+                    } else {
+                        "Responder pregunta"
+                    }
                     Button(
                         onClick = onOpenCheckpointQuestion,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("open_checkpoint_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("open_checkpoint_btn")
                     ) {
-                        Text("Responder pregunta", maxLines = 2, textAlign = TextAlign.Center)
+                        Text(label, maxLines = 2, textAlign = TextAlign.Center)
                     }
                 } else {
                     OutlinedButton(
                         onClick = onOpenStudentQuestion,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("panel_ask_toshiro_btn")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("panel_ask_toshiro_btn")
                     ) {
                         Text("Tengo una duda", maxLines = 2, textAlign = TextAlign.Center)
                     }
@@ -1748,6 +2337,7 @@ private fun LecturerPanel(
 @Composable
 private fun GuidedClassCompletedView(
     plan: GuidedClassPlan,
+    coverageReport: GuidedClassCoverageReport?,
     activeTutor: AiPersonality,
     onLaunchOralExam: () -> Unit,
     onLaunchActiveStudy: () -> Unit,
@@ -1794,11 +2384,73 @@ private fun GuidedClassCompletedView(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Terminaste las ${plan.steps.size} partes de \"${plan.pdfTitle}\" (${plan.topicName}). Ahora toca demostrar lo aprendido.",
+                    text = "Recorriste las ${plan.steps.size} secciones de \"${plan.pdfTitle}\" (${plan.topicName}).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+
+                if (coverageReport != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth().testTag("guided_coverage_report_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "REPORTE DE COBERTURA",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (coverageReport.usedConceptMap && coverageReport.totalConcepts > 0) {
+                                Text(
+                                    text = "${coverageReport.coveredInClassCount} de ${coverageReport.totalConcepts} conceptos vistos (${coverageReport.coveragePercent}%)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                LinearProgressIndicator(
+                                    progress = { coverageReport.coveragePercent / 100f },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
+                                Text(
+                                    text = "Dominio actual en tus respuestas: ${coverageReport.masteredByUserCount} dominados • " +
+                                        "${coverageReport.seenByUserCount} vistos • ${coverageReport.weakByUserCount} débiles • ${coverageReport.unseenByUserCount} sin responder",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    text = "Secciones completadas: ${plan.steps.size} (${plan.totalPages} págs. en modo respaldo sin mapa)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (coverageReport.missingConceptNames.isNotEmpty()) {
+                                Text(
+                                    text = "Pendientes de repaso: ${coverageReport.missingConceptNames.take(5).joinToString(", ")}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                            HorizontalDivider()
+                            Text(
+                                text = "Resumen general del tema",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = coverageReport.generalTopicSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
 
                 Button(
                     onClick = onLaunchOralExam,
@@ -1824,19 +2476,19 @@ private fun GuidedClassCompletedView(
                 ) {
                     OutlinedButton(
                         onClick = onRestartFromBeginning,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Text("Repasar")
                     }
                     OutlinedButton(
                         onClick = onChooseAnotherClass,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Text("Otra clase")
                     }
                 }
 
-                TextButton(onClick = onExit) {
+                TextButton(onClick = onExit, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text("Volver al Dojo")
                 }
             }

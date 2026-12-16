@@ -12,11 +12,14 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,6 +72,7 @@ import com.example.model.AiPersonality
 import com.example.ui.components.CharacterAvatarBadge
 import com.example.ui.theme.LocalSenseiSemanticColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GuidedClassInteractiveQaPanel(
     mode: ClassInteractionMode,
@@ -93,7 +98,12 @@ fun GuidedClassInteractiveQaPanel(
     onContinueAfterCheckpoint: () -> Unit,
     onResumeAfterStudentQuestion: () -> Unit,
     onAskAnotherDoubt: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    checkpointIndex: Int = 0,
+    checkpointTotal: Int = 1,
+    currentQuestionText: String = step.checkpointQuestion,
+    hasMoreCheckpointsInSection: Boolean = false,
+    onSwitchToChalkboard: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val semantics = LocalSenseiSemanticColors.current
@@ -130,8 +140,9 @@ fun GuidedClassInteractiveQaPanel(
     ) {
         Column(
             modifier = Modifier
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header
@@ -152,11 +163,18 @@ fun GuidedClassInteractiveQaPanel(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = when {
-                            isEvaluating -> "Revisando tu PDF..."
-                            voiceState.isListening -> "Modo vivo activo: escuchando..."
-                            isTutorSpeaking -> "${activeTutor.characterName} respondiendo con voz..."
-                            else -> "Clase pausada hasta continuar"
+                        text = buildString {
+                            if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && checkpointTotal > 1) {
+                                append("Pregunta ${checkpointIndex + 1} de $checkpointTotal • ")
+                            }
+                            append(
+                                when {
+                                    isEvaluating -> "Revisando tu PDF..."
+                                    voiceState.isListening -> "Modo vivo activo: escuchando..."
+                                    isTutorSpeaking -> "${activeTutor.characterName} respondiendo con voz..."
+                                    else -> "Clase pausada hasta continuar"
+                                }
+                            )
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (voiceState.isListening || isTutorSpeaking) semantics.success else semantics.gold
@@ -182,14 +200,14 @@ fun GuidedClassInteractiveQaPanel(
             }
 
             // Tutor's Prompt Question
-            if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && step.checkpointQuestion.isNotBlank()) {
+            if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && currentQuestionText.isNotBlank()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.Top
                     ) {
@@ -200,7 +218,7 @@ fun GuidedClassInteractiveQaPanel(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = step.checkpointQuestion,
+                            text = currentQuestionText,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -219,8 +237,8 @@ fun GuidedClassInteractiveQaPanel(
             if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && checkpointEvaluation != null) {
                 val (badgeColor, badgeTitle) = when (checkpointEvaluation.verdict) {
                     ClassAnswerVerdict.CORRECT -> semantics.success to "¡Correcto! Respuesta válida"
-                    ClassAnswerVerdict.PARTIAL -> semantics.gold to "Respuesta parcial — mira el pizarrón"
-                    ClassAnswerVerdict.INCORRECT -> MaterialTheme.colorScheme.error to "Repasemos juntos en el pizarrón"
+                    ClassAnswerVerdict.PARTIAL -> semantics.gold to "Respuesta parcial — revisa la aclaración"
+                    ClassAnswerVerdict.INCORRECT -> MaterialTheme.colorScheme.error to "Repasemos juntos esta clave"
                 }
 
                 checkpointEvaluation.noticeBanner?.let { banner ->
@@ -242,22 +260,39 @@ fun GuidedClassInteractiveQaPanel(
                     color = badgeColor.copy(alpha = 0.14f),
                     border = BorderStroke(1.2.dp, badgeColor),
                     shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("guided_qa_evaluation_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = badgeTitle,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = badgeColor
                         )
                         Text(
                             text = checkpointEvaluation.spokenFeedback,
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT &&
+                            checkpointEvaluation.boardCorrectionSummary.isNotBlank()
+                        ) {
+                            HorizontalDivider()
+                            Text(
+                                text = checkpointEvaluation.boardCorrectionTitle.ifBlank { "Aclaración clave" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = checkpointEvaluation.boardCorrectionSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT &&
                             checkpointEvaluation.remedialExample.isNotBlank()
                         ) {
@@ -268,31 +303,53 @@ fun GuidedClassInteractiveQaPanel(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT && onSwitchToChalkboard != null) {
+                            OutlinedButton(
+                                onClick = onSwitchToChalkboard,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ver esquema completo en el pizarrón", maxLines = 2, textAlign = TextAlign.Center)
+                            }
+                        }
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT) {
                         OutlinedButton(
                             onClick = onRetryCheckpoint,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f).minimumInteractiveComponentSize().testTag("guided_qa_retry_btn")
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f, fill = true)
+                                .heightIn(min = 48.dp)
+                                .testTag("guided_qa_retry_btn")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text("Reintentar", maxLines = 2, textAlign = TextAlign.Center)
                         }
                     }
                     Button(
                         onClick = onContinueAfterCheckpoint,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1.2f).minimumInteractiveComponentSize().testTag("guided_qa_continue_btn")
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1.2f, fill = true)
+                            .heightIn(min = 48.dp)
+                            .testTag("guided_qa_continue_btn")
                     ) {
-                        Text("Continuar clase", maxLines = 2, textAlign = TextAlign.Center)
-                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (hasMoreCheckpointsInSection) "Siguiente pregunta" else "Continuar clase",
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -346,8 +403,20 @@ fun GuidedClassInteractiveQaPanel(
                     Text(
                         text = studentQuestionReply.answerText,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(10.dp)
+                        modifier = Modifier.padding(12.dp)
                     )
+                }
+
+                if (onSwitchToChalkboard != null) {
+                    OutlinedButton(
+                        onClick = onSwitchToChalkboard,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Ver apunte en el pizarrón", maxLines = 2, textAlign = TextAlign.Center)
+                    }
                 }
 
                 Row(
@@ -356,18 +425,18 @@ fun GuidedClassInteractiveQaPanel(
                 ) {
                     OutlinedButton(
                         onClick = onAskAnotherDoubt,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Text("Otra duda", maxLines = 2, textAlign = TextAlign.Center)
                     }
                     Button(
                         onClick = onResumeAfterStudentQuestion,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1.2f).minimumInteractiveComponentSize().testTag("guided_qa_resume_btn")
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1.2f).heightIn(min = 48.dp).testTag("guided_qa_resume_btn")
                     ) {
                         Text("Retomar clase", maxLines = 2, textAlign = TextAlign.Center)
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
                     }
                 }
@@ -436,8 +505,8 @@ fun GuidedClassInteractiveQaPanel(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (voiceState.isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             ),
-                            modifier = Modifier.size(44.dp).testTag("guided_qa_mic_button"),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                            modifier = Modifier.size(48.dp).testTag("guided_qa_mic_button"),
+                            contentPadding = PaddingValues(0.dp)
                         ) {
                             Icon(
                                 imageVector = if (voiceState.isListening) Icons.Default.Stop else Icons.Default.Mic,
@@ -506,7 +575,7 @@ fun GuidedClassInteractiveQaPanel(
                                 ) {
                                     Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Repetir")
+                                    Text("Repetir", maxLines = 1)
                                 }
                                 Button(
                                     onClick = onConfirmVoiceTranscript,
@@ -514,12 +583,12 @@ fun GuidedClassInteractiveQaPanel(
                                 ) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Confirmar")
+                                    Text("Confirmar", maxLines = 1)
                                 }
                             }
                             TextButton(
                                 onClick = onClearVoiceTranscript,
-                                modifier = Modifier.align(Alignment.End)
+                                modifier = Modifier.align(Alignment.End).minimumInteractiveComponentSize()
                             ) {
                                 Text("Descartar audio")
                             }
@@ -569,7 +638,8 @@ fun GuidedClassInteractiveQaPanel(
                             } else {
                                 onResumeAfterStudentQuestion()
                             }
-                        }
+                        },
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Text(
                             if (mode == ClassInteractionMode.CHECKPOINT_QUESTION) {

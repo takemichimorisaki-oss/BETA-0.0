@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import com.example.data.local.ConceptImportance
 import com.example.data.local.ConceptType
 import com.example.data.local.StudyQuestionEntity
+import com.example.data.pdf.ConceptMapNoiseFilter
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.TruncatedJsonRepair
 import com.example.model.AiPersonality
@@ -104,7 +105,11 @@ data class ConceptDraft(
 )
 
 data class ConceptMapSectionAiResult(
-    val concepts: List<ConceptDraft>
+    val concepts: List<ConceptDraft>,
+    val wasJsonRepaired: Boolean = false,
+    val rawExtractedCount: Int = concepts.size,
+    val filteredNoiseCount: Int = 0,
+    val discardedSamples: List<String> = emptyList()
 )
 
 data class TutorChatReply(
@@ -307,10 +312,10 @@ class SenseiAiService(
         createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, batchSchema, maxTokens = 8192)
     }
     private val primaryConceptMapModel by lazy {
-        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, conceptMapSchema, maxTokens = 8192)
+        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.LOW, conceptMapSchema, maxTokens = 16384)
     }
     private val fallbackConceptMapModel by lazy {
-        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, conceptMapSchema, maxTokens = 8192)
+        createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, conceptMapSchema, maxTokens = 16384)
     }
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
@@ -700,6 +705,7 @@ class SenseiAiService(
         endPage: Int,
         sectionTextWithPageMarkers: String,
         topicNames: List<String>,
+        pageTextLengths: Map<Int, Int> = emptyMap(),
         onRetryStatus: suspend (attempt: Int, maxAttempts: Int, message: String) -> Unit = { _, _, _ -> }
     ): Result<ConceptMapSectionAiResult> {
         val maxAttempts = 3
@@ -708,28 +714,35 @@ class SenseiAiService(
             .filter { ch -> ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch)) }
             .trim()
 
-        if (sanitizedText.length < 25) {
+        if (sanitizedText.length < 20) {
             return Result.success(ConceptMapSectionAiResult(emptyList()))
         }
+
+        val pageSpanCount = (endPage - startPage + 1).coerceAtLeast(1)
+        val expectedMinConcepts = (pageSpanCount * 3).coerceAtLeast(3)
+        val expectedMaxConcepts = (pageSpanCount * 8).coerceAtLeast(8)
 
         for (attempt in 1..maxAttempts) {
             try {
                 AppDiagnosticLogger.info(
                     TAG,
-                    "Mapa conceptos Flash-Lite sección ${sectionIndex + 1}/$totalSections de '$pdfTitle' (págs. $startPage-$endPage, chars=${sanitizedText.length}, intento=$attempt/$maxAttempts)"
+                    "Mapa conceptos sección ${sectionIndex + 1}/$totalSections de '$pdfTitle' (págs. $startPage-$endPage, chars=${sanitizedText.length}, intento=$attempt/$maxAttempts)"
                 )
                 val promptContent: Content = content {
                     text(
                         """
-                        Eres un especialista académico y clínico encargado de construir el MAPA EXHAUSTIVO DE CONCEPTOS del documento "$pdfTitle" (sección ${sectionIndex + 1}/$totalSections, páginas $startPage a $endPage).
+                        Eres un especialista académico y clínico encargado de construir el MAPA EXHAUSTIVO DE CONCEPTOS DEL DOCUMENTO "$pdfTitle" (sección ${sectionIndex + 1}/$totalSections, páginas $startPage a $endPage).
                         Temas asociados: ${topicNames.joinToString(", ").ifBlank { "General" }}.
 
-                        REGLAS ESTRICTAS DE COBERTURA Y FIDELIDAD:
-                        1. Extrae TODOS los conceptos relevantes de estas páginas (definiciones, clasificaciones, datos numéricos/medidas, estructuras anatómicas, procesos/mecanismos, relaciones causa-efecto y aplicaciones clínicas) SIN omitir contenido ni resumir demasiado.
-                        2. Cita SIEMPRE el número exacto de página en `paginas` (entre $startPage y $endPage).
-                        3. En `textoFuente`, transcribe brevemente la frase o dato literal del texto entregado (prohibido inventar datos externos).
-                        4. Usa `id` único con formato 'c_p<pagina>_<orden>' y clasifica `tipo` e `importancia` (ALTA/MEDIA/BAJA).
-                        5. Responde estrictamente en español siguiendo el esquema JSON.
+                        REGLAS ESTRICTAS DE EXHAUSTIVIDAD, DENSIDAD Y FIDELIDAD:
+                        1. Extrae TODOS los conceptos estudiables de cada página con contenido: definiciones, clasificaciones, tipos/subtipos, datos numéricos/cifras/medidas/porcentajes, estructuras anatómicas, procesos/fases/mecanismos, relaciones causa-efecto, indicaciones, contraindicaciones y aplicaciones clínicas.
+                        2. NO resumas ni agrupes varios conceptos en uno solo: desglosa cada concepto evaluable por separado. Densidad esperada en páginas con contenido académico/clínico: entre 3 y 8 conceptos por página (objetivo orientativo para esta ventana de $pageSpanCount pág.: ~$expectedMinConcepts–$expectedMaxConcepts conceptos si el texto tiene esa riqueza, o todos los conceptos clínicos reales que existan sin inventar).
+                        3. NO son conceptos (IGNÓRALOS por completo): portadas, carátulas, nombres de docentes/expositores/autores, títulos profesionales sueltos (p. ej. "Dr.", "Dra.", "Cirujano/a Dental"), nombres de universidades o facultades, fechas, índices/tablas de contenido, agradecimientos y bibliografía o referencias editoriales.
+                        4. Si una página solo tiene portada o metadatos y ningún concepto estudiable real, NO inventes conceptos para esa página.
+                        5. Cita SIEMPRE el número exacto de página en `paginas` (entre $startPage y $endPage).
+                        6. En `textoFuente`, transcribe brevemente la frase, cifra o evidencia literal del texto entregado (prohibido inventar datos externos).
+                        7. Usa `id` único con formato 'c_p<pagina>_<orden>' y clasifica `tipo` e `importancia` (ALTA/MEDIA/BAJA).
+                        8. Responde estrictamente en español siguiendo el esquema JSON.
 
                         Texto original por páginas ($startPage–$endPage):
                         ${sanitizedText.take(14_000)}
@@ -758,10 +771,19 @@ class SenseiAiService(
                     throw IllegalStateException("El modelo devolvió un mapa vacío para págs. $startPage–$endPage.")
                 }
 
-                val parsed = parseConceptMapSectionJson(jsonString, startPage, endPage, sectionIndex)
+                val parsed = parseConceptMapSectionJson(
+                    rawJson = jsonString,
+                    startPage = startPage,
+                    endPage = endPage,
+                    sectionIndex = sectionIndex,
+                    pdfTitle = pdfTitle,
+                    pageTextLengths = pageTextLengths
+                )
                 AppDiagnosticLogger.info(
                     TAG,
-                    "Sección mapa ${sectionIndex + 1}/$totalSections (págs. $startPage-$endPage) completada con ${parsed.concepts.size} conceptos."
+                    "Sección mapa ${sectionIndex + 1}/$totalSections (págs. $startPage-$endPage) completada: ${parsed.concepts.size} conceptos válidos" +
+                        (if (parsed.filteredNoiseCount > 0) ", ${parsed.filteredNoiseCount} descartados por filtro" else "") +
+                        (if (parsed.wasJsonRepaired) " [JSON reparado]" else "")
                 )
                 return Result.success(parsed)
             } catch (e: CancellationException) {
@@ -797,9 +819,11 @@ class SenseiAiService(
         rawJson: String,
         startPage: Int,
         endPage: Int,
-        sectionIndex: Int
+        sectionIndex: Int,
+        pdfTitle: String = "",
+        pageTextLengths: Map<Int, Int> = emptyMap()
     ): ConceptMapSectionAiResult {
-        val obj = TruncatedJsonRepair.repairAndParseObject(
+        val repairOutcome = TruncatedJsonRepair.repairAndParseObjectWithDetails(
             rawJson = rawJson,
             requiredArrayKey = "concepts",
             itemValidator = { item ->
@@ -808,12 +832,35 @@ class SenseiAiService(
                 val hasPages = (item.optJSONArray("paginas")?.length() ?: 0) > 0 ||
                     (item.optJSONArray("pages")?.length() ?: 0) > 0
                 hasName && (hasExcerpt || hasPages)
+            },
+            requireAllArrayItemsValid = false
+        ) ?: run {
+            // Si la portada solo tenía metadatos y el modelo devolvió {"concepts": []} explícito, aceptarlo como vacío válido
+            val emptyObj = runCatching {
+                val cleaned = rawJson.trim()
+                    .removePrefix("```json").removePrefix("```JSON").removePrefix("```")
+                    .removeSuffix("```").trim()
+                val firstBrace = cleaned.indexOf('{')
+                if (firstBrace >= 0) org.json.JSONObject(cleaned.substring(firstBrace)) else null
+            }.getOrNull()
+            val emptyArr = emptyObj?.optJSONArray("concepts")
+            if (emptyArr != null && emptyArr.length() == 0) {
+                return ConceptMapSectionAiResult(concepts = emptyList())
             }
-        ) ?: throw org.json.JSONException("JSON de mapa de conceptos inválido o truncado en págs. $startPage-$endPage.")
+            throw org.json.JSONException("JSON de mapa de conceptos inválido o truncado en págs. $startPage-$endPage.")
+        }
 
+        if (repairOutcome.wasRepaired) {
+            AppDiagnosticLogger.warn(
+                TAG,
+                "JSON truncado reparado en sección ${sectionIndex + 1} (págs. $startPage-$endPage) de '$pdfTitle'."
+            )
+        }
+
+        val obj = repairOutcome.jsonObject
         val arr = obj.optJSONArray("concepts") ?: JSONArray()
         val seenKeys = HashSet<String>()
-        val concepts = buildList {
+        val rawConcepts = buildList {
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val name = item.optString("concepto")
@@ -822,6 +869,12 @@ class SenseiAiService(
                 if (name.isBlank()) continue
 
                 val pagesArr = item.optJSONArray("paginas") ?: item.optJSONArray("pages") ?: JSONArray()
+                val explicitExcerpt = item.optString("textoFuente")
+                    .ifBlank { item.optString("sourceExcerpt") }
+                    .trim()
+                val hasValidPages = (0 until pagesArr.length()).any { pIdx -> pagesArr.optInt(pIdx, -1) > 0 }
+                if (explicitExcerpt.isBlank() && !hasValidPages) continue
+
                 val rawPages = buildList {
                     for (pIdx in 0 until pagesArr.length()) {
                         val p = pagesArr.optInt(pIdx, -1)
@@ -846,9 +899,7 @@ class SenseiAiService(
                 val importancia = ConceptImportance.fromRaw(
                     item.optString("importancia").ifBlank { item.optString("importance") }
                 ).id
-                val excerpt = item.optString("textoFuente")
-                    .ifBlank { item.optString("sourceExcerpt") }
-                    .trim()
+                val excerpt = explicitExcerpt
                     .ifBlank { name }
                     .take(500)
 
@@ -871,7 +922,22 @@ class SenseiAiService(
                 )
             }
         }
-        return ConceptMapSectionAiResult(concepts)
+
+        val noiseOutcome = ConceptMapNoiseFilter.filterDrafts(
+            pdfTitle = pdfTitle.ifBlank { "Documento" },
+            drafts = rawConcepts,
+            pageTextLengths = pageTextLengths
+        )
+        val samples = noiseOutcome.discarded.map { d ->
+            "Pág. ${d.pages.joinToString(",")}: ${d.conceptName} (${d.reason})"
+        }
+        return ConceptMapSectionAiResult(
+            concepts = noiseOutcome.keptDrafts,
+            wasJsonRepaired = repairOutcome.wasRepaired,
+            rawExtractedCount = rawConcepts.size,
+            filteredNoiseCount = noiseOutcome.discarded.size,
+            discardedSamples = samples
+        )
     }
 
     suspend fun evaluateAnswer(

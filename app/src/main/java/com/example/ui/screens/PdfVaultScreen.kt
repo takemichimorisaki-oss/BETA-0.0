@@ -89,11 +89,15 @@ import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptImportance
 import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ConceptType
+import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfWithTopics
 import com.example.data.local.TopicEntity
+import com.example.data.pdf.ConceptMapGenerator
+import com.example.data.pdf.ConceptMapPdfDiagnostics
 import com.example.data.pdf.ConceptMapPdfSectionStats
 import com.example.data.pdf.ConceptMapProgress
+import com.example.data.pdf.ConceptMapRegenStagingStatus
 import com.example.data.pdf.PdfIndexingWorkScheduler
 import com.example.data.pdf.PdfVaultManager
 import com.example.model.PdfBatchProgress
@@ -137,12 +141,19 @@ fun PdfVaultScreen(
     onRetryFailedBatches: (PdfDocumentEntity) -> Unit = {},
     libraryCoverageSummary: ConceptCoverageSummary = ConceptCoverageSummary(),
     pdfCoverageSummaries: Map<Long, ConceptCoverageSummary> = emptyMap(),
+    conceptSectionsByPdf: Map<Long, List<PdfConceptSectionEntity>> = emptyMap(),
     conceptMapSectionStatsByPdf: Map<Long, ConceptMapPdfSectionStats> = emptyMap(),
+    conceptRegenStagingByPdf: Map<Long, ConceptMapRegenStagingStatus> = emptyMap(),
+    conceptDiagnosticsByPdf: Map<Long, ConceptMapPdfDiagnostics> = emptyMap(),
     activeConceptMapProgress: Map<Long, ConceptMapProgress> = emptyMap(),
     conceptsByPdf: Map<Long, List<ConceptEntity>> = emptyMap(),
     onGenerateConceptMap: (PdfDocumentEntity) -> Unit = {},
     onPauseConceptMap: (Long) -> Unit = {},
     onRetryFailedConceptSections: (PdfDocumentEntity) -> Unit = {},
+    onRegenerateConceptMap: (PdfDocumentEntity, Boolean) -> Unit = { _, _ -> },
+    onRetryFailedRegenSections: (PdfDocumentEntity) -> Unit = {},
+    onApplyPartialRegen: (PdfDocumentEntity) -> Unit = {},
+    onDiscardRegenDraft: (PdfDocumentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -151,6 +162,8 @@ fun PdfVaultScreen(
     var replaceTargetPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var editTopicsForPdf by remember { mutableStateOf<PdfWithTopics?>(null) }
     var viewerConceptsForPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var regenerateConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var applyPartialConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var showLimitWarningDialog by remember { mutableStateOf(false) }
     var batteryPromptDismissed by remember { mutableStateOf(false) }
     var hasNotifPermission by remember {
@@ -195,8 +208,76 @@ fun PdfVaultScreen(
         ConceptMapViewerDialog(
             pdf = targetPdf,
             concepts = conceptsByPdf[targetPdf.id].orEmpty(),
+            sections = conceptSectionsByPdf[targetPdf.id].orEmpty(),
             coverage = pdfCoverageSummaries[targetPdf.id] ?: ConceptCoverageSummary(),
+            diagnostics = conceptDiagnosticsByPdf[targetPdf.id],
             onDismiss = { viewerConceptsForPdf = null }
+        )
+    }
+
+    regenerateConfirmPdf?.let { targetPdf ->
+        AlertDialog(
+            onDismissRequest = { regenerateConfirmPdf = null },
+            title = { Text("¿Regenerar mapa de conceptos?") },
+            text = {
+                Text(
+                    "Se generará un mapa nuevo para \"${targetPdf.title}\" en segundo plano usando borrador seguro: " +
+                        "tu mapa actual NO se borrará hasta que la nueva extracción termine sin errores.\n\n" +
+                        "Cuando el nuevo mapa se aplique:\n" +
+                        "• Se conservará tu progreso de dominio (visto / débil / dominado) en los conceptos coincidentes.\n" +
+                        "• La clase guiada únicamente de este PDF se regenerará para usar el nuevo mapa."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val confirmed = targetPdf
+                        regenerateConfirmPdf = null
+                        onRegenerateConceptMap(confirmed, false)
+                    },
+                    modifier = Modifier.testTag("confirm_regenerate_concept_map_${targetPdf.id}")
+                ) {
+                    Text("Regenerar mapa")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { regenerateConfirmPdf = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    applyPartialConfirmPdf?.let { targetPdf ->
+        val staging = conceptRegenStagingByPdf[targetPdf.id]
+        AlertDialog(
+            onDismissRequest = { applyPartialConfirmPdf = null },
+            title = { Text("¿Aplicar regeneración parcial?") },
+            text = {
+                Text(
+                    "El borrador de \"${targetPdf.title}\" tiene ${staging?.stagedConceptsCount ?: 0} conceptos extraídos, " +
+                        "pero ${staging?.failedSections ?: 0} sección(es) siguen con error.\n\n" +
+                        "Si lo aplicas ahora, reemplazará el mapa anterior de este PDF y regenerará su clase guiada. " +
+                        "Si prefieres evitar huecos, cancela y usa \"Reintentar fallidas\"."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val confirmed = targetPdf
+                        applyPartialConfirmPdf = null
+                        onApplyPartialRegen(confirmed)
+                    },
+                    modifier = Modifier.testTag("confirm_apply_partial_regen_${targetPdf.id}")
+                ) {
+                    Text("Aplicar parcial")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { applyPartialConfirmPdf = null }) {
+                    Text("Cancelar")
+                }
+            }
         )
     }
 
@@ -711,8 +792,21 @@ fun PdfVaultScreen(
                         // Concept map status & progress per PDF
                         val mapProgress = activeConceptMapProgress[pdf.id]
                         val sectionStats = conceptMapSectionStatsByPdf[pdf.id]
+                        val pdfSections = conceptSectionsByPdf[pdf.id].orEmpty()
+                        val regenStaging = conceptRegenStagingByPdf[pdf.id]
+                        val pdfDiagnostics = conceptDiagnosticsByPdf[pdf.id]
                         val pdfCoverage = pdfCoverageSummaries[pdf.id] ?: ConceptCoverageSummary()
                         val pdfConcepts = conceptsByPdf[pdf.id].orEmpty()
+                        val gapReport = remember(pdf.id, pdf.rangeStartPage, pdf.rangeEndPage, pdfConcepts, pdfSections) {
+                            if (pdfSections.isNotEmpty()) {
+                                ConceptMapGenerator.computePageCoverageGaps(
+                                    startPage = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1)),
+                                    endPage = pdf.rangeEndPage.coerceIn(pdf.rangeStartPage.coerceAtLeast(1), pdf.pageCount.coerceAtLeast(1)),
+                                    concepts = pdfConcepts,
+                                    sections = pdfSections
+                                )
+                            } else null
+                        }
 
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -768,6 +862,9 @@ fun PdfVaultScreen(
                                         if (pdfCoverage.total > 0) add(pdfCoverage.formatSummaryLine())
                                         if (sectionStats.noTextSections > 0) add("${sectionStats.noTextSections} sin texto")
                                         if (sectionStats.failedSections > 0) add("${sectionStats.failedSections} con error")
+                                        if ((pdfDiagnostics?.filteredNoiseCount ?: 0) > 0) {
+                                            add("${pdfDiagnostics!!.filteredNoiseCount} ruido filtrado")
+                                        }
                                     }
                                     Text(
                                         text = detailParts.joinToString(" • ").ifBlank { "En cola / preparado" },
@@ -775,12 +872,44 @@ fun PdfVaultScreen(
                                         color = if (sectionStats.failedSections > 0) MaterialTheme.colorScheme.error
                                         else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (sectionStats.isCompleteWithoutFailures &&
+                                        gapReport != null &&
+                                        gapReport.emptyWithTextPages.isNotEmpty()
+                                    ) {
+                                        Text(
+                                            text = "Aviso: págs. con texto sin conceptos: ${gapReport.emptyWithTextPages.take(8).joinToString(", ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = semantics.gold
+                                        )
+                                    }
                                 } else {
                                     Text(
                                         text = "Sin mapa generado aún (pulsa \"Generar mapa\" cuando quieras procesarlo).",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+
+                                if (regenStaging != null && mapProgress == null) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        modifier = Modifier.fillMaxWidth().testTag("pdf_concept_regen_staging_${pdf.id}")
+                                    ) {
+                                        Text(
+                                            text = buildString {
+                                                append("Borrador de regeneración: ${regenStaging.doneSections}/${regenStaging.totalSections} secciones")
+                                                append(" • ${regenStaging.stagedConceptsCount} conceptos")
+                                                if (regenStaging.failedSections > 0) {
+                                                    append(" • ${regenStaging.failedSections} con error")
+                                                }
+                                                append(" (mapa anterior intacto)")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(8.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -801,25 +930,83 @@ fun PdfVaultScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Pausar mapa")
                                 }
-                            } else {
-                                val generateLabel = when {
-                                    sectionStats == null || !sectionStats.hasStarted -> "Generar mapa"
-                                    sectionStats.pendingSections > 0 -> "Continuar mapa"
-                                    else -> "Actualizar mapa"
+                            } else if (regenStaging != null) {
+                                if (regenStaging.pendingSections > 0) {
+                                    FilledTonalButton(
+                                        onClick = { onRegenerateConceptMap(pdf, true) },
+                                        enabled = isOnline,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("resume_regen_concept_map_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reanudar regeneración (${regenStaging.doneSections}/${regenStaging.totalSections})")
+                                    }
                                 }
-                                FilledTonalButton(
-                                    onClick = { onGenerateConceptMap(pdf) },
-                                    enabled = isOnline,
+                                if (regenStaging.failedSections > 0) {
+                                    Button(
+                                        onClick = { onRetryFailedRegenSections(pdf) },
+                                        enabled = isOnline,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("retry_regen_concept_map_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Reintentar fallidas (${regenStaging.failedSections})")
+                                    }
+                                    if (regenStaging.stagedConceptsCount > 0) {
+                                        OutlinedButton(
+                                            onClick = { applyPartialConfirmPdf = pdf },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("apply_partial_regen_${pdf.id}")
+                                        ) {
+                                            Text("Aplicar parcial (${regenStaging.stagedConceptsCount})")
+                                        }
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { onDiscardRegenDraft(pdf) },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
-                                        .testTag("generate_concept_map_${pdf.id}")
+                                        .testTag("discard_regen_concept_map_${pdf.id}")
                                 ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(generateLabel)
+                                    Text("Descartar borrador")
+                                }
+                            } else {
+                                if (sectionStats == null || !sectionStats.hasStarted || sectionStats.pendingSections > 0) {
+                                    FilledTonalButton(
+                                        onClick = { onGenerateConceptMap(pdf) },
+                                        enabled = isOnline,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("generate_concept_map_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            if (sectionStats == null || !sectionStats.hasStarted) "Generar mapa"
+                                            else "Continuar mapa"
+                                        )
+                                    }
+                                }
+                                if (sectionStats != null && sectionStats.hasStarted) {
+                                    OutlinedButton(
+                                        onClick = { regenerateConfirmPdf = pdf },
+                                        enabled = isOnline,
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("regenerate_concept_map_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Regenerar mapa")
+                                    }
                                 }
                             }
-                            if ((sectionStats?.failedSections ?: 0) > 0 && mapProgress == null) {
+                            if ((sectionStats?.failedSections ?: 0) > 0 && regenStaging == null && mapProgress == null) {
                                 Button(
                                     onClick = { onRetryFailedConceptSections(pdf) },
                                     enabled = isOnline,
@@ -832,7 +1019,7 @@ fun PdfVaultScreen(
                                     Text("Reintentar mapa (${sectionStats!!.failedSections})")
                                 }
                             }
-                            if (pdfConcepts.isNotEmpty()) {
+                            if (pdfConcepts.isNotEmpty() || (sectionStats?.hasStarted == true)) {
                                 OutlinedButton(
                                     onClick = { viewerConceptsForPdf = pdf },
                                     modifier = Modifier
@@ -1368,12 +1555,34 @@ private fun OfflinePdfViewerDialog(
 private fun ConceptMapViewerDialog(
     pdf: PdfDocumentEntity,
     concepts: List<ConceptEntity>,
+    sections: List<PdfConceptSectionEntity>,
     coverage: ConceptCoverageSummary,
+    diagnostics: ConceptMapPdfDiagnostics?,
     onDismiss: () -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedMasteryFilter by remember { mutableStateOf<ConceptMasteryState?>(null) }
+    var showSectionDiagnostics by remember { mutableStateOf(false) }
+    var showDiscardedSamples by remember { mutableStateOf(false) }
+
+    val safeStart = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1))
+    val safeEnd = pdf.rangeEndPage.coerceIn(safeStart, pdf.pageCount.coerceAtLeast(1))
+    val gapReport = remember(pdf.id, safeStart, safeEnd, concepts, sections) {
+        ConceptMapGenerator.computePageCoverageGaps(safeStart, safeEnd, concepts, sections)
+    }
+
+    val conceptsPerSection = remember(concepts, sections) {
+        sections.associate { sec ->
+            val secRange = sec.startPage..sec.endPage
+            val count = concepts.count { c ->
+                val pages = c.pagesCsv.split(',').mapNotNull { it.trim().toIntOrNull() }
+                if (pages.isNotEmpty()) pages.any { it in secRange }
+                else (c.startPage <= sec.endPage && c.endPage >= sec.startPage)
+            }
+            sec.sectionIndex to count
+        }
+    }
 
     val filteredConcepts = remember(concepts, searchQuery, selectedMasteryFilter) {
         val q = searchQuery.trim().lowercase()
@@ -1415,7 +1624,7 @@ private fun ConceptMapViewerDialog(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${coverage.formatSummaryLine()} • Págs. ${pdf.rangeStartPage}–${pdf.rangeEndPage}",
+                            text = "${coverage.formatSummaryLine()} • Págs. $safeStart–$safeEnd (${gapReport.coveredPagesCount}/${gapReport.totalPagesInRange} págs. cubiertas)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -1428,146 +1637,314 @@ private fun ConceptMapViewerDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Buscar concepto o página (ej. 62)...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("concept_map_search_input")
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                // Diagnostic Summary: Pages without concepts, Noise Filter count & Section breakdown toggle
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxWidth().testTag("concept_map_diagnostics_card")
                 ) {
-                    FilterChip(
-                        selected = selectedMasteryFilter == null,
-                        onClick = { selectedMasteryFilter = null },
-                        label = { Text("Todos (${concepts.size})") }
-                    )
-                    ConceptMasteryState.entries.forEach { state ->
-                        val count = concepts.count { ConceptMasteryState.fromId(it.masteryState) == state }
-                        FilterChip(
-                            selected = selectedMasteryFilter == state,
-                            onClick = {
-                                selectedMasteryFilter = if (selectedMasteryFilter == state) null else state
-                            },
-                            label = { Text("${state.label} ($count)") }
-                        )
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilterChip(
+                                selected = showSectionDiagnostics,
+                                onClick = { showSectionDiagnostics = !showSectionDiagnostics },
+                                label = {
+                                    Text(
+                                        if (showSectionDiagnostics) "Ocultar secciones (${sections.size})"
+                                        else "Secciones (${sections.size})"
+                                    )
+                                },
+                                modifier = Modifier.testTag("toggle_section_diagnostics")
+                            )
+                            val filteredCount = diagnostics?.filteredNoiseCount ?: 0
+                            if (filteredCount > 0) {
+                                FilterChip(
+                                    selected = showDiscardedSamples,
+                                    onClick = { showDiscardedSamples = !showDiscardedSamples },
+                                    label = { Text("Descartados: $filteredCount") },
+                                    modifier = Modifier.testTag("toggle_discarded_noise")
+                                )
+                            }
+                        }
+
+                        if (gapReport.allZeroConceptPages.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier.fillMaxWidth().testTag("concept_map_empty_pages_warning")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "Páginas sin conceptos (${gapReport.allZeroConceptPages.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    if (gapReport.emptyWithTextPages.isNotEmpty()) {
+                                        Text(
+                                            text = "Con texto pero 0 conceptos: págs. ${gapReport.emptyWithTextPages.joinToString(", ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    if (gapReport.noTextPages.isNotEmpty()) {
+                                        Text(
+                                            text = "Sin texto embebido (escaneadas): págs. ${gapReport.noTextPages.joinToString(", ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (gapReport.failedPages.isNotEmpty()) {
+                                        Text(
+                                            text = "Con error de extracción: págs. ${gapReport.failedPages.joinToString(", ")}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (sections.isNotEmpty()) {
+                            Text(
+                                text = "Todas las páginas del rango $safeStart–$safeEnd tienen conceptos o están cubiertas.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantics.success
+                            )
+                        }
+
+                        if (showDiscardedSamples && diagnostics != null && diagnostics.discardedSamples.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier.fillMaxWidth().testTag("concept_map_discarded_list")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "Metadatos descartados determinísticamente (${diagnostics.filteredNoiseCount}):",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    diagnostics.discardedSamples.forEach { sample ->
+                                        Text(
+                                            text = "• $sample",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                if (filteredConcepts.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "No hay conceptos que coincidan con el filtro.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                } else {
+                if (showSectionDiagnostics && sections.isNotEmpty()) {
                     LazyColumn(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .testTag("concept_map_viewer_list"),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .testTag("concept_map_sections_status_list"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(filteredConcepts, key = { it.id }) { concept ->
-                            val mastery = ConceptMasteryState.fromId(concept.masteryState)
-                            val typeLabel = ConceptType.fromRaw(concept.conceptType).label
-                            val impLabel = ConceptImportance.fromRaw(concept.importance).label
-                            val relatedList = remember(concept.relatedConceptKeysJson) {
-                                runCatching {
-                                    val arr = JSONArray(concept.relatedConceptKeysJson)
-                                    (0 until arr.length()).mapNotNull { i ->
-                                        arr.optString(i).trim().takeIf(String::isNotEmpty)
-                                    }
-                                }.getOrDefault(emptyList())
-                            }
+                        items(sections, key = { it.sectionIndex }) { sec ->
+                            val secCount = conceptsPerSection[sec.sectionIndex] ?: 0
                             Card(modifier = Modifier.fillMaxWidth()) {
                                 Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Text(
+                                            text = "Sección ${sec.sectionIndex + 1} (págs. ${sec.startPage}–${sec.endPage})",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
                                         Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer,
-                                            shape = MaterialTheme.shapes.extraSmall
-                                        ) {
-                                            Text(
-                                                text = "Pág(s). ${concept.pagesCsv}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.secondaryContainer,
-                                            shape = MaterialTheme.shapes.extraSmall
-                                        ) {
-                                            Text(
-                                                text = typeLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = MaterialTheme.shapes.extraSmall
-                                        ) {
-                                            Text(
-                                                text = "Imp. $impLabel",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Surface(
-                                            color = when (mastery) {
-                                                ConceptMasteryState.MASTERED -> semantics.success.copy(alpha = 0.16f)
-                                                ConceptMasteryState.WEAK -> MaterialTheme.colorScheme.errorContainer
-                                                ConceptMasteryState.SEEN -> MaterialTheme.colorScheme.tertiaryContainer
-                                                ConceptMasteryState.UNSEEN -> MaterialTheme.colorScheme.surfaceVariant
+                                            color = when (sec.status) {
+                                                ConceptMapGenerator.SECTION_STATUS_INDEXED -> semantics.success.copy(alpha = 0.16f)
+                                                ConceptMapGenerator.SECTION_STATUS_FAILED -> MaterialTheme.colorScheme.errorContainer
+                                                ConceptMapGenerator.SECTION_STATUS_NO_TEXT -> MaterialTheme.colorScheme.tertiaryContainer
+                                                else -> MaterialTheme.colorScheme.surfaceVariant
                                             },
                                             shape = MaterialTheme.shapes.extraSmall
                                         ) {
                                             Text(
-                                                text = mastery.label,
+                                                text = "${sec.status} • $secCount conceptos",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = when (mastery) {
-                                                    ConceptMasteryState.MASTERED -> semantics.success
-                                                    ConceptMasteryState.WEAK -> MaterialTheme.colorScheme.onErrorContainer
+                                                color = when (sec.status) {
+                                                    ConceptMapGenerator.SECTION_STATUS_INDEXED -> semantics.success
+                                                    ConceptMapGenerator.SECTION_STATUS_FAILED -> MaterialTheme.colorScheme.onErrorContainer
                                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                                 },
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = concept.conceptName,
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                    Text(
-                                        text = concept.sourceExcerpt,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (relatedList.isNotEmpty()) {
+                                    if (sec.lastErrorMessage.isNotBlank()) {
                                         Text(
-                                            text = "Relacionados: ${relatedList.joinToString(", ")}",
+                                            text = sec.lastErrorMessage,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = if (sec.status == ConceptMapGenerator.SECTION_STATUS_FAILED) MaterialTheme.colorScheme.error
+                                            else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Buscar concepto o página (ej. 62)...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("concept_map_search_input")
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedMasteryFilter == null,
+                            onClick = { selectedMasteryFilter = null },
+                            label = { Text("Todos (${concepts.size})") }
+                        )
+                        ConceptMasteryState.entries.forEach { state ->
+                            val count = concepts.count { ConceptMasteryState.fromId(it.masteryState) == state }
+                            FilterChip(
+                                selected = selectedMasteryFilter == state,
+                                onClick = {
+                                    selectedMasteryFilter = if (selectedMasteryFilter == state) null else state
+                                },
+                                label = { Text("${state.label} ($count)") }
+                            )
+                        }
+                    }
+
+                    if (filteredConcepts.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No hay conceptos que coincidan con el filtro.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .testTag("concept_map_viewer_list"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredConcepts, key = { it.id }) { concept ->
+                                val mastery = ConceptMasteryState.fromId(concept.masteryState)
+                                val typeLabel = ConceptType.fromRaw(concept.conceptType).label
+                                val impLabel = ConceptImportance.fromRaw(concept.importance).label
+                                val relatedList = remember(concept.relatedConceptKeysJson) {
+                                    runCatching {
+                                        val arr = JSONArray(concept.relatedConceptKeysJson)
+                                        (0 until arr.length()).mapNotNull { i ->
+                                            arr.optString(i).trim().takeIf(String::isNotEmpty)
+                                        }
+                                    }.getOrDefault(emptyList())
+                                }
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                shape = MaterialTheme.shapes.extraSmall
+                                            ) {
+                                                Text(
+                                                    text = "Pág(s). ${concept.pagesCsv}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                shape = MaterialTheme.shapes.extraSmall
+                                            ) {
+                                                Text(
+                                                    text = typeLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                                shape = MaterialTheme.shapes.extraSmall
+                                            ) {
+                                                Text(
+                                                    text = "Imp. $impLabel",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            Surface(
+                                                color = when (mastery) {
+                                                    ConceptMasteryState.MASTERED -> semantics.success.copy(alpha = 0.16f)
+                                                    ConceptMasteryState.WEAK -> MaterialTheme.colorScheme.errorContainer
+                                                    ConceptMasteryState.SEEN -> MaterialTheme.colorScheme.tertiaryContainer
+                                                    ConceptMasteryState.UNSEEN -> MaterialTheme.colorScheme.surfaceVariant
+                                                },
+                                                shape = MaterialTheme.shapes.extraSmall
+                                            ) {
+                                                Text(
+                                                    text = mastery.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = when (mastery) {
+                                                        ConceptMasteryState.MASTERED -> semantics.success
+                                                        ConceptMasteryState.WEAK -> MaterialTheme.colorScheme.onErrorContainer
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = concept.conceptName,
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                        Text(
+                                            text = concept.sourceExcerpt,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (relatedList.isNotEmpty()) {
+                                            Text(
+                                                text = "Relacionados: ${relatedList.joinToString(", ")}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }

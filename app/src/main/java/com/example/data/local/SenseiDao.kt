@@ -240,5 +240,133 @@ interface SenseiDao {
 
     @Query("DELETE FROM pdf_concept_sections WHERE pdfId = :pdfId")
     suspend fun deleteConceptSectionsForPdf(pdfId: Long)
+
+    // --- Guided Class Section Cache & Progress ---
+    @Query(
+        """
+        SELECT * FROM guided_class_sections
+        WHERE pdfId = :pdfId
+          AND sectionIndex = :sectionIndex
+          AND tutorId = :tutorId
+          AND startPage = :startPage
+          AND endPage = :endPage
+          AND contentFingerprint = :fingerprint
+        LIMIT 1
+        """
+    )
+    suspend fun getCachedGuidedClassSection(
+        pdfId: Long,
+        sectionIndex: Int,
+        tutorId: String,
+        startPage: Int,
+        endPage: Int,
+        fingerprint: String
+    ): GuidedClassSectionCacheEntity?
+
+    @Query("SELECT * FROM guided_class_sections WHERE pdfId = :pdfId AND tutorId = :tutorId ORDER BY sectionIndex ASC")
+    suspend fun getCachedGuidedClassSectionsForTutor(pdfId: Long, tutorId: String): List<GuidedClassSectionCacheEntity>
+
+    @Query("SELECT * FROM guided_class_sections WHERE pdfId = :pdfId ORDER BY sectionIndex ASC")
+    suspend fun getAllCachedGuidedClassSectionsForPdf(pdfId: Long): List<GuidedClassSectionCacheEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGuidedClassSectionCache(entry: GuidedClassSectionCacheEntity): Long
+
+    @Query("DELETE FROM guided_class_sections WHERE pdfId = :pdfId")
+    suspend fun clearGuidedClassSectionCacheForPdf(pdfId: Long)
+
+    @Query("SELECT * FROM guided_class_progress WHERE pdfId = :pdfId LIMIT 1")
+    suspend fun getGuidedClassProgress(pdfId: Long): GuidedClassProgressEntity?
+
+    @Query("SELECT * FROM guided_class_progress")
+    suspend fun getAllGuidedClassProgressOnce(): List<GuidedClassProgressEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertGuidedClassProgress(progress: GuidedClassProgressEntity)
+
+    @Query("DELETE FROM guided_class_progress WHERE pdfId = :pdfId")
+    suspend fun deleteGuidedClassProgress(pdfId: Long)
+
+    @Query("DELETE FROM concept_map WHERE id IN (:ids)")
+    suspend fun deleteConceptsByIds(ids: List<Long>)
+
+    @Transaction
+    suspend fun replaceConceptMapAndSyncClassForPdf(
+        pdfId: Long,
+        newSections: List<PdfConceptSectionEntity>,
+        newConcepts: List<ConceptEntity>,
+        preservedCoveredConceptKeys: Set<String>
+    ): List<ConceptEntity> {
+        deleteConceptSectionsForPdf(pdfId)
+        if (newSections.isNotEmpty()) {
+            insertConceptSections(newSections)
+        }
+        deleteConceptsForPdf(pdfId)
+        if (newConcepts.isNotEmpty()) {
+            insertConceptsIgnore(newConcepts)
+        }
+        val finalInserted = getConceptsForPdfOnce(pdfId)
+        clearGuidedClassSectionCacheForPdf(pdfId)
+
+        val existingProgress = getGuidedClassProgress(pdfId)
+        if (existingProgress != null) {
+            val remappedCoveredIds = finalInserted
+                .asSequence()
+                .filter { it.conceptKey in preservedCoveredConceptKeys }
+                .map { it.id }
+                .toList()
+                .sorted()
+            val maxSecIdx = (newSections.size - 1).coerceAtLeast(0)
+            upsertGuidedClassProgress(
+                existingProgress.copy(
+                    currentSectionIndex = existingProgress.currentSectionIndex.coerceIn(0, maxSecIdx),
+                    totalSections = newSections.size.coerceAtLeast(1),
+                    totalConceptCount = finalInserted.size,
+                    coveredConceptIdsJson = org.json.JSONArray(remappedCoveredIds).toString(),
+                    completed = existingProgress.completed &&
+                        finalInserted.isNotEmpty() &&
+                        remappedCoveredIds.size >= finalInserted.size,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        return finalInserted
+    }
+
+    @Transaction
+    suspend fun removeNoiseConceptsAndSyncClassForPdf(
+        pdfId: Long,
+        conceptIdsToRemove: List<Long>
+    ): Int {
+        if (conceptIdsToRemove.isEmpty()) return getConceptsForPdfOnce(pdfId).size
+        conceptIdsToRemove.chunked(500).forEach { batch ->
+            deleteConceptsByIds(batch)
+        }
+        val remaining = getConceptsForPdfOnce(pdfId)
+        clearGuidedClassSectionCacheForPdf(pdfId)
+        val existingProgress = getGuidedClassProgress(pdfId)
+        if (existingProgress != null) {
+            val removedSet = conceptIdsToRemove.toHashSet()
+            val prevCovered = runCatching {
+                val arr = org.json.JSONArray(existingProgress.coveredConceptIdsJson)
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optLong(i, -1L).takeIf { it > 0L }
+                }
+            }.getOrDefault(emptyList())
+            val filteredCovered = prevCovered.filterNot { it in removedSet }.distinct().sorted()
+            upsertGuidedClassProgress(
+                existingProgress.copy(
+                    totalConceptCount = remaining.size,
+                    coveredConceptIdsJson = org.json.JSONArray(filteredCovered).toString(),
+                    completed = existingProgress.completed &&
+                        remaining.isNotEmpty() &&
+                        filteredCovered.size >= remaining.size,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        return remaining.size
+    }
 }
+
 

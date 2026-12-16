@@ -7,20 +7,26 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.example.data.ai.ConceptDraft
 import com.example.data.ai.SenseiAiService
 import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptImportance
 import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ConceptType
+import com.example.data.local.GuidedClassProgressEntity
+import com.example.data.local.GuidedClassSectionCacheEntity
 import com.example.data.local.PdfChunkEntity
 import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.SenseiDatabase
+import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.TruncatedJsonRepair
+import com.example.ui.guidedclass.GuidedClassProgressStore
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -200,9 +206,13 @@ class ConceptMapAndRetrieverTest {
         sqlite.execSQL("PRAGMA user_version = 2")
         sqlite.close()
 
-        // Explicit MIGRATION_2_3 without fallbackToDestructiveMigration()
+        // Explicit MIGRATION_2_3 + MIGRATION_3_4 without fallbackToDestructiveMigration()
         val migratedDb = Room.databaseBuilder(context, SenseiDatabase::class.java, dbName)
-            .addMigrations(SenseiDatabase.MIGRATION_1_2, SenseiDatabase.MIGRATION_2_3)
+            .addMigrations(
+                SenseiDatabase.MIGRATION_1_2,
+                SenseiDatabase.MIGRATION_2_3,
+                SenseiDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -480,5 +490,451 @@ class ConceptMapAndRetrieverTest {
                 it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING
             }
         )
+    }
+
+    @Test
+    fun `deterministic noise filter removes cover metadata on page 1 and sparse pages without touching substantive clinical pages`() {
+        AppDiagnosticLogger.clear()
+        val richPage4Text = "El cirujano dental debe evaluar el soporte periodontal, la proporción corona-raíz y las fuerzas oclusales antes de indicar una prótesis fija o removible en pacientes parcialmente edéntulos. ".repeat(3)
+        val pageLengths = mapOf(
+            1 to 140,
+            2 to 110,
+            4 to richPage4Text.length
+        )
+
+        val drafts = listOf(
+            ConceptDraft(
+                conceptKey = "c_p1_1",
+                conceptName = "Dra. Gloria Haydee Franco de Herrera",
+                conceptType = ConceptType.DEFINICION.id,
+                pages = listOf(1),
+                sourceExcerpt = "Docente titular de Rehabilitación Oral",
+                importance = ConceptImportance.BAJA.id,
+                relatedConcepts = emptyList()
+            ),
+            ConceptDraft(
+                conceptKey = "c_p1_2",
+                conceptName = "Cirujana Dental",
+                conceptType = ConceptType.DEFINICION.id,
+                pages = listOf(1),
+                sourceExcerpt = "Universidad Nacional - Facultad de Odontología",
+                importance = ConceptImportance.BAJA.id,
+                relatedConcepts = emptyList()
+            ),
+            ConceptDraft(
+                conceptKey = "c_p2_1",
+                conceptName = "Índice general",
+                conceptType = ConceptType.CLASIFICACION.id,
+                pages = listOf(2),
+                sourceExcerpt = "Tabla de contenidos del tema",
+                importance = ConceptImportance.BAJA.id,
+                relatedConcepts = emptyList()
+            ),
+            ConceptDraft(
+                conceptKey = "c_p4_1",
+                conceptName = "Rol clínico del cirujano dental en rehabilitación protésica",
+                conceptType = ConceptType.APLICACION_CLINICA.id,
+                pages = listOf(4),
+                sourceExcerpt = "El cirujano dental evalúa el soporte periodontal y la proporción corona-raíz antes del reemplazo dentario.",
+                importance = ConceptImportance.ALTA.id,
+                relatedConcepts = listOf("Soporte periodontal")
+            )
+        )
+
+        val outcome = ConceptMapNoiseFilter.filterDrafts(
+            pdfTitle = "REEMPLAZO DENTARIO",
+            drafts = drafts,
+            pageTextLengths = pageLengths
+        )
+
+        assertEquals(1, outcome.keptDrafts.size)
+        assertEquals("Rol clínico del cirujano dental en rehabilitación protésica", outcome.keptDrafts.first().conceptName)
+        assertEquals(3, outcome.discarded.size)
+        assertTrue(AppDiagnosticLogger.logs.value.any { it.tag == "ConceptMapNoiseFilter" && it.message.contains("Cirujana Dental") })
+    }
+
+    @Test
+    fun `tolerant truncated json repair keeps valid concepts even when one element is incomplete`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val aiService = SenseiAiService(context)
+
+        val streamWithMalformedItem = """
+            {
+              "concepts": [
+                {
+                  "id": "c_p3_1",
+                  "concepto": "Pilar protésico",
+                  "tipo": "ESTRUCTURA_ANATOMICA",
+                  "paginas": [3],
+                  "textoFuente": "Diente natural o implante que sostiene la prótesis fija.",
+                  "importancia": "ALTA"
+                },
+                {
+                  "id": "c_p3_broken",
+                  "concepto": ""
+                },
+                {
+                  "id": "c_p4_2",
+                  "concepto": "Póntico higiénico",
+                  "tipo": "APLICACION_CLINICA",
+                  "paginas": [4],
+                  "textoFuente": "No contacta con el reborde edéntulo para facilitar la limpieza.",
+                  "importancia": "MEDIA"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = aiService.parseConceptMapSectionJson(
+            rawJson = streamWithMalformedItem,
+            startPage = 3,
+            endPage = 4,
+            sectionIndex = 1,
+            pdfTitle = "REEMPLAZO DENTARIO",
+            pageTextLengths = mapOf(3 to 800, 4 to 850)
+        )
+
+        assertEquals(2, parsed.concepts.size)
+        assertEquals("Pilar protésico", parsed.concepts[0].conceptName)
+        assertEquals("Póntico higiénico", parsed.concepts[1].conceptName)
+    }
+
+    @Test
+    fun `computePageCoverageGaps distinguishes NO_TEXT, FAILED, and empty-with-text pages`() {
+        val sections = listOf(
+            PdfConceptSectionEntity(pdfId = 1L, sectionIndex = 0, startPage = 1, endPage = 2, status = ConceptMapGenerator.SECTION_STATUS_NO_TEXT),
+            PdfConceptSectionEntity(pdfId = 1L, sectionIndex = 1, startPage = 3, endPage = 4, status = ConceptMapGenerator.SECTION_STATUS_INDEXED),
+            PdfConceptSectionEntity(pdfId = 1L, sectionIndex = 2, startPage = 5, endPage = 6, status = ConceptMapGenerator.SECTION_STATUS_FAILED)
+        )
+        val concepts = listOf(
+            ConceptEntity(
+                pdfId = 1L,
+                conceptKey = "c_p4_1",
+                conceptName = "Ley de Ante",
+                startPage = 4,
+                endPage = 4,
+                pagesCsv = "4",
+                sourceExcerpt = "La superficie periodontal de los pilares debe igualar o superar la de los dientes ausentes."
+            )
+        )
+
+        val report = ConceptMapGenerator.computePageCoverageGaps(1, 6, concepts, sections)
+        assertEquals(listOf(1, 2), report.noTextPages)
+        assertEquals(listOf(3), report.emptyWithTextPages)
+        assertEquals(listOf(5, 6), report.failedPages)
+        assertEquals(1, report.coveredPagesCount)
+        assertEquals(listOf(1, 2, 3, 5, 6), report.allZeroConceptPages)
+    }
+
+    @Test
+    fun `staged regeneration keeps old map on incomplete failure and preserves mastery plus isolates class sync on commit`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, SenseiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.senseiDao()
+            val aiService = SenseiAiService(context)
+            val generator = ConceptMapGenerator(context, dao, aiService)
+            val prefStore = GuidedClassProgressStore(context)
+
+            val pdf1Id = dao.insertPdf(
+                PdfDocumentEntity(
+                    id = 101L,
+                    title = "Reemplazo Dentario",
+                    originalFileName = "reemplazo.pdf",
+                    localFilePath = "/tmp/non_existent_reemplazo.pdf",
+                    fileSizeBytes = 1024L,
+                    pageCount = 4,
+                    rangeStartPage = 1,
+                    rangeEndPage = 4
+                )
+            )
+            val pdf2Id = dao.insertPdf(
+                PdfDocumentEntity(
+                    id = 202L,
+                    title = "Otro PDF Intacto",
+                    originalFileName = "otro.pdf",
+                    localFilePath = "/tmp/non_existent_otro.pdf",
+                    fileSizeBytes = 1024L,
+                    pageCount = 2,
+                    rangeStartPage = 1,
+                    rangeEndPage = 2
+                )
+            )
+
+            // Old concepts for PDF 1 (one MASTERED, one obsolete cover concept)
+            dao.insertConceptsIgnore(
+                listOf(
+                    ConceptEntity(
+                        pdfId = pdf1Id,
+                        conceptKey = "old_1",
+                        conceptName = "Prótesis parcial removible",
+                        startPage = 2,
+                        endPage = 2,
+                        pagesCsv = "2",
+                        sourceExcerpt = "Texto previo",
+                        masteryState = ConceptMasteryState.MASTERED.id,
+                        reviewCount = 4,
+                        lastReviewedAt = 1700001234000L
+                    ),
+                    ConceptEntity(
+                        pdfId = pdf1Id,
+                        conceptKey = "old_2",
+                        conceptName = "Concepto eliminado",
+                        startPage = 3,
+                        endPage = 3,
+                        pagesCsv = "3",
+                        sourceExcerpt = "Texto viejo",
+                        masteryState = ConceptMasteryState.SEEN.id,
+                        reviewCount = 1,
+                        lastReviewedAt = 1700000000000L
+                    )
+                )
+            )
+            val oldPdf1Concepts = dao.getConceptsForPdfOnce(pdf1Id)
+            val oldMasteredId = oldPdf1Concepts.first { it.conceptName == "Prótesis parcial removible" }.id
+            val oldObsoleteId = oldPdf1Concepts.first { it.conceptName == "Concepto eliminado" }.id
+
+            // Old concept + class state for PDF 2 (must remain completely untouched!)
+            dao.insertConceptsIgnore(
+                listOf(
+                    ConceptEntity(
+                        pdfId = pdf2Id,
+                        conceptKey = "pdf2_c1",
+                        conceptName = "Endodoncia",
+                        startPage = 1,
+                        endPage = 1,
+                        pagesCsv = "1",
+                        sourceExcerpt = "Pulpa dental"
+                    )
+                )
+            )
+            dao.upsertGuidedClassSectionCache(
+                GuidedClassSectionCacheEntity(
+                    pdfId = pdf1Id, sectionIndex = 0, startPage = 1, endPage = 2,
+                    tutorId = "STRICT_DRILL", contentFingerprint = "fp1", sectionJson = "{}"
+                )
+            )
+            dao.upsertGuidedClassSectionCache(
+                GuidedClassSectionCacheEntity(
+                    pdfId = pdf2Id, sectionIndex = 0, startPage = 1, endPage = 2,
+                    tutorId = "STRICT_DRILL", contentFingerprint = "fp2", sectionJson = "{}"
+                )
+            )
+            dao.upsertGuidedClassProgress(
+                GuidedClassProgressEntity(
+                    pdfId = pdf1Id,
+                    topicId = 1L,
+                    activeTutorId = "STRICT_DRILL",
+                    currentSectionIndex = 0,
+                    totalSections = 2,
+                    totalConceptCount = 2,
+                    coveredConceptIdsJson = GuidedClassProgressStore.encodeLongSet(setOf(oldMasteredId, oldObsoleteId)),
+                    completed = true
+                )
+            )
+            dao.upsertGuidedClassProgress(
+                GuidedClassProgressEntity(
+                    pdfId = pdf2Id,
+                    topicId = 2L,
+                    activeTutorId = "STRICT_DRILL",
+                    currentSectionIndex = 0,
+                    totalSections = 1,
+                    totalConceptCount = 1,
+                    coveredConceptIdsJson = "[999]",
+                    completed = false
+                )
+            )
+            prefStore.saveProgress(
+                pdfId = pdf1Id, topicId = 1L, stepIndex = 0, totalSteps = 2,
+                completed = true, coveredConceptsCount = 2, totalConceptsCount = 2
+            )
+            prefStore.saveProgress(
+                pdfId = pdf2Id, topicId = 2L, stepIndex = 0, totalSteps = 1,
+                completed = false, coveredConceptsCount = 1, totalConceptsCount = 1
+            )
+
+            // 1. Offline or failed regeneration must leave old map & class cache untouched
+            val offlineResult = generator.regenerateConceptMapForPdf(pdfId = pdf1Id, isOnline = false)
+            assertEquals(ConceptMapRunOutcome.OFFLINE, offlineResult.outcome)
+            assertEquals(2, dao.getConceptsForPdfOnce(pdf1Id).size)
+            assertEquals(1, dao.getAllCachedGuidedClassSectionsForPdf(pdf1Id).size)
+
+            // 2. Stage a partial regeneration draft with 1 failed section in ConceptMapRegenerationStore
+            val stagingStore = ConceptMapRegenerationStore(context)
+            stagingStore.savePlan(
+                StagedConceptRegenPlan(
+                    pdfId = pdf1Id,
+                    fileSha256 = "new_sha",
+                    startedAt = 1L,
+                    updatedAt = 2L,
+                    sections = listOf(
+                        StagedConceptSection(
+                            sectionIndex = 0,
+                            startPage = 1,
+                            endPage = 2,
+                            status = ConceptMapGenerator.SECTION_STATUS_INDEXED,
+                            drafts = listOf(
+                                ConceptDraft(
+                                    conceptKey = "c_p2_new1",
+                                    conceptName = "Prótesis parcial removible",
+                                    conceptType = ConceptType.DEFINICION.id,
+                                    pages = listOf(2),
+                                    sourceExcerpt = "Nueva cita ampliada",
+                                    importance = ConceptImportance.ALTA.id,
+                                    relatedConcepts = emptyList()
+                                ),
+                                ConceptDraft(
+                                    conceptKey = "c_p2_new2",
+                                    conceptName = "Conector mayor",
+                                    conceptType = ConceptType.ESTRUCTURA_ANATOMICA.id,
+                                    pages = listOf(2),
+                                    sourceExcerpt = "Une ambos lados de la arcada.",
+                                    importance = ConceptImportance.ALTA.id,
+                                    relatedConcepts = emptyList()
+                                )
+                            )
+                        ),
+                        StagedConceptSection(
+                            sectionIndex = 1,
+                            startPage = 3,
+                            endPage = 4,
+                            status = ConceptMapGenerator.SECTION_STATUS_FAILED,
+                            lastErrorMessage = "Error simulado de cuota"
+                        )
+                    )
+                )
+            )
+
+            // Old map MUST still be untouched while staged draft sits with failure
+            assertEquals(2, dao.getConceptsForPdfOnce(pdf1Id).size)
+            assertEquals(1, dao.getAllCachedGuidedClassSectionsForPdf(pdf1Id).size)
+            assertTrue(generator.stagingStatusesByPdf.value[pdf1Id]?.hasPartialWithFailures == true)
+
+            // 3. Explicit user-confirmed partial apply replaces ONLY pdf1Id, preserves mastery, and syncs class ONLY for pdf1Id
+            val commitResult = generator.applyPartialRegenerationForPdf(pdf1Id)
+            assertEquals(2, commitResult.conceptsCount)
+            assertNull(generator.stagingStatusesByPdf.value[pdf1Id])
+
+            val updatedPdf1Concepts = dao.getConceptsForPdfOnce(pdf1Id)
+            val matchedNewConcept = updatedPdf1Concepts.first { it.conceptName == "Prótesis parcial removible" }
+            val brandNewConcept = updatedPdf1Concepts.first { it.conceptName == "Conector mayor" }
+            assertEquals(ConceptMasteryState.MASTERED.id, matchedNewConcept.masteryState)
+            assertEquals(4, matchedNewConcept.reviewCount)
+            assertEquals(1700001234000L, matchedNewConcept.lastReviewedAt)
+            assertEquals(ConceptMasteryState.UNSEEN.id, brandNewConcept.masteryState)
+
+            // Class cache cleared ONLY for pdf1Id; pdf2Id untouched!
+            assertTrue(dao.getAllCachedGuidedClassSectionsForPdf(pdf1Id).isEmpty())
+            assertEquals(1, dao.getAllCachedGuidedClassSectionsForPdf(pdf2Id).size)
+            assertEquals(1, dao.getConceptsForPdfOnce(pdf2Id).size)
+
+            // Class progress remaps coveredConceptIds for pdf1Id (only matched concept ID survives, no dangling obsolete ID)
+            val updatedClassProg = dao.getGuidedClassProgress(pdf1Id)!!
+            val remappedIds = GuidedClassProgressStore.decodeLongSet(updatedClassProg.coveredConceptIdsJson)
+            assertEquals(setOf(matchedNewConcept.id), remappedIds)
+            assertEquals(2, updatedClassProg.totalConceptCount)
+            assertFalse(updatedClassProg.completed) // Because a brand new uncovered concept was added
+
+            // Store pref synced cleanly for pdf1Id
+            val updatedPref1 = prefStore.getProgress(pdf1Id)!!
+            assertEquals(1, updatedPref1.coveredConceptsCount)
+            assertEquals(2, updatedPref1.totalConceptsCount)
+            assertEquals("[999]", dao.getGuidedClassProgress(pdf2Id)!!.coveredConceptIdsJson)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `deterministic cleanupStoredNoiseConcepts removes saved page 1 junk and syncs guided class state`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, SenseiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.senseiDao()
+            val generator = ConceptMapGenerator(context, dao, SenseiAiService(context))
+            val pdfId = dao.insertPdf(
+                PdfDocumentEntity(
+                    id = 303L,
+                    title = "Reemplazo Dentario",
+                    originalFileName = "reemplazo.pdf",
+                    localFilePath = "/tmp/non_existent_reemplazo2.pdf",
+                    fileSizeBytes = 1024L,
+                    pageCount = 3,
+                    rangeStartPage = 1,
+                    rangeEndPage = 3
+                )
+            )
+            dao.insertChunk(
+                PdfChunkEntity(
+                    pdfId = pdfId,
+                    batchIndex = 0,
+                    startPage = 3,
+                    endPage = 3,
+                    chapterTitle = "Pág 3",
+                    contentText = "El cirujano dental evalúa el soporte periodontal, oclusión céntrica y pilares antes de diseñar la prótesis fija definitiva. ".repeat(4),
+                    aiSummary = "Resumen",
+                    isAiIndexed = true
+                )
+            )
+            dao.insertConceptsIgnore(
+                listOf(
+                    ConceptEntity(
+                        pdfId = pdfId,
+                        conceptKey = "junk_p1",
+                        conceptName = "Dra. Gloria Haydee Franco de Herrera",
+                        startPage = 1,
+                        endPage = 1,
+                        pagesCsv = "1",
+                        sourceExcerpt = "Cirujana Dental - Universidad"
+                    ),
+                    ConceptEntity(
+                        pdfId = pdfId,
+                        conceptKey = "valid_p3",
+                        conceptName = "Cirujano dental en diagnóstico protésico",
+                        startPage = 3,
+                        endPage = 3,
+                        pagesCsv = "3",
+                        sourceExcerpt = "Evalúa soporte periodontal y oclusión antes del diseño protésico."
+                    )
+                )
+            )
+            val inserted = dao.getConceptsForPdfOnce(pdfId)
+            val junkId = inserted.first { it.conceptKey == "junk_p1" }.id
+            val validId = inserted.first { it.conceptKey == "valid_p3" }.id
+
+            dao.upsertGuidedClassSectionCache(
+                GuidedClassSectionCacheEntity(
+                    pdfId = pdfId, sectionIndex = 0, startPage = 1, endPage = 3,
+                    tutorId = "STRICT_DRILL", contentFingerprint = "fp", sectionJson = "{}"
+                )
+            )
+            dao.upsertGuidedClassProgress(
+                GuidedClassProgressEntity(
+                    pdfId = pdfId,
+                    topicId = 1L,
+                    activeTutorId = "STRICT_DRILL",
+                    coveredConceptIdsJson = GuidedClassProgressStore.encodeLongSet(setOf(junkId, validId)),
+                    totalConceptCount = 2,
+                    completed = true
+                )
+            )
+
+            val removedCount = generator.cleanupStoredNoiseConcepts(pdfId)
+            assertEquals(1, removedCount)
+            val remaining = dao.getConceptsForPdfOnce(pdfId)
+            assertEquals(1, remaining.size)
+            assertEquals("Cirujano dental en diagnóstico protésico", remaining.first().conceptName)
+            assertTrue(dao.getAllCachedGuidedClassSectionsForPdf(pdfId).isEmpty())
+
+            val syncedProgress = dao.getGuidedClassProgress(pdfId)!!
+            assertEquals(setOf(validId), GuidedClassProgressStore.decodeLongSet(syncedProgress.coveredConceptIdsJson))
+            assertEquals(1, syncedProgress.totalConceptCount)
+        } finally {
+            db.close()
+        }
     }
 }

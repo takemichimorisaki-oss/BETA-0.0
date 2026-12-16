@@ -15,6 +15,7 @@ import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ErrorHistoryEntity
 import com.example.data.local.PdfChunkEntity
+import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfWithTopics
 import com.example.data.local.StudyQuestionEntity
@@ -24,8 +25,10 @@ import com.example.data.local.UserStudyPreferences
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.DiagnosticLogEntry
 import com.example.data.pdf.ConceptMapGenerator
+import com.example.data.pdf.ConceptMapPdfDiagnostics
 import com.example.data.pdf.ConceptMapPdfSectionStats
 import com.example.data.pdf.ConceptMapProgress
+import com.example.data.pdf.ConceptMapRegenStagingStatus
 import com.example.data.pdf.PdfBatchOutcome
 import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfIndexingWorkScheduler
@@ -302,9 +305,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    val conceptMapSectionStatsByPdf: StateFlow<Map<Long, ConceptMapPdfSectionStats>> = dao.observeAllConceptSections()
-        .map { sections ->
-            sections.groupBy { it.pdfId }.mapValues { (_, items) ->
+    val conceptSectionsByPdf: StateFlow<Map<Long, List<PdfConceptSectionEntity>>> = dao.observeAllConceptSections()
+        .map { sections -> sections.groupBy { it.pdfId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val conceptMapSectionStatsByPdf: StateFlow<Map<Long, ConceptMapPdfSectionStats>> = conceptSectionsByPdf
+        .map { grouped ->
+            grouped.mapValues { (_, items) ->
                 ConceptMapPdfSectionStats(
                     totalSections = items.size,
                     indexedSections = items.count { it.status == ConceptMapGenerator.SECTION_STATUS_INDEXED },
@@ -315,6 +322,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val conceptRegenStagingByPdf: StateFlow<Map<Long, ConceptMapRegenStagingStatus>> =
+        conceptGenerator.stagingStatusesByPdf
+    val conceptDiagnosticsByPdf: StateFlow<Map<Long, ConceptMapPdfDiagnostics>> =
+        conceptGenerator.diagnosticsByPdf
     val isOnline: StateFlow<Boolean> = network.isOnline
     val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
     val ttsReady: StateFlow<Boolean> = tts.isReady
@@ -393,6 +405,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         observeWorkManagerBatchSync()
         observeQuotaAutoResume()
         reconcileGhostProcessingAndAutoResume()
+        // Limpieza 100% determinista de metadatos de portada/ruido ya guardados (sin llamadas a IA)
+        viewModelScope.launch {
+            runCatching { conceptGenerator.cleanupStoredNoiseConcepts() }
+        }
         // Nunca reproducir sonidos de la mascota mientras habla un tutor (TTS o Examen Oral en vivo)
         viewModelScope.launch {
             combine(tts.activeMessageId, liveOral.uiState) { ttsId, oral ->
@@ -1159,6 +1175,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun deletePdf(pdf: PdfDocumentEntity) {
         viewModelScope.launch {
             conceptGenerator.pausePdfConceptMap(pdf.id)
+            conceptGenerator.discardRegenerationDraft(pdf.id)
             vault.cancelPdfProcessing(pdf.id)
             _importQueue.update { list -> list.filterNot { it.pdfId == pdf.id } }
             vault.deletePdf(pdf)
@@ -1178,9 +1195,59 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         PdfIndexingWorkScheduler.enqueueConceptMapForPdf(
             context = container.appContext,
             pdfId = pdf.id,
-            onlyFailedSections = false
+            onlyFailedSections = false,
+            isRegeneration = false
         )
         showBanner("Generando mapa de conceptos de \"${pdf.title}\" en segundo plano...")
+    }
+
+    fun regenerateConceptMapForPdf(
+        pdf: PdfDocumentEntity,
+        resumeExisting: Boolean = true
+    ) {
+        network.refresh()
+        if (!isOnline.value) {
+            showBanner("Conéctate a internet para regenerar el mapa de \"${pdf.title}\". Tu mapa anterior sigue intacto.")
+            return
+        }
+        conceptGenerator.clearPauseFlag(pdf.id)
+        PdfIndexingWorkScheduler.enqueueConceptMapForPdf(
+            context = container.appContext,
+            pdfId = pdf.id,
+            onlyFailedSections = false,
+            isRegeneration = true,
+            resumeExistingStaging = resumeExisting
+        )
+        showBanner("Regenerando mapa de \"${pdf.title}\" en borrador (mapa anterior intacto hasta completar)...")
+    }
+
+    fun retryFailedRegenConceptSections(pdf: PdfDocumentEntity) {
+        network.refresh()
+        if (!isOnline.value) {
+            showBanner("Conéctate a internet para reintentar secciones fallidas de \"${pdf.title}\".")
+            return
+        }
+        conceptGenerator.clearPauseFlag(pdf.id)
+        PdfIndexingWorkScheduler.enqueueConceptMapForPdf(
+            context = container.appContext,
+            pdfId = pdf.id,
+            onlyFailedSections = true,
+            isRegeneration = true,
+            resumeExistingStaging = true
+        )
+        showBanner("Reintentando secciones con error en el borrador de \"${pdf.title}\"...")
+    }
+
+    fun applyPartialRegenConceptMap(pdf: PdfDocumentEntity) {
+        viewModelScope.launch {
+            val result = conceptGenerator.applyPartialRegenerationForPdf(pdf.id)
+            showBanner(result.message)
+        }
+    }
+
+    fun discardRegenConceptMap(pdf: PdfDocumentEntity) {
+        conceptGenerator.discardRegenerationDraft(pdf.id)
+        showBanner("Borrador de regeneración descartado. Se conserva el mapa anterior de \"${pdf.title}\".")
     }
 
     fun pauseConceptMapForPdf(pdfId: Long) {
@@ -1198,7 +1265,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         PdfIndexingWorkScheduler.enqueueConceptMapForPdf(
             context = container.appContext,
             pdfId = pdf.id,
-            onlyFailedSections = true
+            onlyFailedSections = true,
+            isRegeneration = false
         )
         showBanner("Reintentando secciones con error del mapa de \"${pdf.title}\"...")
     }

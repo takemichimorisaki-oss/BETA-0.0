@@ -1,5 +1,6 @@
 package com.example.ui.guidedclass
 
+import com.example.data.local.ConceptEntity
 import com.example.model.AiPersonality
 import com.example.model.TtsVoiceProfile
 
@@ -38,6 +39,46 @@ data class GuidedClassTableRow(
     val right: String
 )
 
+data class GuidedClassConceptDetail(
+    val conceptId: Long = 0L,
+    val conceptName: String,
+    val definition: String,
+    val whyItMatters: String = "",
+    val relationToPrevious: String = "",
+    val exactData: String = "",
+    val pageCitation: String = ""
+)
+
+data class GuidedClassCheckpointItem(
+    val question: String,
+    val expectedAnswerHint: String,
+    val conceptNames: List<String> = emptyList()
+)
+
+data class GuidedClassSectionBlueprint(
+    val sectionIndex: Int,
+    val startPage: Int,
+    val endPage: Int,
+    val title: String,
+    val targetConcepts: List<ConceptEntity> = emptyList(),
+    val isGapFill: Boolean = false
+)
+
+data class GuidedClassCoverageReport(
+    val totalConcepts: Int,
+    val coveredInClassCount: Int,
+    val masteredByUserCount: Int,
+    val weakByUserCount: Int,
+    val seenByUserCount: Int,
+    val unseenByUserCount: Int,
+    val generalTopicSummary: String,
+    val missingConceptNames: List<String> = emptyList(),
+    val usedConceptMap: Boolean = true
+) {
+    val coveragePercent: Int
+        get() = if (totalConcepts <= 0) 100 else ((coveredInClassCount * 100) / totalConcepts).coerceIn(0, 100)
+}
+
 data class GuidedClassStep(
     val index: Int,
     val title: String,
@@ -53,8 +94,35 @@ data class GuidedClassStep(
     val hasVisualInPdf: Boolean = false,
     val toshiroExplanation: String,
     val checkpointQuestion: String = "",
-    val expectedAnswerHint: String = ""
-)
+    val expectedAnswerHint: String = "",
+    val startPage1Based: Int = sourcePage1Based ?: 1,
+    val endPage1Based: Int = sourcePage1Based ?: 1,
+    val sectionObjective: String = "",
+    val conceptExplanations: List<GuidedClassConceptDetail> = emptyList(),
+    val exactFactsAndNumbers: List<String> = emptyList(),
+    val clinicalExampleOrAnalogy: String = "",
+    val commonMistake: String = "",
+    val mnemonicRule: String = "",
+    val mustRemember: List<String> = emptyList(),
+    val checkpoints: List<GuidedClassCheckpointItem> = emptyList(),
+    val targetConceptIds: List<Long> = emptyList(),
+    val isGapFillSection: Boolean = false,
+    val isSectionLoaded: Boolean = true,
+    val loadedTutorId: String = ""
+) {
+    fun effectiveCheckpoints(): List<GuidedClassCheckpointItem> {
+        if (checkpoints.isNotEmpty()) return checkpoints
+        if (checkpointQuestion.isNotBlank()) {
+            return listOf(
+                GuidedClassCheckpointItem(
+                    question = checkpointQuestion,
+                    expectedAnswerHint = expectedAnswerHint
+                )
+            )
+        }
+        return emptyList()
+    }
+}
 
 data class GuidedClassPlan(
     val topicId: Long,
@@ -65,7 +133,11 @@ data class GuidedClassPlan(
     val steps: List<GuidedClassStep>,
     val generatedWithAi: Boolean,
     val warningBanner: String? = null,
-    val instructor: AiPersonality = AiPersonality.STRICT_DRILL
+    val instructor: AiPersonality = AiPersonality.STRICT_DRILL,
+    val blueprints: List<GuidedClassSectionBlueprint> = emptyList(),
+    val totalConceptCount: Int = 0,
+    val usedConceptMap: Boolean = false,
+    val contentFingerprint: String = ""
 )
 
 data class GuidedClassSavedProgress(
@@ -74,7 +146,10 @@ data class GuidedClassSavedProgress(
     val lastStepIndex: Int,
     val totalSteps: Int,
     val completed: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val coveredConceptsCount: Int = 0,
+    val totalConceptsCount: Int = 0,
+    val activeTutorId: String = AiPersonality.STRICT_DRILL.id
 )
 
 data class GuidedClassPdfItem(
@@ -83,7 +158,8 @@ data class GuidedClassPdfItem(
     val pageCount: Int,
     val statusLabel: String,
     val isProcessed: Boolean,
-    val savedProgress: GuidedClassSavedProgress?
+    val savedProgress: GuidedClassSavedProgress?,
+    val conceptMapCount: Int = 0
 )
 
 data class GuidedClassTopicItem(
@@ -92,6 +168,17 @@ data class GuidedClassTopicItem(
     val description: String,
     val pdfs: List<GuidedClassPdfItem>,
     val lastUsedPdfId: Long?
+)
+
+data class MissingConceptMapPrompt(
+    val topic: GuidedClassTopicItem,
+    val pdf: GuidedClassPdfItem
+)
+
+data class PendingTutorSwitchConfirmation(
+    val newTutor: AiPersonality,
+    val sectionIndex: Int,
+    val sectionTitle: String
 )
 
 enum class ClassInteractionMode {

@@ -18,9 +18,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ErrorHistoryEntity::class,
         StudySessionEntity::class,
         ConceptEntity::class,
-        PdfConceptSectionEntity::class
+        PdfConceptSectionEntity::class,
+        GuidedClassSectionCacheEntity::class,
+        GuidedClassProgressEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SenseiDatabase : RoomDatabase() {
@@ -89,6 +91,56 @@ abstract class SenseiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `guided_class_sections` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `pdfId` INTEGER NOT NULL,
+                        `sectionIndex` INTEGER NOT NULL,
+                        `startPage` INTEGER NOT NULL,
+                        `endPage` INTEGER NOT NULL,
+                        `tutorId` TEXT NOT NULL,
+                        `contentFingerprint` TEXT NOT NULL,
+                        `sectionJson` TEXT NOT NULL,
+                        `coveredConceptIdsJson` TEXT NOT NULL,
+                        `isGapFill` INTEGER NOT NULL,
+                        `generatedWithAi` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`pdfId`) REFERENCES `pdf_documents`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_guided_class_sections_pdfId` ON `guided_class_sections` (`pdfId`)")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_guided_class_sections_pdfId_sectionIndex_tutorId_startPage_endPage` " +
+                        "ON `guided_class_sections` (`pdfId`, `sectionIndex`, `tutorId`, `startPage`, `endPage`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `guided_class_progress` (
+                        `pdfId` INTEGER NOT NULL,
+                        `topicId` INTEGER NOT NULL,
+                        `activeTutorId` TEXT NOT NULL,
+                        `usedConceptMap` INTEGER NOT NULL,
+                        `currentSectionIndex` INTEGER NOT NULL,
+                        `totalSections` INTEGER NOT NULL,
+                        `totalConceptCount` INTEGER NOT NULL,
+                        `coveredConceptIdsJson` TEXT NOT NULL,
+                        `completedCheckpointsJson` TEXT NOT NULL,
+                        `completed` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`pdfId`),
+                        FOREIGN KEY(`pdfId`) REFERENCES `pdf_documents`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_guided_class_progress_topicId` ON `guided_class_progress` (`topicId`)")
+            }
+        }
+
         fun getInstance(context: Context): SenseiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -96,7 +148,7 @@ abstract class SenseiDatabase : RoomDatabase() {
                     SenseiDatabase::class.java,
                     "sensei_pingui_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

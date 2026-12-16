@@ -164,7 +164,10 @@ private fun SenseiPinguiApp(
     val topicCoverageSummaries by viewModel.topicCoverageSummaries.collectAsStateWithLifecycle()
     val libraryCoverageSummary by viewModel.libraryCoverageSummary.collectAsStateWithLifecycle()
     val pdfCoverageSummaries by viewModel.pdfCoverageSummaries.collectAsStateWithLifecycle()
+    val conceptSectionsByPdf by viewModel.conceptSectionsByPdf.collectAsStateWithLifecycle()
     val conceptMapSectionStatsByPdf by viewModel.conceptMapSectionStatsByPdf.collectAsStateWithLifecycle()
+    val conceptRegenStagingByPdf by viewModel.conceptRegenStagingByPdf.collectAsStateWithLifecycle()
+    val conceptDiagnosticsByPdf by viewModel.conceptDiagnosticsByPdf.collectAsStateWithLifecycle()
     val activeConceptMapProgress by viewModel.activeConceptMapProgress.collectAsStateWithLifecycle()
     val conceptsByPdf by viewModel.conceptsByPdf.collectAsStateWithLifecycle()
 
@@ -396,12 +399,19 @@ private fun SenseiPinguiApp(
                                 onRetryFailedBatches = viewModel::retryFailedBatches,
                                 libraryCoverageSummary = libraryCoverageSummary,
                                 pdfCoverageSummaries = pdfCoverageSummaries,
+                                conceptSectionsByPdf = conceptSectionsByPdf,
                                 conceptMapSectionStatsByPdf = conceptMapSectionStatsByPdf,
+                                conceptRegenStagingByPdf = conceptRegenStagingByPdf,
+                                conceptDiagnosticsByPdf = conceptDiagnosticsByPdf,
                                 activeConceptMapProgress = activeConceptMapProgress,
                                 conceptsByPdf = conceptsByPdf,
                                 onGenerateConceptMap = viewModel::generateConceptMapForPdf,
                                 onPauseConceptMap = viewModel::pauseConceptMapForPdf,
                                 onRetryFailedConceptSections = viewModel::retryFailedConceptMapSections,
+                                onRegenerateConceptMap = viewModel::regenerateConceptMapForPdf,
+                                onRetryFailedRegenSections = viewModel::retryFailedRegenConceptSections,
+                                onApplyPartialRegen = viewModel::applyPartialRegenConceptMap,
+                                onDiscardRegenDraft = viewModel::discardRegenConceptMap,
                                 modifier = Modifier.fillMaxWidth()
                             )
 

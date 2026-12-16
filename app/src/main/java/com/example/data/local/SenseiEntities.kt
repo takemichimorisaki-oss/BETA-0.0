@@ -305,3 +305,60 @@ data class ConceptCoverageSummary(
         get() = if (total <= 0) 0f else (total - unseen).toFloat() / total.toFloat()
 }
 
+@Entity(
+    tableName = "guided_class_sections",
+    indices = [
+        Index("pdfId"),
+        Index(value = ["pdfId", "sectionIndex", "tutorId", "startPage", "endPage"], unique = true)
+    ],
+    foreignKeys = [
+        ForeignKey(
+            entity = PdfDocumentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["pdfId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ]
+)
+data class GuidedClassSectionCacheEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pdfId: Long,
+    val sectionIndex: Int,
+    val startPage: Int,
+    val endPage: Int,
+    val tutorId: String,
+    val contentFingerprint: String,
+    val sectionJson: String,
+    val coveredConceptIdsJson: String = "[]",
+    val isGapFill: Boolean = false,
+    val generatedWithAi: Boolean = true,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "guided_class_progress",
+    indices = [Index("topicId")],
+    foreignKeys = [
+        ForeignKey(
+            entity = PdfDocumentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["pdfId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ]
+)
+data class GuidedClassProgressEntity(
+    @PrimaryKey val pdfId: Long,
+    val topicId: Long,
+    val activeTutorId: String,
+    val usedConceptMap: Boolean = true,
+    val currentSectionIndex: Int = 0,
+    val totalSections: Int = 1,
+    val totalConceptCount: Int = 0,
+    val coveredConceptIdsJson: String = "[]",
+    val completedCheckpointsJson: String = "{}",
+    val completed: Boolean = false,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+

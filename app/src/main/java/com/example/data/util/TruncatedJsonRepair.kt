@@ -2,6 +2,11 @@ package com.example.data.util
 
 import org.json.JSONObject
 
+data class JsonRepairOutcome(
+    val jsonObject: JSONObject,
+    val wasRepaired: Boolean
+)
+
 /**
  * Repairs truncated or markdown-fenced JSON objects produced by streaming LLM responses
  * before failing JSON parsing.
@@ -11,8 +16,21 @@ object TruncatedJsonRepair {
     fun repairAndParseObject(
         rawJson: String,
         requiredArrayKey: String? = null,
-        itemValidator: (JSONObject) -> Boolean = { true }
-    ): JSONObject? {
+        itemValidator: (JSONObject) -> Boolean = { true },
+        requireAllArrayItemsValid: Boolean = true
+    ): JSONObject? = repairAndParseObjectWithDetails(
+        rawJson = rawJson,
+        requiredArrayKey = requiredArrayKey,
+        itemValidator = itemValidator,
+        requireAllArrayItemsValid = requireAllArrayItemsValid
+    )?.jsonObject
+
+    fun repairAndParseObjectWithDetails(
+        rawJson: String,
+        requiredArrayKey: String? = null,
+        itemValidator: (JSONObject) -> Boolean = { true },
+        requireAllArrayItemsValid: Boolean = true
+    ): JsonRepairOutcome? {
         var cleaned = rawJson.trim()
         if (cleaned.startsWith("```")) {
             cleaned = cleaned
@@ -32,36 +50,44 @@ object TruncatedJsonRepair {
             if (requiredArrayKey == null) return obj.length() > 0
             val arr = obj.optJSONArray(requiredArrayKey) ?: return false
             if (arr.length() == 0) return false
+            var validCount = 0
             for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: return false
-                if (!itemValidator(item)) return false
+                val item = arr.optJSONObject(i)
+                if (item == null) {
+                    if (requireAllArrayItemsValid) return false else continue
+                }
+                if (itemValidator(item)) {
+                    validCount++
+                } else if (requireAllArrayItemsValid) {
+                    return false
+                }
             }
-            return true
+            return validCount > 0
         }
 
         runCatching {
             val direct = JSONObject(cleaned)
-            if (isAcceptable(direct)) return direct
+            if (isAcceptable(direct)) return JsonRepairOutcome(direct, wasRepaired = false)
         }
 
         // Strategy 1: close open string/escapes and pending brackets/braces at EOF
         closeJsonFragment(cleaned)?.let { closed ->
             runCatching {
                 val obj = JSONObject(closed)
-                if (isAcceptable(obj)) return obj
+                if (isAcceptable(obj)) return JsonRepairOutcome(obj, wasRepaired = true)
             }
         }
 
         // Strategy 2: trim back to earlier '}' boundaries (discarding truncated trailing item) and close
         var searchEnd = cleaned.length
-        repeat(16) {
+        repeat(24) {
             val idx = cleaned.lastIndexOf('}', startIndex = (searchEnd - 1).coerceAtLeast(0))
             if (idx <= 0) return null
             val slice = cleaned.substring(0, idx + 1)
             closeJsonFragment(slice)?.let { closed ->
                 runCatching {
                     val obj = JSONObject(closed)
-                    if (isAcceptable(obj)) return obj
+                    if (isAcceptable(obj)) return JsonRepairOutcome(obj, wasRepaired = true)
                 }
             }
             searchEnd = idx
