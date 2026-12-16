@@ -2,6 +2,9 @@ package com.example.ui.guidedclass
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.example.data.ai.DailyQuotaExhaustedException
+import com.example.data.ai.GeminiRateLimiterQueue
+import com.example.data.ai.GeminiRequestPriority
 import com.example.data.ai.SenseiAiService
 import com.example.data.ai.configureAppCheck
 import com.example.data.local.PdfChunkEntity
@@ -453,12 +456,17 @@ class GuidedClassGenerator(
 
         for (attempt in 0..MAX_JSON_RETRIES) {
             try {
-                val raw = withTimeout(PRIMARY_CLASS_TIMEOUT_MS) {
-                    val sb = StringBuilder()
-                    primary.generateContentStream(promptContent).collect { chunk ->
-                        chunk.text?.let { sb.append(it) }
+                val raw = aiService.rateLimiterQueue.execute(
+                    operationName = "Clase guiada (primario)",
+                    priority = GeminiRequestPriority.INTERACTIVE
+                ) {
+                    withTimeout(PRIMARY_CLASS_TIMEOUT_MS) {
+                        val sb = StringBuilder()
+                        primary.generateContentStream(promptContent).collect { chunk ->
+                            chunk.text?.let { sb.append(it) }
+                        }
+                        sb.toString()
                     }
-                    sb.toString()
                 }
                 if (raw.isBlank()) throw IllegalStateException("La IA devolvió una respuesta vacía.")
                 return parser(raw)
@@ -466,6 +474,8 @@ class GuidedClassGenerator(
                 if (e !is TimeoutCancellationException) throw e
                 lastError = e
                 AppDiagnosticLogger.warn(TAG, "Timeout modelo primario (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1})", e)
+            } catch (e: DailyQuotaExhaustedException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 val isJsonOrTransient = isJsonOrTruncationFailure(e) || aiService.isTransientAiFailure(e)
@@ -474,7 +484,7 @@ class GuidedClassGenerator(
                     "Fallo modelo primario (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1}): ${e.message}",
                     e
                 )
-                if (!isJsonOrTransient) break
+                if (!isJsonOrTransient || GeminiRateLimiterQueue.isRateLimitFailure(e)) break
             }
             if (attempt < MAX_JSON_RETRIES) {
                 delay(retryDelaysMs.getOrElse(attempt) { 1_500L })
@@ -483,12 +493,17 @@ class GuidedClassGenerator(
 
         for (attempt in 0..MAX_JSON_RETRIES) {
             try {
-                val raw = withTimeout(FALLBACK_CLASS_TIMEOUT_MS) {
-                    val sb = StringBuilder()
-                    fallback.generateContentStream(promptContent).collect { chunk ->
-                        chunk.text?.let { sb.append(it) }
+                val raw = aiService.rateLimiterQueue.execute(
+                    operationName = "Clase guiada (respaldo)",
+                    priority = GeminiRequestPriority.INTERACTIVE
+                ) {
+                    withTimeout(FALLBACK_CLASS_TIMEOUT_MS) {
+                        val sb = StringBuilder()
+                        fallback.generateContentStream(promptContent).collect { chunk ->
+                            chunk.text?.let { sb.append(it) }
+                        }
+                        sb.toString()
                     }
-                    sb.toString()
                 }
                 if (raw.isBlank()) throw IllegalStateException("El modelo respaldo devolvió una respuesta vacía.")
                 return parser(raw)
@@ -496,6 +511,8 @@ class GuidedClassGenerator(
                 if (e !is TimeoutCancellationException) throw e
                 lastError = e
                 AppDiagnosticLogger.warn(TAG, "Timeout modelo respaldo (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1})", e)
+            } catch (e: DailyQuotaExhaustedException) {
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 val isJsonOrTransient = isJsonOrTruncationFailure(e) || aiService.isTransientAiFailure(e)
@@ -504,7 +521,7 @@ class GuidedClassGenerator(
                     "Fallo modelo respaldo (intento ${attempt + 1}/${MAX_JSON_RETRIES + 1}): ${e.message}",
                     e
                 )
-                if (!isJsonOrTransient) break
+                if (!isJsonOrTransient || GeminiRateLimiterQueue.isRateLimitFailure(e)) break
             }
             if (attempt < MAX_JSON_RETRIES) {
                 delay(retryDelaysMs.getOrElse(attempt) { 1_500L })
@@ -520,16 +537,23 @@ class GuidedClassGenerator(
         promptContent: Content
     ): String {
         try {
-            return withTimeout(PRIMARY_CLASS_TIMEOUT_MS) {
-                val sb = StringBuilder()
-                primary.generateContentStream(promptContent).collect { chunk ->
-                    chunk.text?.let { sb.append(it) }
+            return aiService.rateLimiterQueue.execute(
+                operationName = "Audio/Clase (primario)",
+                priority = GeminiRequestPriority.INTERACTIVE
+            ) {
+                withTimeout(PRIMARY_CLASS_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    primary.generateContentStream(promptContent).collect { chunk ->
+                        chunk.text?.let { sb.append(it) }
+                    }
+                    sb.toString()
                 }
-                sb.toString()
             }
         } catch (e: TimeoutCancellationException) {
             AppDiagnosticLogger.warn(TAG, "Modelo primario tardó demasiado en Dar la clase; usando respaldo.", e)
         } catch (e: CancellationException) {
+            throw e
+        } catch (e: DailyQuotaExhaustedException) {
             throw e
         } catch (e: Exception) {
             if (!aiService.isTransientAiFailure(e)) {
@@ -538,12 +562,17 @@ class GuidedClassGenerator(
             AppDiagnosticLogger.warn(TAG, "Error transitorio en modelo primario; usando respaldo.", e)
         }
 
-        return withTimeout(FALLBACK_CLASS_TIMEOUT_MS) {
-            val sb = StringBuilder()
-            fallback.generateContentStream(promptContent).collect { chunk ->
-                chunk.text?.let { sb.append(it) }
+        return aiService.rateLimiterQueue.execute(
+            operationName = "Audio/Clase (respaldo)",
+            priority = GeminiRequestPriority.INTERACTIVE
+        ) {
+            withTimeout(FALLBACK_CLASS_TIMEOUT_MS) {
+                val sb = StringBuilder()
+                fallback.generateContentStream(promptContent).collect { chunk ->
+                    chunk.text?.let { sb.append(it) }
+                }
+                sb.toString()
             }
-            sb.toString()
         }
     }
 

@@ -28,7 +28,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import com.example.data.ai.DailyQuotaExhaustedException
+import com.example.data.ai.GeminiRateLimiterQueue
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -48,12 +51,14 @@ private const val TAG = "PdfVaultManager"
 private const val PAGES_PER_BATCH = 5
 private const val MAX_PDF_LIMIT = 100
 private const val LOW_SPACE_THRESHOLD_BYTES = 250L * 1024L * 1024L
-private const val PARALLEL_AI_BATCH_CONCURRENCY = 3
+private const val PARALLEL_AI_BATCH_CONCURRENCY = GeminiRateLimiterQueue.MAX_CONCURRENCY
 
 enum class PdfBatchOutcome {
     COMPLETED,
+    PARTIAL_WITH_ERRORS,
     LOCAL_ONLY,
     PAUSED,
+    DAILY_QUOTA_EXHAUSTED,
     ERROR
 }
 
@@ -61,7 +66,10 @@ data class PdfBatchRunResult(
     val outcome: PdfBatchOutcome,
     val completedBatches: Int,
     val totalBatches: Int,
-    val message: String
+    val message: String,
+    val failedBatchesCount: Int = 0,
+    val dailyResetAtMs: Long = 0L,
+    val dailyResetLabel: String = ""
 )
 
 class PdfVaultManager(
@@ -224,11 +232,12 @@ class PdfVaultManager(
     }
 
     suspend fun firstPendingAiBatchIndex(pdf: PdfDocumentEntity): Int = withContext(Dispatchers.IO) {
-        pdf.failedBatchIndex?.let { return@withContext it.coerceIn(0, (pdf.totalBatches - 1).coerceAtLeast(0)) }
         val chunks = dao.getChunksForPdfOnce(pdf.id).associateBy { it.batchIndex }
         for (idx in 0 until pdf.totalBatches.coerceAtLeast(1)) {
-            if (chunks[idx]?.isAiIndexed != true) return@withContext idx
+            val ch = chunks[idx]
+            if (ch == null || (!ch.isAiIndexed && ch.batchStatus != "FAILED")) return@withContext idx
         }
+        pdf.failedBatchIndex?.let { return@withContext it.coerceIn(0, (pdf.totalBatches - 1).coerceAtLeast(0)) }
         return@withContext 0
     }
 
@@ -247,6 +256,8 @@ class PdfVaultManager(
         startFromBatch: Int = 0,
         useAiIndexing: Boolean,
         isOnline: Boolean,
+        includeFailedBatches: Boolean = false,
+        onlyFailedBatches: Boolean = false,
         onProgress: suspend (PdfBatchProgress) -> Unit = {}
     ): PdfBatchRunResult = withContext(Dispatchers.IO) {
         val pdf = dao.getPdfById(pdfId)
@@ -264,6 +275,9 @@ class PdfVaultManager(
         }
 
         ensurePdfBoxInitialized()
+        if (onlyFailedBatches) {
+            dao.resetFailedChunksForPdf(pdfId)
+        }
         val topicIds = dao.getTopicIdsForPdf(pdfId)
         val allTopics = dao.getAllTopicsOnce().associateBy { it.id }
         val topicNames = topicIds.mapNotNull { allTopics[it]?.name }
@@ -275,7 +289,7 @@ class PdfVaultManager(
         val totalBatches = ((totalPagesInRange + PAGES_PER_BATCH - 1) / PAGES_PER_BATCH).coerceAtLeast(1)
         val fileSha256 = PdfIndexHashCache.computeFileSha256(file)
 
-        val clampedStart = startFromBatch.coerceIn(0, (totalBatches - 1).coerceAtLeast(0))
+        val clampedStart = if (onlyFailedBatches) 0 else startFromBatch.coerceIn(0, (totalBatches - 1).coerceAtLeast(0))
         var sparseDetected = pdf.isSparseOrScanned
 
         dao.updatePdf(
@@ -295,6 +309,7 @@ class PdfVaultManager(
 
         val pendingAiBatches = mutableListOf<PreparedBatchWork>()
         var alreadyAiIndexedCount = 0
+        var existingFailedCount = 0
         var pdDoc: PDDocument? = null
         try {
             pdDoc = runCatching {
@@ -308,8 +323,12 @@ class PdfVaultManager(
                 val batchEndPage = (batchStartPage + PAGES_PER_BATCH - 1).coerceAtMost(endP)
                 val existing = existingChunksByBatch[batchIdx]
 
-                if (existing != null && existing.isAiIndexed) {
+                if (existing != null && (existing.isAiIndexed || existing.batchStatus == "INDEXED")) {
                     alreadyAiIndexedCount++
+                    continue
+                }
+                if (existing != null && existing.batchStatus == "FAILED" && !includeFailedBatches && !onlyFailedBatches) {
+                    existingFailedCount++
                     continue
                 }
 
@@ -427,7 +446,52 @@ class PdfVaultManager(
             return@withContext PdfBatchRunResult(PdfBatchOutcome.LOCAL_ONLY, totalBatches, totalBatches, localMsg)
         }
 
+        val snapshotQuota = aiService.rateLimiterQueue.quotaSnapshot.value
+        if (snapshotQuota.isDailyQuotaExhausted && snapshotQuota.dailyResetAtMs > System.currentTimeMillis()) {
+            val pausedMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${snapshotQuota.dailyResetLabel}."
+            dao.updatePdf(
+                (dao.getPdfById(pdfId) ?: pdf).copy(
+                    completedBatches = alreadyAiIndexedCount,
+                    processedPages = totalPagesInRange,
+                    isSparseOrScanned = sparseDetected,
+                    status = PdfStatus.PAUSED_RETRY.id,
+                    statusMessage = pausedMsg,
+                    lastUpdatedAt = System.currentTimeMillis()
+                )
+            )
+            clearProgress(pdfId)
+            return@withContext PdfBatchRunResult(
+                outcome = PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED,
+                completedBatches = alreadyAiIndexedCount,
+                totalBatches = totalBatches,
+                message = pausedMsg,
+                dailyResetAtMs = snapshotQuota.dailyResetAtMs,
+                dailyResetLabel = snapshotQuota.dailyResetLabel
+            )
+        }
+
         if (pendingAiBatches.isEmpty()) {
+            if (existingFailedCount > 0) {
+                val partialMsg = "$alreadyAiIndexedCount/$totalBatches lotes indexados • $existingFailedCount lote(s) con error previos (pulsa Reintentar lotes fallidos)."
+                dao.updatePdf(
+                    (dao.getPdfById(pdfId) ?: pdf).copy(
+                        completedBatches = alreadyAiIndexedCount,
+                        processedPages = totalPagesInRange,
+                        isSparseOrScanned = sparseDetected,
+                        status = if (alreadyAiIndexedCount > 0) PdfStatus.PARTIAL.id else PdfStatus.ERROR.id,
+                        statusMessage = partialMsg,
+                        lastUpdatedAt = System.currentTimeMillis()
+                    )
+                )
+                clearProgress(pdfId)
+                return@withContext PdfBatchRunResult(
+                    outcome = PdfBatchOutcome.PARTIAL_WITH_ERRORS,
+                    completedBatches = alreadyAiIndexedCount,
+                    totalBatches = totalBatches,
+                    message = partialMsg,
+                    failedBatchesCount = existingFailedCount
+                )
+            }
             val doneMsg = "Indexado completo ($totalBatches/$totalBatches lotes) listo para estudiar."
             dao.updatePdf(
                 (dao.getPdfById(pdfId) ?: pdf).copy(
@@ -450,7 +514,7 @@ class PdfVaultManager(
                 processedPages = totalPagesInRange,
                 isSparseOrScanned = sparseDetected,
                 status = PdfStatus.PROCESSING.id,
-                statusMessage = "Disponible para estudiar • Indexando ${pendingAiBatches.size} lotes en paralelo...",
+                statusMessage = "Disponible para estudiar • Indexando ${pendingAiBatches.size} lotes bajo control de cuota...",
                 lastUpdatedAt = System.currentTimeMillis()
             )
         )
@@ -459,15 +523,17 @@ class PdfVaultManager(
             pdfId = pdfId,
             currentBatch = alreadyAiIndexedCount.coerceAtLeast(1),
             totalBatches = totalBatches,
-            message = "Disponible para estudiar • Analizando ${pendingAiBatches.size} lotes con Flash-Lite..."
+            message = "Disponible para estudiar • En cola ${pendingAiBatches.size} lotes (Flash-Lite)..."
         )
         updateProgress(pdfId, initProgress)
         onProgress(initProgress)
 
         var aiCompletedCount = alreadyAiIndexedCount
         var cacheHitsCount = 0
+        var skippedFailedCount = existingFailedCount
         var firstFailedBatch: Int? = null
         var firstFailureError: Throwable? = null
+        var dailyQuotaError: DailyQuotaExhaustedException? = null
         val semaphore = Semaphore(PARALLEL_AI_BATCH_CONCURRENCY)
 
         try {
@@ -478,6 +544,9 @@ class PdfVaultManager(
                             currentCoroutineContext().ensureActive()
                             if (isPdfCancelled(pdfId)) {
                                 throw CancellationException("PDF eliminado o cancelado")
+                            }
+                            if (dailyQuotaError != null) {
+                                return@withPermit
                             }
 
                             val cachedResult = hashCache.getCachedBatch(item.contentHash)
@@ -500,12 +569,12 @@ class PdfVaultManager(
                                         extractedText = item.extractedText,
                                         samplePageBitmaps = sampleBitmaps,
                                         topicNames = topicNames,
-                                        onRetryStatus = { attempt, maxAttempts, delayMs ->
+                                        onRetryStatus = { attempt, _, waitMessage ->
                                             val retryProgress = PdfBatchProgress(
                                                 pdfId = pdfId,
                                                 currentBatch = (aiCompletedCount + 1).coerceAtMost(totalBatches),
                                                 totalBatches = totalBatches,
-                                                message = "Límite 429 o red en lote ${item.batchIdx + 1}/$totalBatches. Reintento $attempt/$maxAttempts en ${delayMs / 1000}s...",
+                                                message = waitMessage,
                                                 isRetrying = true,
                                                 retryAttempt = attempt
                                             )
@@ -565,7 +634,10 @@ class PdfVaultManager(
                                             chapterTitle = batchData.chapterTitle,
                                             contentText = item.extractedText.ifBlank { batchData.summary },
                                             aiSummary = batchData.summary,
-                                            isAiIndexed = true
+                                            isAiIndexed = true,
+                                            batchStatus = "INDEXED",
+                                            failedAttempts = 0,
+                                            lastErrorMessage = ""
                                         )
                                     )
                                     dao.deleteQuestionsForChunk(item.rawChunkId)
@@ -573,7 +645,7 @@ class PdfVaultManager(
 
                                     aiCompletedCount++
                                     if (cachedResult != null) cacheHitsCount++
-                                    val doneAll = aiCompletedCount >= totalBatches && firstFailedBatch == null
+                                    val doneAll = (aiCompletedCount + skippedFailedCount) >= totalBatches && skippedFailedCount == 0
                                     val progressMsg = when {
                                         doneAll && cacheHitsCount > 0 ->
                                             "Indexado completo ($totalBatches/$totalBatches • $cacheHitsCount desde caché SHA-256)."
@@ -586,7 +658,7 @@ class PdfVaultManager(
                                     }
                                     val stepProgress = PdfBatchProgress(
                                         pdfId = pdfId,
-                                        currentBatch = aiCompletedCount,
+                                        currentBatch = aiCompletedCount + skippedFailedCount,
                                         totalBatches = totalBatches,
                                         message = progressMsg
                                     )
@@ -606,11 +678,56 @@ class PdfVaultManager(
                                 }
                             } else {
                                 val err = aiResult.exceptionOrNull() ?: IllegalStateException("Error temporal")
-                                AppDiagnosticLogger.error(TAG, "Lote ${item.batchIdx + 1}/$totalBatches de '${pdf.title}' pausado", err)
-                                dbProgressMutex.withLock {
-                                    if (firstFailedBatch == null || item.batchIdx < firstFailedBatch!!) {
-                                        firstFailedBatch = item.batchIdx
-                                        firstFailureError = err
+                                if (err is DailyQuotaExhaustedException) {
+                                    AppDiagnosticLogger.warn(
+                                        TAG,
+                                        "Cuota diaria agotada en lote ${item.batchIdx + 1}/$totalBatches de '${pdf.title}'",
+                                        err
+                                    )
+                                    dbProgressMutex.withLock {
+                                        if (dailyQuotaError == null) dailyQuotaError = err
+                                    }
+                                    this@coroutineScope.coroutineContext.cancelChildren()
+                                } else {
+                                    val friendlyErr = aiService.toFriendlySpanishError(err)
+                                    AppDiagnosticLogger.error(
+                                        TAG,
+                                        "Lote ${item.batchIdx + 1}/$totalBatches de '${pdf.title}' falló 3 veces y se omitirá: $friendlyErr",
+                                        err
+                                    )
+                                    dbProgressMutex.withLock {
+                                        dao.insertChunk(
+                                            PdfChunkEntity(
+                                                id = item.rawChunkId,
+                                                pdfId = pdfId,
+                                                batchIndex = item.batchIdx,
+                                                startPage = item.startPage,
+                                                endPage = item.endPage,
+                                                chapterTitle = "Páginas ${item.startPage}–${item.endPage}",
+                                                contentText = item.extractedText.ifBlank {
+                                                    "[Páginas ${item.startPage}–${item.endPage} disponibles localmente.]"
+                                                },
+                                                aiSummary = "",
+                                                isAiIndexed = false,
+                                                batchStatus = "FAILED",
+                                                failedAttempts = 3,
+                                                lastErrorMessage = friendlyErr
+                                            )
+                                        )
+                                        skippedFailedCount++
+                                        if (firstFailedBatch == null || item.batchIdx < firstFailedBatch!!) {
+                                            firstFailedBatch = item.batchIdx
+                                            firstFailureError = err
+                                        }
+                                        val skipMsg = "Lote ${item.batchIdx + 1}/$totalBatches con error tras 3 intentos; continuando..."
+                                        val skipProgress = PdfBatchProgress(
+                                            pdfId = pdfId,
+                                            currentBatch = (aiCompletedCount + skippedFailedCount).coerceAtMost(totalBatches),
+                                            totalBatches = totalBatches,
+                                            message = skipMsg
+                                        )
+                                        updateProgress(pdfId, skipProgress)
+                                        onProgress(skipProgress)
                                     }
                                 }
                             }
@@ -620,23 +737,58 @@ class PdfVaultManager(
             }
 
             clearProgress(pdfId)
-            val failedIdx = firstFailedBatch
-            if (failedIdx != null) {
-                val err = firstFailureError ?: IllegalStateException("Error temporal")
-                val friendlyMsg = aiService.toFriendlySpanishError(err)
-                val pausedMsg = "Disponible para estudiar en local • Pausado en lote ${failedIdx + 1}/$totalBatches: $friendlyMsg"
+            val dailyEx = dailyQuotaError
+            if (dailyEx != null) {
+                val pausedMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${dailyEx.resetTimeLabel}."
                 dao.updatePdf(
                     (dao.getPdfById(pdfId) ?: pdf).copy(
                         completedBatches = aiCompletedCount,
                         processedPages = totalPagesInRange,
                         isSparseOrScanned = sparseDetected,
-                        failedBatchIndex = failedIdx,
+                        failedBatchIndex = firstFailedBatch,
                         status = PdfStatus.PAUSED_RETRY.id,
                         statusMessage = pausedMsg,
                         lastUpdatedAt = System.currentTimeMillis()
                     )
                 )
-                return@withContext PdfBatchRunResult(PdfBatchOutcome.PAUSED, aiCompletedCount, totalBatches, pausedMsg)
+                return@withContext PdfBatchRunResult(
+                    outcome = PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED,
+                    completedBatches = aiCompletedCount,
+                    totalBatches = totalBatches,
+                    message = pausedMsg,
+                    failedBatchesCount = skippedFailedCount,
+                    dailyResetAtMs = dailyEx.resetAtMs,
+                    dailyResetLabel = dailyEx.resetTimeLabel
+                )
+            }
+
+            if (skippedFailedCount > 0) {
+                val err = firstFailureError ?: IllegalStateException("Error en lote")
+                val friendlyMsg = aiService.toFriendlySpanishError(err)
+                val finalPartialMsg = if (aiCompletedCount > 0) {
+                    "$aiCompletedCount/$totalBatches lotes indexados • $skippedFailedCount con error (omitido sin bloquear): $friendlyMsg"
+                } else {
+                    "Los $skippedFailedCount lotes fallaron tras 3 intentos: $friendlyMsg"
+                }
+                val newStatus = if (aiCompletedCount > 0) PdfStatus.PARTIAL.id else PdfStatus.ERROR.id
+                dao.updatePdf(
+                    (dao.getPdfById(pdfId) ?: pdf).copy(
+                        completedBatches = aiCompletedCount,
+                        processedPages = totalPagesInRange,
+                        isSparseOrScanned = sparseDetected,
+                        failedBatchIndex = firstFailedBatch,
+                        status = newStatus,
+                        statusMessage = finalPartialMsg,
+                        lastUpdatedAt = System.currentTimeMillis()
+                    )
+                )
+                return@withContext PdfBatchRunResult(
+                    outcome = PdfBatchOutcome.PARTIAL_WITH_ERRORS,
+                    completedBatches = aiCompletedCount,
+                    totalBatches = totalBatches,
+                    message = finalPartialMsg,
+                    failedBatchesCount = skippedFailedCount
+                )
             }
 
             val latest = dao.getPdfById(pdfId)
@@ -650,6 +802,30 @@ class PdfVaultManager(
             )
         } catch (e: CancellationException) {
             clearProgress(pdfId)
+            val dailyEx = dailyQuotaError
+            if (dailyEx != null) {
+                val pausedMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${dailyEx.resetTimeLabel}."
+                dao.updatePdf(
+                    (dao.getPdfById(pdfId) ?: pdf).copy(
+                        completedBatches = aiCompletedCount,
+                        processedPages = totalPagesInRange,
+                        isSparseOrScanned = sparseDetected,
+                        failedBatchIndex = firstFailedBatch,
+                        status = PdfStatus.PAUSED_RETRY.id,
+                        statusMessage = pausedMsg,
+                        lastUpdatedAt = System.currentTimeMillis()
+                    )
+                )
+                return@withContext PdfBatchRunResult(
+                    outcome = PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED,
+                    completedBatches = aiCompletedCount,
+                    totalBatches = totalBatches,
+                    message = pausedMsg,
+                    failedBatchesCount = skippedFailedCount,
+                    dailyResetAtMs = dailyEx.resetAtMs,
+                    dailyResetLabel = dailyEx.resetTimeLabel
+                )
+            }
             throw e
         } catch (e: Exception) {
             AppDiagnosticLogger.error(TAG, "Error general procesando lotes de '${pdf.title}'", e)

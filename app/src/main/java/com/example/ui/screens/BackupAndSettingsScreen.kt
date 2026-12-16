@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -39,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -55,6 +57,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.ai.GeminiRateLimiterQueue
 import com.example.data.backup.BackupExportSummary
 import com.example.data.local.UserStudyPreferences
 import com.example.data.pdf.PdfVaultManager
@@ -68,6 +71,7 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun BackupAndSettingsScreen(
@@ -83,6 +87,7 @@ fun BackupAndSettingsScreen(
     onOpenPaletteSheet: () -> Unit,
     onOpenPersonalitySheet: () -> Unit,
     onOpenDiagnosticLogs: () -> Unit,
+    onSetGeminiRpmLimit: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -425,6 +430,85 @@ fun BackupAndSettingsScreen(
                         Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Seleccionar respaldo para restaurar")
+                    }
+                }
+            }
+        }
+
+        // Gemini API RPM Quota Control Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_rpm_control")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Límite de peticiones por minuto",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Control de cuota Gemini (RPM)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Text(
+                            text = "${preferences.geminiRpmLimit} RPM",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("rpm_value_text")
+                        )
+                    }
+                    Text(
+                        text = "Limita las peticiones por minuto para evitar errores 429 durante la indexación (predeterminado: ${GeminiRateLimiterQueue.DEFAULT_RPM} RPM).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Slider(
+                        value = preferences.geminiRpmLimit.toFloat(),
+                        onValueChange = { onSetGeminiRpmLimit(it.roundToInt()) },
+                        valueRange = GeminiRateLimiterQueue.MIN_RPM.toFloat()..GeminiRateLimiterQueue.MAX_RPM.toFloat(),
+                        steps = (GeminiRateLimiterQueue.MAX_RPM - GeminiRateLimiterQueue.MIN_RPM - 1).coerceAtLeast(0)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = { onSetGeminiRpmLimit(preferences.geminiRpmLimit - 1) },
+                            enabled = preferences.geminiRpmLimit > GeminiRateLimiterQueue.MIN_RPM,
+                            modifier = Modifier.testTag("rpm_decrease_button")
+                        ) {
+                            Text("-1 RPM")
+                        }
+                        TextButton(
+                            onClick = { onSetGeminiRpmLimit(GeminiRateLimiterQueue.DEFAULT_RPM) },
+                            enabled = preferences.geminiRpmLimit != GeminiRateLimiterQueue.DEFAULT_RPM
+                        ) {
+                            Text("Predeterminado (${GeminiRateLimiterQueue.DEFAULT_RPM})")
+                        }
+                        OutlinedButton(
+                            onClick = { onSetGeminiRpmLimit(preferences.geminiRpmLimit + 1) },
+                            enabled = preferences.geminiRpmLimit < GeminiRateLimiterQueue.MAX_RPM,
+                            modifier = Modifier.testTag("rpm_increase_button")
+                        ) {
+                            Text("+1 RPM")
+                        }
                     }
                 }
             }

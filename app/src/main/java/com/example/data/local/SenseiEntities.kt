@@ -98,7 +98,10 @@ data class PdfChunkEntity(
     val chapterTitle: String,
     val contentText: String,
     val aiSummary: String = "",
-    val isAiIndexed: Boolean = false
+    val isAiIndexed: Boolean = false,
+    val batchStatus: String = "PENDING",
+    val failedAttempts: Int = 0,
+    val lastErrorMessage: String = ""
 )
 
 @Entity(

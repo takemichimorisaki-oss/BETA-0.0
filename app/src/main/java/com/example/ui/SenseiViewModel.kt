@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
+import com.example.data.ai.GeminiQuotaSnapshot
+import com.example.data.ai.GeminiRateLimiterQueue
 import com.example.data.ai.LiveOralExamUiState
 import com.example.data.backup.BackupExportSummary
 import com.example.data.local.ErrorHistoryEntity
@@ -47,14 +49,16 @@ import com.example.model.StudyMode
 import com.example.model.StudyPlanOverview
 import com.example.model.TtsVoiceProfile
 import com.example.model.TutorChatMessage
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -249,6 +253,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     val liveOralState: StateFlow<LiveOralExamUiState> = liveOral.uiState
     val activeBatchProgress: StateFlow<Map<Long, PdfBatchProgress>> = vault.activeProgress
+    val quotaSnapshot: StateFlow<GeminiQuotaSnapshot> = container.rateLimiterQueue.quotaSnapshot
+    val failedBatchCountsByPdf: StateFlow<Map<Long, Int>> = dao.observeFailedChunkCountsByPdf()
+        .map { counts -> counts.associate { it.pdfId to it.failedCount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val isOnline: StateFlow<Boolean> = network.isOnline
     val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
     val ttsReady: StateFlow<Boolean> = tts.isReady
@@ -285,6 +293,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     init {
         refreshStorageStats()
         observeWorkManagerBatchSync()
+        observeQuotaAutoResume()
+        reconcileGhostProcessingAndAutoResume()
         // Nunca reproducir sonidos de la mascota mientras habla un tutor (TTS o Examen Oral en vivo)
         viewModelScope.launch {
             combine(tts.activeMessageId, liveOral.uiState) { ttsId, oral ->
@@ -699,10 +709,191 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun setGeminiRpmLimit(rpm: Int) {
+        val clamped = rpm.coerceIn(GeminiRateLimiterQueue.MIN_RPM, GeminiRateLimiterQueue.MAX_RPM)
+        viewModelScope.launch {
+            prefs.setGeminiRpmLimit(clamped)
+            container.rateLimiterQueue.updateRpmLimit(clamped)
+        }
+    }
+
+    private fun observeQuotaAutoResume() {
+        viewModelScope.launch {
+            prefs.preferencesFlow.collect { userPrefs ->
+                container.rateLimiterQueue.updateRpmLimit(userPrefs.geminiRpmLimit)
+            }
+        }
+        viewModelScope.launch {
+            container.rateLimiterQueue.autoResumeEvents.collect {
+                prefs.clearDailyQuotaBlock()
+                resumePausedRetryPdfsIfReady()
+            }
+        }
+        viewModelScope.launch {
+            container.rateLimiterQueue.quotaSnapshot.collectLatest { snap ->
+                val now = System.currentTimeMillis()
+                val targetMs = maxOf(
+                    if (snap.isDailyQuotaExhausted) snap.dailyResetAtMs else 0L,
+                    snap.waitUntilMs
+                )
+                if (targetMs > now) {
+                    delay((targetMs - now + 150L).coerceAtLeast(250L))
+                    container.rateLimiterQueue.checkAndClearExpiredCooldowns()
+                    val refreshed = container.rateLimiterQueue.quotaSnapshot.value
+                    if (!refreshed.isDailyQuotaExhausted && refreshed.waitUntilMs <= System.currentTimeMillis()) {
+                        prefs.clearDailyQuotaBlock()
+                        resumePausedRetryPdfsIfReady()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reconcileGhostProcessingAndAutoResume() {
+        viewModelScope.launch {
+            network.refresh()
+            val initialPrefs = prefs.preferencesFlow.first()
+            container.rateLimiterQueue.updateRpmLimit(initialPrefs.geminiRpmLimit)
+            val now = System.currentTimeMillis()
+            val hasActiveDailyBlock = initialPrefs.dailyQuotaResetAtMs > now
+            if (hasActiveDailyBlock) {
+                container.rateLimiterQueue.restorePersistedDailyBlock(
+                    initialPrefs.dailyQuotaResetAtMs,
+                    initialPrefs.dailyQuotaResetLabel
+                )
+            } else if (initialPrefs.dailyQuotaResetAtMs > 0L) {
+                prefs.clearDailyQuotaBlock()
+            }
+
+            val workActive = PdfIndexingWorkScheduler.isUniqueWorkActive(container.appContext)
+            if (!workActive) {
+                val ghostProcessing = dao.getProcessingPdfsOnce()
+                if (ghostProcessing.isNotEmpty()) {
+                    if (hasActiveDailyBlock) {
+                        val pausedMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${initialPrefs.dailyQuotaResetLabel}."
+                        ghostProcessing.forEach { pdf ->
+                            dao.updatePdf(
+                                pdf.copy(
+                                    status = PdfStatus.PAUSED_RETRY.id,
+                                    statusMessage = pausedMsg,
+                                    lastUpdatedAt = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                        PdfIndexingWorkScheduler.scheduleAutoResumeAt(
+                            context = container.appContext,
+                            resetAtMs = initialPrefs.dailyQuotaResetAtMs
+                        )
+                    } else if (network.isOnline.value) {
+                        val ids = mutableListOf<Long>()
+                        val batches = mutableListOf<Int>()
+                        ghostProcessing.forEach { pdf ->
+                            if (!vault.isPdfCancelled(pdf.id)) {
+                                ids.add(pdf.id)
+                                batches.add(vault.firstPendingAiBatchIndex(pdf))
+                            }
+                        }
+                        if (ids.isNotEmpty()) {
+                            PdfIndexingWorkScheduler.enqueueBatch(
+                                context = container.appContext,
+                                pdfIds = ids.toLongArray(),
+                                startBatches = batches.toIntArray(),
+                                useAiIndexing = true
+                            )
+                            AppDiagnosticLogger.info("PdfRecovery", "Reconciliados ${ids.size} PDF(s) pendientes tras reinicio.")
+                        }
+                    } else {
+                        ghostProcessing.forEach { pdf ->
+                            dao.updatePdf(
+                                pdf.copy(
+                                    status = PdfStatus.PAUSED_RETRY.id,
+                                    statusMessage = "Indexación pausada al cerrarse sin red. Reanudará al reconectar.",
+                                    lastUpdatedAt = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+                if (!hasActiveDailyBlock) {
+                    resumePausedRetryPdfsIfReady()
+                }
+            }
+        }
+    }
+
+    private suspend fun resumePausedRetryPdfsIfReady() {
+        if (!network.isOnline.value) return
+        val now = System.currentTimeMillis()
+        val snapshot = container.rateLimiterQueue.quotaSnapshot.value
+        if (snapshot.isDailyQuotaExhausted && snapshot.dailyResetAtMs > now) return
+        if (snapshot.waitUntilMs > now) return
+        if (PdfIndexingWorkScheduler.isUniqueWorkActive(container.appContext)) return
+
+        val paused = dao.getPausedRetryPdfsOnce()
+        if (paused.isEmpty()) return
+
+        val ids = mutableListOf<Long>()
+        val batches = mutableListOf<Int>()
+        for (pdf in paused) {
+            if (!vault.isPdfCancelled(pdf.id)) {
+                ids.add(pdf.id)
+                batches.add(vault.firstPendingAiBatchIndex(pdf))
+            }
+        }
+        if (ids.isNotEmpty()) {
+            PdfIndexingWorkScheduler.enqueueBatch(
+                context = container.appContext,
+                pdfIds = ids.toLongArray(),
+                startBatches = batches.toIntArray(),
+                useAiIndexing = true
+            )
+            AppDiagnosticLogger.info("PdfAutoResume", "Reanudando automáticamente ${ids.size} PDF(s) en pausa de cuota.")
+        }
+    }
+
+    fun retryFailedBatches(pdf: PdfDocumentEntity) {
+        network.refresh()
+        viewModelScope.launch {
+            val existingItem = _importQueue.value.firstOrNull { it.pdfId == pdf.id }
+            val queueKey = existingItem?.queueKey ?: UUID.randomUUID().toString()
+            if (existingItem != null) {
+                updateQueueItem(queueKey) {
+                    it.copy(
+                        useAiIndexing = true,
+                        status = PdfQueueStatus.QUEUED,
+                        retryAttempt = 0,
+                        statusDetail = "Reintentando lotes fallidos...",
+                        errorMessage = null
+                    )
+                }
+            } else {
+                val newItem = PdfImportQueueItem(
+                    queueKey = queueKey,
+                    fileName = pdf.title,
+                    pdfId = pdf.id,
+                    useAiIndexing = true,
+                    status = PdfQueueStatus.QUEUED,
+                    currentBatch = pdf.completedBatches,
+                    totalBatches = pdf.totalBatches,
+                    statusDetail = "Reintentando lotes fallidos..."
+                )
+                _importQueue.update { it + newItem }
+            }
+            vault.clearCancelledFlag(pdf.id)
+            PdfIndexingWorkScheduler.enqueueRetryFailedBatches(
+                context = container.appContext,
+                pdfId = pdf.id,
+                useAiIndexing = true
+            )
+            showBanner("Reintentando lotes fallidos de \"${pdf.title}\" en segundo plano.")
+        }
+    }
+
     fun retryPausedBatch(pdf: PdfDocumentEntity, useAiIndexing: Boolean = true) {
         network.refresh()
         viewModelScope.launch {
             val resumeBatch = vault.firstPendingAiBatchIndex(pdf)
+            val includeFailed = pdf.status == PdfStatus.ERROR.id
             val existingItem = _importQueue.value.firstOrNull { it.pdfId == pdf.id }
             val queueKey = existingItem?.queueKey ?: UUID.randomUUID().toString()
             if (existingItem != null) {
@@ -735,7 +926,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 context = container.appContext,
                 pdfId = pdf.id,
                 startFromBatch = resumeBatch,
-                useAiIndexing = useAiIndexing
+                useAiIndexing = useAiIndexing,
+                includeFailedBatches = includeFailed
             )
             showBanner("\"${pdf.title}\" reanudado en segundo plano.")
         }
@@ -838,9 +1030,16 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     it.id !in queuedIds &&
                         (it.status == PdfStatus.PAUSED_RETRY.id ||
                             it.status == PdfStatus.ERROR.id ||
+                            it.status == PdfStatus.PARTIAL.id ||
                             it.status == PdfStatus.LOCAL_TEXT_ONLY.id)
                 }
-            pausedDbPdfs.forEach { retryPausedBatch(it, useAiIndexing = true) }
+            pausedDbPdfs.forEach { pdf ->
+                if (pdf.status == PdfStatus.PARTIAL.id) {
+                    retryFailedBatches(pdf)
+                } else {
+                    retryPausedBatch(pdf, useAiIndexing = true)
+                }
+            }
         }
     }
 

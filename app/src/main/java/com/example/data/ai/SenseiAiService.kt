@@ -107,7 +107,10 @@ data class OralWhiteboardAnalysis(
     val missingFromPdfWarning: String? = null
 )
 
-class SenseiAiService(context: Context) {
+class SenseiAiService(
+    context: Context,
+    val rateLimiterQueue: GeminiRateLimiterQueue = GeminiRateLimiterQueue()
+) {
 
     private val appContext = context.applicationContext
 
@@ -251,9 +254,6 @@ class SenseiAiService(context: Context) {
     private val fallbackBatchModel by lazy {
         createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, batchSchema, maxTokens = 8192)
     }
-
-    @Volatile
-    private var batchRateLimitUntilMs: Long = 0L
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
     private val chatModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
@@ -433,6 +433,8 @@ class SenseiAiService(context: Context) {
         val detailTag = AppDiagnosticLogger.describeThrowable(e).take(140)
 
         return when {
+            e is DailyQuotaExhaustedException ->
+                e.message ?: "Cuota diaria de la API agotada. Reanudará automáticamente al restablecerse."
             "default firebaseapp" in fullMsg || "not initialized" in fullMsg || "google-services.json" in fullMsg ->
                 "Firebase no está inicializado en este APK ($detailTag). Falta incluir el archivo real app/google-services.json al compilar en GitHub."
             e is TimeoutCancellationException || e is RequestTimeoutException || "timeout" in fullMsg || "timed out" in fullMsg ->
@@ -454,7 +456,7 @@ class SenseiAiService(context: Context) {
             "503" in fullMsg || "unavailable" in fullMsg || "overloaded" in fullMsg || "high demand" in fullMsg ->
                 "El servicio de IA tiene alta demanda temporal (503). Guardamos el avance logrado; reintenta el lote más tarde."
             "429" in fullMsg || "quota" in fullMsg || "rate limit" in fullMsg || e is QuotaExceededException ->
-                "Se alcanzó el límite temporal de solicitudes. Espera unos segundos y pulsa Reintentar lote."
+                "Se alcanzó el límite temporal de solicitudes (429). La cola reanudará automáticamente tras la espera."
             "network" in fullMsg || "unable to resolve" in fullMsg || "connect" in fullMsg || "unknownhost" in fullMsg ->
                 "Sin conexión estable a internet. Puedes seguir estudiando con el contenido local guardado."
             else ->
@@ -466,41 +468,41 @@ class SenseiAiService(context: Context) {
         primary: GenerativeModel,
         fallback: GenerativeModel,
         operationName: String,
+        priority: GeminiRequestPriority = GeminiRequestPriority.INTERACTIVE,
+        onWaitingStatus: (suspend (String) -> Unit)? = null,
         block: suspend (GenerativeModel) -> T
     ): T {
         ensureFirebaseReady()
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            AppDiagnosticLogger.warn(TAG, "$operationName: modelo primario excedió ${PRIMARY_TIMEOUT_MS}ms; usando fallback", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
-                AppDiagnosticLogger.error(TAG, "$operationName: error no transitorio en modelo primario", e)
+        return rateLimiterQueue.execute(
+            operationName = operationName,
+            priority = priority,
+            onWaitingStatus = onWaitingStatus
+        ) {
+            try {
+                return@execute withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                AppDiagnosticLogger.warn(TAG, "$operationName: modelo primario excedió ${PRIMARY_TIMEOUT_MS}ms; usando fallback", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (GeminiRateLimiterQueue.isDailyQuotaExhausted(e) ||
+                    GeminiRateLimiterQueue.isRateLimitFailure(e) ||
+                    !isTransientAiFailure(e)
+                ) {
+                    throw e
+                }
+                AppDiagnosticLogger.warn(TAG, "$operationName: error transitorio en modelo primario; usando fallback", e)
+            }
+            try {
+                withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppDiagnosticLogger.error(TAG, "$operationName: también falló modelo fallback", e)
                 throw e
             }
-            AppDiagnosticLogger.warn(TAG, "$operationName: error transitorio en modelo primario; usando fallback", e)
         }
-        return try {
-            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            AppDiagnosticLogger.error(TAG, "$operationName: también falló modelo fallback", e)
-            throw e
-        }
-    }
-
-    private fun isRateLimitFailure(e: Throwable): Boolean {
-        if (e is QuotaExceededException) return true
-        val msg = collectFullErrorText(e)
-        return "429" in msg ||
-            "quota" in msg ||
-            "rate limit" in msg ||
-            "resource_exhausted" in msg ||
-            "resource exhausted" in msg
     }
 
     suspend fun indexPdfBatchWithRetry(
@@ -512,24 +514,19 @@ class SenseiAiService(context: Context) {
         extractedText: String,
         samplePageBitmaps: List<Bitmap>,
         topicNames: List<String>,
-        onRetryStatus: suspend (attempt: Int, maxAttempts: Int, delayMs: Long) -> Unit
+        onRetryStatus: suspend (attempt: Int, maxAttempts: Int, message: String) -> Unit
     ): Result<BatchAiResult> {
-        val maxRetries = 4
+        val maxBatchAttempts = 3
         var lastError: Throwable? = null
         val sanitizedText = extractedText
             .filter { ch -> ch == '\n' || ch == '\r' || ch == '\t' || (ch.code >= 0x20 && !Character.isSurrogate(ch)) }
             .trim()
 
-        for (attempt in 0..maxRetries) {
+        for (attempt in 1..maxBatchAttempts) {
             try {
-                val activeCooldownMs = batchRateLimitUntilMs - System.currentTimeMillis()
-                if (activeCooldownMs > 0L) {
-                    delay(activeCooldownMs.coerceAtMost(35_000L))
-                }
-
                 AppDiagnosticLogger.info(
                     TAG,
-                    "Iniciando análisis Flash-Lite lote ${batchIndex + 1}/$totalBatches de '$pdfTitle' (págs $startPage-$endPage, texto=${sanitizedText.length} chars, bitmaps=${samplePageBitmaps.size}, intento=${attempt + 1}/${maxRetries + 1})"
+                    "Iniciando análisis Flash-Lite lote ${batchIndex + 1}/$totalBatches de '$pdfTitle' (págs $startPage-$endPage, texto=${sanitizedText.length} chars, bitmaps=${samplePageBitmaps.size}, intento=$attempt/$maxBatchAttempts)"
                 )
                 val promptContent: Content = content {
                     text(
@@ -554,7 +551,11 @@ class SenseiAiService(context: Context) {
                 val jsonString = runWithFallback(
                     primary = primaryBatchModel,
                     fallback = fallbackBatchModel,
-                    operationName = "Batch ${batchIndex + 1}/$totalBatches"
+                    operationName = "Batch ${batchIndex + 1}/$totalBatches",
+                    priority = GeminiRequestPriority.BACKGROUND,
+                    onWaitingStatus = { waitMsg ->
+                        onRetryStatus(attempt, maxBatchAttempts, waitMsg)
+                    }
                 ) { model ->
                     val sb = StringBuilder()
                     model.generateContentStream(promptContent).collect { chunk ->
@@ -576,35 +577,27 @@ class SenseiAiService(context: Context) {
                 return Result.success(parsed)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: DailyQuotaExhaustedException) {
+                return Result.failure(e)
             } catch (e: Exception) {
                 lastError = e
                 AppDiagnosticLogger.error(
                     TAG,
-                    "Fallo lote ${batchIndex + 1}/$totalBatches (intento ${attempt + 1})",
+                    "Fallo lote ${batchIndex + 1}/$totalBatches (intento $attempt/$maxBatchAttempts)",
                     e
                 )
-                if (!isTransientAiFailure(e) || attempt >= maxRetries) {
+                if (!isTransientAiFailure(e) || attempt >= maxBatchAttempts) {
                     break
                 }
-                val rateLimited = isRateLimitFailure(e)
-                val baseDelay = if (rateLimited) {
-                    3_500L * (1L shl attempt)
-                } else {
-                    1_800L * (1L shl attempt)
-                }
-                val jitter = if (rateLimited) {
-                    kotlin.random.Random.nextLong(400L, 1_600L)
-                } else {
-                    kotlin.random.Random.nextLong(150L, 650L)
-                }
-                val waitMs = (baseDelay + jitter).coerceAtMost(35_000L)
-                if (rateLimited) {
-                    val cooldownUntil = System.currentTimeMillis() + waitMs
-                    if (cooldownUntil > batchRateLimitUntilMs) {
-                        batchRateLimitUntilMs = cooldownUntil
-                    }
-                }
-                onRetryStatus(attempt + 1, maxRetries, waitMs)
+                val baseDelay = 1_800L * (1L shl (attempt - 1))
+                val jitter = kotlin.random.Random.nextLong(200L, 700L)
+                val waitMs = (baseDelay + jitter).coerceAtMost(GeminiRateLimiterQueue.MAX_BACKOFF_MS)
+                val waitSec = ((waitMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                onRetryStatus(
+                    attempt,
+                    maxBatchAttempts,
+                    "Reintento $attempt/$maxBatchAttempts en lote ${batchIndex + 1}/$totalBatches en $waitSec s..."
+                )
                 delay(waitMs)
             }
         }
@@ -1106,12 +1099,17 @@ class SenseiAiService(context: Context) {
     suspend fun generateDiagramImage(conceptTitle: String, conceptSummary: String): Result<Bitmap> {
         return try {
             ensureFirebaseReady()
-            val bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
-                val prompt = "Clean high-contrast educational infographic diagram on dark navy background (#0F172A) with cyan (#38BDF8) and gold (#F59E0B) nodes explaining: $conceptTitle. Core idea: $conceptSummary. Crisp minimal arrows, structured visual hierarchy, modern technical textbook illustration."
-                val response = imageModel.generateContent(prompt)
-                response.candidates.firstOrNull()
-                    ?.content?.parts?.filterIsInstance<ImagePart>()
-                    ?.firstOrNull()?.image
+            val bitmap = rateLimiterQueue.execute(
+                operationName = "Diagrama IA",
+                priority = GeminiRequestPriority.INTERACTIVE
+            ) {
+                withTimeout(IMAGE_TIMEOUT_MS) {
+                    val prompt = "Clean high-contrast educational infographic diagram on dark navy background (#0F172A) with cyan (#38BDF8) and gold (#F59E0B) nodes explaining: $conceptTitle. Core idea: $conceptSummary. Crisp minimal arrows, structured visual hierarchy, modern technical textbook illustration."
+                    val response = imageModel.generateContent(prompt)
+                    response.candidates.firstOrNull()
+                        ?.content?.parts?.filterIsInstance<ImagePart>()
+                        ?.firstOrNull()?.image
+                }
             }
             if (bitmap != null) {
                 Result.success(bitmap)

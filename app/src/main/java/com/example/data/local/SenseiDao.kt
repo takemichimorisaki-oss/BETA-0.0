@@ -8,6 +8,11 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+data class PdfFailedBatchCount(
+    val pdfId: Long,
+    val failedCount: Int
+)
+
 @Dao
 interface SenseiDao {
     // --- Topics ---
@@ -59,6 +64,12 @@ interface SenseiDao {
     @Query("DELETE FROM pdf_documents WHERE id = :pdfId")
     suspend fun deletePdf(pdfId: Long)
 
+    @Query("SELECT * FROM pdf_documents WHERE status = 'PROCESSING'")
+    suspend fun getProcessingPdfsOnce(): List<PdfDocumentEntity>
+
+    @Query("SELECT * FROM pdf_documents WHERE status = 'PAUSED_RETRY'")
+    suspend fun getPausedRetryPdfsOnce(): List<PdfDocumentEntity>
+
     // --- PDF <-> Topic CrossRefs ---
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPdfTopicCrossRef(ref: PdfTopicCrossRef)
@@ -95,6 +106,15 @@ interface SenseiDao {
 
     @Query("DELETE FROM pdf_chunks WHERE pdfId = :pdfId AND batchIndex = :batchIndex")
     suspend fun deleteChunksForBatch(pdfId: Long, batchIndex: Int)
+
+    @Query("SELECT pdfId, COUNT(*) AS failedCount FROM pdf_chunks WHERE batchStatus = 'FAILED' GROUP BY pdfId")
+    fun observeFailedChunkCountsByPdf(): Flow<List<PdfFailedBatchCount>>
+
+    @Query("SELECT * FROM pdf_chunks WHERE pdfId = :pdfId AND batchStatus = 'FAILED' ORDER BY batchIndex ASC")
+    suspend fun getFailedChunksForPdf(pdfId: Long): List<PdfChunkEntity>
+
+    @Query("UPDATE pdf_chunks SET batchStatus = 'PENDING', failedAttempts = 0, lastErrorMessage = '' WHERE pdfId = :pdfId AND batchStatus = 'FAILED'")
+    suspend fun resetFailedChunksForPdf(pdfId: Long)
 
     // --- Study Questions (Spaced Repetition + Error Rate Priority) ---
     @Query("SELECT * FROM study_questions ORDER BY id DESC")

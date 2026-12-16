@@ -145,6 +145,8 @@ private fun SenseiPinguiApp(
     val penguinState by viewModel.penguinState.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
     val activeProgress by viewModel.activeBatchProgress.collectAsStateWithLifecycle()
+    val quotaSnapshot by viewModel.quotaSnapshot.collectAsStateWithLifecycle()
+    val failedBatchCountsByPdf by viewModel.failedBatchCountsByPdf.collectAsStateWithLifecycle()
     val importQueue by viewModel.importQueue.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val studyState by viewModel.studyState.collectAsStateWithLifecycle()
@@ -380,6 +382,9 @@ private fun SenseiPinguiApp(
                                 onClosePdfViewer = viewModel::closePdfViewer,
                                 onOpenNewTopicDialog = { showNewTopicDialog = true },
                                 onOpenDiagnosticLogs = { showDiagnosticLogsDialog = true },
+                                quotaSnapshot = quotaSnapshot,
+                                failedBatchCountsByPdf = failedBatchCountsByPdf,
+                                onRetryFailedBatches = viewModel::retryFailedBatches,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -463,6 +468,7 @@ private fun SenseiPinguiApp(
                                 onOpenPaletteSheet = { showColorPaletteSheet = true },
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
                                 onOpenDiagnosticLogs = { showDiagnosticLogsDialog = true },
+                                onSetGeminiRpmLimit = viewModel::setGeminiRpmLimit,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Topic
 import androidx.compose.material.icons.filled.UploadFile
@@ -56,7 +57,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.ai.GeminiQuotaSnapshot
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfWithTopics
 import com.example.data.local.TopicEntity
@@ -89,6 +93,7 @@ import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.libraryPenguinDrawableRes
 import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.theme.LocalSenseiSemanticColors
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,6 +117,9 @@ fun PdfVaultScreen(
     onClosePdfViewer: () -> Unit,
     onOpenNewTopicDialog: () -> Unit,
     onOpenDiagnosticLogs: () -> Unit,
+    quotaSnapshot: GeminiQuotaSnapshot = GeminiQuotaSnapshot(),
+    failedBatchCountsByPdf: Map<Long, Int> = emptyMap(),
+    onRetryFailedBatches: (PdfDocumentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -240,6 +248,22 @@ fun PdfVaultScreen(
         PdfIndexingWorkScheduler.isIgnoringBatteryOptimizations(context)
     }
 
+    var quotaClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(
+        quotaSnapshot.waitUntilMs,
+        quotaSnapshot.dailyResetAtMs,
+        quotaSnapshot.isDailyQuotaExhausted
+    ) {
+        quotaClockMs = System.currentTimeMillis()
+        while (
+            quotaSnapshot.waitUntilMs > quotaClockMs ||
+            (quotaSnapshot.isDailyQuotaExhausted && quotaSnapshot.dailyResetAtMs > quotaClockMs)
+        ) {
+            delay(1_000L)
+            quotaClockMs = System.currentTimeMillis()
+        }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -317,6 +341,62 @@ fun PdfVaultScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Gemini Quota & RPM Telemetry Card
+        item {
+            val waitSeconds = quotaSnapshot.remainingWaitSeconds(quotaClockMs)
+            val isDailyWait = quotaSnapshot.isDailyQuotaExhausted && quotaSnapshot.dailyResetAtMs > quotaClockMs
+            val statusBanner = quotaSnapshot.readableWaitStatus(quotaClockMs)
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = when {
+                        isDailyWait -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                        waitSeconds > 0 -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("library_quota_status_card")
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Speed,
+                                contentDescription = "Uso de cuota Gemini",
+                                tint = if (isDailyWait) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Uso API: ${quotaSnapshot.requestsUsedLastMinute} / ${quotaSnapshot.rpmLimit} RPM",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isDailyWait) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Text(
+                            text = "Concurrencia ${quotaSnapshot.effectiveConcurrency}/2" +
+                                if (quotaSnapshot.queuedRequests > 0) " • ${quotaSnapshot.queuedRequests} en cola" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDailyWait) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (statusBanner.isNotBlank()) {
+                        Text(
+                            text = statusBanner,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isDailyWait) MaterialTheme.colorScheme.onErrorContainer else semantics.gold,
+                            modifier = Modifier.testTag("library_quota_countdown_text")
+                        )
+                    }
                 }
             }
         }
@@ -548,6 +628,17 @@ fun PdfVaultScreen(
                                     Text("Leer local")
                                 }
                             }
+                            val failedBatchesCount = failedBatchCountsByPdf[pdf.id] ?: 0
+                            if (failedBatchesCount > 0) {
+                                Button(
+                                    onClick = { onRetryFailedBatches(pdf) },
+                                    modifier = Modifier.testTag("retry_failed_batches_${pdf.id}")
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Reintentar lotes fallidos ($failedBatchesCount)")
+                                }
+                            }
                             if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR) {
                                 Button(
                                     onClick = { onRetryBatch(pdf, true) },
@@ -557,6 +648,8 @@ fun PdfVaultScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Reintentar")
                                 }
+                            }
+                            if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR || failedBatchesCount > 0) {
                                 OutlinedButton(
                                     onClick = onOpenDiagnosticLogs,
                                     modifier = Modifier.testTag("view_logs_${pdf.id}")

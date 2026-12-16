@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.ai.GeminiRateLimiterQueue
 import com.example.data.notifications.ExamReminderScheduler
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
@@ -45,7 +46,10 @@ data class UserStudyPreferences(
     val examDateMillis: Long? = null,
     val examTitle: String = "Próximo examen",
     val dailyStudyMinutes: Int = 45,
-    val completedPlanDays: Set<String> = emptySet()
+    val completedPlanDays: Set<String> = emptySet(),
+    val geminiRpmLimit: Int = GeminiRateLimiterQueue.DEFAULT_RPM,
+    val dailyQuotaResetAtMs: Long = 0L,
+    val dailyQuotaResetLabel: String = ""
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -107,6 +111,11 @@ class PreferencesRepository(private val context: Context) {
         val EXAM_TITLE = stringPreferencesKey("exam_title")
         val DAILY_STUDY_MINUTES = intPreferencesKey("daily_study_minutes")
         val COMPLETED_PLAN_DAYS = stringSetPreferencesKey("completed_plan_days")
+
+        // Gemini Quota Control
+        val GEMINI_RPM_LIMIT = intPreferencesKey("gemini_rpm_limit")
+        val DAILY_QUOTA_RESET_AT_MS = longPreferencesKey("daily_quota_reset_at_ms")
+        val DAILY_QUOTA_RESET_LABEL = stringPreferencesKey("daily_quota_reset_label")
     }
 
     val preferencesFlow: Flow<UserStudyPreferences> = context.senseiDataStore.data.map { prefs ->
@@ -123,7 +132,11 @@ class PreferencesRepository(private val context: Context) {
             examDateMillis = prefs[Keys.EXAM_DATE_MILLIS]?.takeIf { it > 0L },
             examTitle = prefs[Keys.EXAM_TITLE] ?: "Próximo examen",
             dailyStudyMinutes = (prefs[Keys.DAILY_STUDY_MINUTES] ?: 45).coerceIn(15, 180),
-            completedPlanDays = prefs[Keys.COMPLETED_PLAN_DAYS] ?: emptySet()
+            completedPlanDays = prefs[Keys.COMPLETED_PLAN_DAYS] ?: emptySet(),
+            geminiRpmLimit = (prefs[Keys.GEMINI_RPM_LIMIT] ?: GeminiRateLimiterQueue.DEFAULT_RPM)
+                .coerceIn(GeminiRateLimiterQueue.MIN_RPM, GeminiRateLimiterQueue.MAX_RPM),
+            dailyQuotaResetAtMs = prefs[Keys.DAILY_QUOTA_RESET_AT_MS] ?: 0L,
+            dailyQuotaResetLabel = prefs[Keys.DAILY_QUOTA_RESET_LABEL] ?: ""
         )
     }
 
@@ -294,6 +307,26 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setDailyStudyMinutes(minutes: Int) {
         context.senseiDataStore.edit {
             it[Keys.DAILY_STUDY_MINUTES] = minutes.coerceIn(15, 180)
+        }
+    }
+
+    suspend fun setGeminiRpmLimit(rpm: Int) {
+        context.senseiDataStore.edit {
+            it[Keys.GEMINI_RPM_LIMIT] = rpm.coerceIn(GeminiRateLimiterQueue.MIN_RPM, GeminiRateLimiterQueue.MAX_RPM)
+        }
+    }
+
+    suspend fun setDailyQuotaBlock(resetAtMs: Long, resetLabel: String) {
+        context.senseiDataStore.edit { prefs ->
+            prefs[Keys.DAILY_QUOTA_RESET_AT_MS] = resetAtMs.coerceAtLeast(0L)
+            prefs[Keys.DAILY_QUOTA_RESET_LABEL] = resetLabel
+        }
+    }
+
+    suspend fun clearDailyQuotaBlock() {
+        context.senseiDataStore.edit { prefs ->
+            prefs.remove(Keys.DAILY_QUOTA_RESET_AT_MS)
+            prefs.remove(Keys.DAILY_QUOTA_RESET_LABEL)
         }
     }
 

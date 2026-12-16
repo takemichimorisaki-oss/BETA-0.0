@@ -27,9 +27,13 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.util.AppDiagnosticLogger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 class PdfIndexingWorker(
     appContext: Context,
@@ -40,11 +44,39 @@ class PdfIndexingWorker(
     private var lastNotificationUpdateMs: Long = 0L
 
     override suspend fun doWork(): Result {
-        val pdfIds = inputData.getLongArray(KEY_PDF_IDS) ?: longArrayOf()
-        val startBatches = inputData.getIntArray(KEY_START_BATCHES) ?: IntArray(pdfIds.size)
+        val autoResumePaused = inputData.getBoolean(KEY_AUTO_RESUME_PAUSED, false)
+        val inputPdfIds = inputData.getLongArray(KEY_PDF_IDS) ?: longArrayOf()
+        val inputStartBatches = inputData.getIntArray(KEY_START_BATCHES) ?: IntArray(inputPdfIds.size)
         val useAiIndexing = inputData.getBoolean(KEY_USE_AI, true)
+        val includeFailedBatches = inputData.getBoolean(KEY_INCLUDE_FAILED_BATCHES, false)
+        val onlyFailedBatches = inputData.getBoolean(KEY_ONLY_FAILED_BATCHES, false)
 
-        if (pdfIds.isEmpty()) {
+        val container = AppContainer.getInstance(applicationContext)
+        container.networkMonitor.refresh()
+        val userPrefs = container.preferences.preferencesFlow.first()
+        container.rateLimiterQueue.updateRpmLimit(userPrefs.geminiRpmLimit)
+        if (autoResumePaused) {
+            container.rateLimiterQueue.clearDailyQuotaBlockAndNotify()
+            container.preferences.clearDailyQuotaBlock()
+        } else if (userPrefs.dailyQuotaResetAtMs > System.currentTimeMillis()) {
+            container.rateLimiterQueue.restorePersistedDailyBlock(
+                userPrefs.dailyQuotaResetAtMs,
+                userPrefs.dailyQuotaResetLabel
+            )
+        }
+
+        val targetPairs: List<Pair<Long, Int>> = if (autoResumePaused) {
+            val pausedPdfs = container.dao.getPausedRetryPdfsOnce()
+            pausedPdfs.map { pdf ->
+                pdf.id to container.pdfVault.firstPendingAiBatchIndex(pdf)
+            }
+        } else {
+            inputPdfIds.indices.map { idx ->
+                inputPdfIds[idx] to inputStartBatches.getOrElse(idx) { 0 }
+            }
+        }
+
+        if (targetPairs.isEmpty()) {
             return Result.success()
         }
 
@@ -52,15 +84,12 @@ class PdfIndexingWorker(
         setForeground(
             createForegroundInfo(
                 title = "Indexando biblioteca en segundo plano",
-                text = "Preparando ${pdfIds.size} documento(s)...",
+                text = "Preparando ${targetPairs.size} documento(s)...",
                 currentProgress = 0,
                 maxProgress = 100,
                 indeterminate = true
             )
         )
-
-        val container = AppContainer.getInstance(applicationContext)
-        container.networkMonitor.refresh()
 
         var completedPdfs = 0
         var localOnlyPdfs = 0
@@ -68,20 +97,19 @@ class PdfIndexingWorker(
         var lastOutcomeMessage = ""
 
         try {
-            for (index in pdfIds.indices) {
+            for (index in targetPairs.indices) {
                 currentCoroutineContext().ensureActive()
                 if (isStopped) break
 
-                val pdfId = pdfIds[index]
-                val startBatch = startBatches.getOrElse(index) { 0 }
+                val (pdfId, startBatch) = targetPairs[index]
                 val pdf = container.dao.getPdfById(pdfId) ?: continue
                 if (container.pdfVault.isPdfCancelled(pdfId)) {
                     container.pdfVault.clearCancelledFlag(pdfId)
                     continue
                 }
 
-                val docHeader = if (pdfIds.size > 1) {
-                    "PDF ${index + 1}/${pdfIds.size}: ${pdf.title}"
+                val docHeader = if (targetPairs.size > 1) {
+                    "PDF ${index + 1}/${targetPairs.size}: ${pdf.title}"
                 } else {
                     pdf.title
                 }
@@ -110,6 +138,8 @@ class PdfIndexingWorker(
                     startFromBatch = startBatch,
                     useAiIndexing = useAiIndexing,
                     isOnline = container.networkMonitor.isOnline.value,
+                    includeFailedBatches = includeFailedBatches,
+                    onlyFailedBatches = onlyFailedBatches,
                     onProgress = { progress ->
                         val now = System.currentTimeMillis()
                         if (now - lastNotificationUpdateMs >= 450L || progress.currentBatch >= progress.totalBatches) {
@@ -144,12 +174,43 @@ class PdfIndexingWorker(
                 when (runResult.outcome) {
                     PdfBatchOutcome.COMPLETED -> completedPdfs++
                     PdfBatchOutcome.LOCAL_ONLY -> localOnlyPdfs++
-                    PdfBatchOutcome.PAUSED, PdfBatchOutcome.ERROR -> pausedOrFailedPdfs++
+                    PdfBatchOutcome.PARTIAL_WITH_ERRORS,
+                    PdfBatchOutcome.PAUSED,
+                    PdfBatchOutcome.ERROR -> pausedOrFailedPdfs++
+                    PdfBatchOutcome.DAILY_QUOTA_EXHAUSTED -> {
+                        pausedOrFailedPdfs++
+                        container.preferences.setDailyQuotaBlock(
+                            resetAtMs = runResult.dailyResetAtMs,
+                            resetLabel = runResult.dailyResetLabel
+                        )
+                        val pausedRemainingMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${runResult.dailyResetLabel}."
+                        for (remIndex in (index + 1) until targetPairs.size) {
+                            val remId = targetPairs[remIndex].first
+                            val remPdf = container.dao.getPdfById(remId) ?: continue
+                            if (remPdf.status != com.example.model.PdfStatus.INDEXED.id) {
+                                container.dao.updatePdf(
+                                    remPdf.copy(
+                                        status = com.example.model.PdfStatus.PAUSED_RETRY.id,
+                                        statusMessage = pausedRemainingMsg,
+                                        lastUpdatedAt = System.currentTimeMillis()
+                                    )
+                                )
+                                pausedOrFailedPdfs++
+                            }
+                        }
+                        if (runResult.dailyResetAtMs > 0L) {
+                            PdfIndexingWorkScheduler.scheduleAutoResumeAt(
+                                context = applicationContext,
+                                resetAtMs = runResult.dailyResetAtMs
+                            )
+                        }
+                        break
+                    }
                 }
             }
 
             postCompletionNotification(
-                totalPdfs = pdfIds.size,
+                totalPdfs = targetPairs.size,
                 completedPdfs = completedPdfs,
                 localOnlyPdfs = localOnlyPdfs,
                 pausedOrFailedPdfs = pausedOrFailedPdfs,
@@ -256,6 +317,7 @@ class PdfIndexingWorker(
     companion object {
         private const val TAG = "PdfIndexingWorker"
         const val UNIQUE_WORK_NAME = "sensei_pdf_batch_indexing"
+        const val AUTO_RESUME_WORK_NAME = "sensei_pdf_daily_auto_resume"
         const val CHANNEL_ID = "pdf_indexing_progress"
         const val FOREGROUND_NOTIFICATION_ID = 9401
         const val SUMMARY_NOTIFICATION_ID = 9402
@@ -263,6 +325,9 @@ class PdfIndexingWorker(
         const val KEY_PDF_IDS = "pdf_ids"
         const val KEY_START_BATCHES = "start_batches"
         const val KEY_USE_AI = "use_ai"
+        const val KEY_INCLUDE_FAILED_BATCHES = "include_failed_batches"
+        const val KEY_ONLY_FAILED_BATCHES = "only_failed_batches"
+        const val KEY_AUTO_RESUME_PAUSED = "auto_resume_paused"
         const val KEY_ACTIVE_PDF_ID = "active_pdf_id"
         const val KEY_ACTIVE_TITLE = "active_title"
         const val KEY_CURRENT_BATCH = "current_batch"
@@ -299,7 +364,8 @@ object PdfIndexingWorkScheduler {
         context: Context,
         pdfIds: LongArray,
         startBatches: IntArray,
-        useAiIndexing: Boolean
+        useAiIndexing: Boolean,
+        includeFailedBatches: Boolean = false
     ) {
         if (pdfIds.isEmpty()) return
         val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
@@ -307,7 +373,8 @@ object PdfIndexingWorkScheduler {
                 workDataOf(
                     PdfIndexingWorker.KEY_PDF_IDS to pdfIds,
                     PdfIndexingWorker.KEY_START_BATCHES to startBatches,
-                    PdfIndexingWorker.KEY_USE_AI to useAiIndexing
+                    PdfIndexingWorker.KEY_USE_AI to useAiIndexing,
+                    PdfIndexingWorker.KEY_INCLUDE_FAILED_BATCHES to includeFailedBatches
                 )
             )
             .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)
@@ -325,24 +392,90 @@ object PdfIndexingWorkScheduler {
         context: Context,
         pdfId: Long,
         startFromBatch: Int,
-        useAiIndexing: Boolean
+        useAiIndexing: Boolean,
+        includeFailedBatches: Boolean = false
     ) {
         enqueueBatch(
             context = context,
             pdfIds = longArrayOf(pdfId),
             startBatches = intArrayOf(startFromBatch),
-            useAiIndexing = useAiIndexing
+            useAiIndexing = useAiIndexing,
+            includeFailedBatches = includeFailedBatches
         )
     }
 
-    fun cancelAll(context: Context) {
+    fun enqueueRetryFailedBatches(
+        context: Context,
+        pdfId: Long,
+        useAiIndexing: Boolean = true
+    ) {
+        val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
+            .setInputData(
+                workDataOf(
+                    PdfIndexingWorker.KEY_PDF_IDS to longArrayOf(pdfId),
+                    PdfIndexingWorker.KEY_START_BATCHES to intArrayOf(0),
+                    PdfIndexingWorker.KEY_USE_AI to useAiIndexing,
+                    PdfIndexingWorker.KEY_INCLUDE_FAILED_BATCHES to true,
+                    PdfIndexingWorker.KEY_ONLY_FAILED_BATCHES to true
+                )
+            )
+            .addTag(PdfIndexingWorker.UNIQUE_WORK_NAME)
+            .build()
+
         WorkManager.getInstance(context.applicationContext)
-            .cancelUniqueWork(PdfIndexingWorker.UNIQUE_WORK_NAME)
+            .enqueueUniqueWork(
+                PdfIndexingWorker.UNIQUE_WORK_NAME,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                request
+            )
+    }
+
+    fun scheduleAutoResumeAt(
+        context: Context,
+        resetAtMs: Long
+    ) {
+        val delayMs = (resetAtMs - System.currentTimeMillis()).coerceAtLeast(15_000L)
+        val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
+            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .setInputData(
+                workDataOf(
+                    PdfIndexingWorker.KEY_AUTO_RESUME_PAUSED to true,
+                    PdfIndexingWorker.KEY_USE_AI to true
+                )
+            )
+            .addTag(PdfIndexingWorker.AUTO_RESUME_WORK_NAME)
+            .build()
+
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(
+                PdfIndexingWorker.AUTO_RESUME_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
+                request
+            )
+    }
+
+    fun cancelAll(context: Context) {
+        val wm = WorkManager.getInstance(context.applicationContext)
+        wm.cancelUniqueWork(PdfIndexingWorker.UNIQUE_WORK_NAME)
+        wm.cancelUniqueWork(PdfIndexingWorker.AUTO_RESUME_WORK_NAME)
     }
 
     fun observeWorkInfos(context: Context): Flow<List<WorkInfo>> {
         return WorkManager.getInstance(context.applicationContext)
             .getWorkInfosForUniqueWorkFlow(PdfIndexingWorker.UNIQUE_WORK_NAME)
+    }
+
+    suspend fun isUniqueWorkActive(context: Context): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            val mainActive = wm.getWorkInfosForUniqueWork(PdfIndexingWorker.UNIQUE_WORK_NAME)
+                .get()
+                .any { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+            val autoActive = wm.getWorkInfosForUniqueWork(PdfIndexingWorker.AUTO_RESUME_WORK_NAME)
+                .get()
+                .any { it.state == WorkInfo.State.RUNNING }
+            mainActive || autoActive
+        }.getOrDefault(false)
     }
 
     fun hasNotificationPermission(context: Context): Boolean {

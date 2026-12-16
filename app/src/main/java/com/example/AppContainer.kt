@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import com.example.data.ai.GeminiRateLimiterQueue
 import com.example.data.ai.LiveOralExamManager
 import com.example.data.ai.SenseiAiService
 import com.example.data.audio.PenguinSoundManager
@@ -19,7 +20,8 @@ class AppContainer(context: Context) {
     val dao: SenseiDao by lazy { database.senseiDao() }
     val preferences: PreferencesRepository by lazy { PreferencesRepository(appContext) }
     val networkMonitor: NetworkMonitor by lazy { NetworkMonitor(appContext) }
-    val aiService: SenseiAiService by lazy { SenseiAiService(appContext) }
+    val rateLimiterQueue: GeminiRateLimiterQueue by lazy { GeminiRateLimiterQueue() }
+    val aiService: SenseiAiService by lazy { SenseiAiService(appContext, rateLimiterQueue) }
     val liveOralExamManager: LiveOralExamManager by lazy { LiveOralExamManager(appContext, aiService) }
     val pdfVault: PdfVaultManager by lazy { PdfVaultManager(appContext, dao, aiService) }
     val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext) }
