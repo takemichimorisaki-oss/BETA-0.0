@@ -864,10 +864,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 container.rateLimiterQueue.updateRpmLimit(userPrefs.geminiRpmLimit)
             }
         }
+        // Reanudación automática con IA deshabilitada; solo se limpian bloqueos vencidos localmente.
         viewModelScope.launch {
             container.rateLimiterQueue.autoResumeEvents.collect {
                 prefs.clearDailyQuotaBlock()
-                resumePausedRetryPdfsIfReady()
             }
         }
         viewModelScope.launch {
@@ -883,7 +883,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     val refreshed = container.rateLimiterQueue.quotaSnapshot.value
                     if (!refreshed.isDailyQuotaExhausted && refreshed.waitUntilMs <= System.currentTimeMillis()) {
                         prefs.clearDailyQuotaBlock()
-                        resumePausedRetryPdfsIfReady()
                     }
                 }
             }
@@ -906,90 +905,31 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 prefs.clearDailyQuotaBlock()
             }
 
+            // Cancelar cualquier reanudación automática previa con IA.
+            PdfIndexingWorkScheduler.scheduleAutoResumeAt(container.appContext, 0L)
+
             val workActive = PdfIndexingWorkScheduler.isUniqueWorkActive(container.appContext)
             if (!workActive) {
                 val ghostProcessing = dao.getProcessingPdfsOnce()
                 if (ghostProcessing.isNotEmpty()) {
-                    if (hasActiveDailyBlock) {
-                        val pausedMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${initialPrefs.dailyQuotaResetLabel}."
-                        ghostProcessing.forEach { pdf ->
-                            dao.updatePdf(
-                                pdf.copy(
-                                    status = PdfStatus.PAUSED_RETRY.id,
-                                    statusMessage = pausedMsg,
-                                    lastUpdatedAt = System.currentTimeMillis()
-                                )
+                    ghostProcessing.forEach { pdf ->
+                        val localStatus = if (pdf.completedBatches > 0) PdfStatus.LOCAL_TEXT_ONLY.id else PdfStatus.PAUSED_RETRY.id
+                        dao.updatePdf(
+                            pdf.copy(
+                                status = localStatus,
+                                statusMessage = "Disponible localmente (sin reanudación automática con IA).",
+                                lastUpdatedAt = System.currentTimeMillis()
                             )
-                        }
-                        PdfIndexingWorkScheduler.scheduleAutoResumeAt(
-                            context = container.appContext,
-                            resetAtMs = initialPrefs.dailyQuotaResetAtMs
                         )
-                    } else if (network.isOnline.value) {
-                        val ids = mutableListOf<Long>()
-                        val batches = mutableListOf<Int>()
-                        ghostProcessing.forEach { pdf ->
-                            if (!vault.isPdfCancelled(pdf.id)) {
-                                ids.add(pdf.id)
-                                batches.add(vault.firstPendingAiBatchIndex(pdf))
-                            }
-                        }
-                        if (ids.isNotEmpty()) {
-                            PdfIndexingWorkScheduler.enqueueBatch(
-                                context = container.appContext,
-                                pdfIds = ids.toLongArray(),
-                                startBatches = batches.toIntArray(),
-                                useAiIndexing = true
-                            )
-                            AppDiagnosticLogger.info("PdfRecovery", "Reconciliados ${ids.size} PDF(s) pendientes tras reinicio.")
-                        }
-                    } else {
-                        ghostProcessing.forEach { pdf ->
-                            dao.updatePdf(
-                                pdf.copy(
-                                    status = PdfStatus.PAUSED_RETRY.id,
-                                    statusMessage = "Indexación pausada al cerrarse sin red. Reanudará al reconectar.",
-                                    lastUpdatedAt = System.currentTimeMillis()
-                                )
-                            )
-                        }
                     }
-                }
-                if (!hasActiveDailyBlock) {
-                    resumePausedRetryPdfsIfReady()
+                    AppDiagnosticLogger.info("PdfRecovery", "Restaurados ${ghostProcessing.size} PDF(s) interrumpidos a estado local sin consumir IA.")
                 }
             }
         }
     }
 
     private suspend fun resumePausedRetryPdfsIfReady() {
-        if (!network.isOnline.value) return
-        val now = System.currentTimeMillis()
-        val snapshot = container.rateLimiterQueue.quotaSnapshot.value
-        if (snapshot.isDailyQuotaExhausted && snapshot.dailyResetAtMs > now) return
-        if (snapshot.waitUntilMs > now) return
-        if (PdfIndexingWorkScheduler.isUniqueWorkActive(container.appContext)) return
-
-        val paused = dao.getPausedRetryPdfsOnce()
-        if (paused.isEmpty()) return
-
-        val ids = mutableListOf<Long>()
-        val batches = mutableListOf<Int>()
-        for (pdf in paused) {
-            if (!vault.isPdfCancelled(pdf.id)) {
-                ids.add(pdf.id)
-                batches.add(vault.firstPendingAiBatchIndex(pdf))
-            }
-        }
-        if (ids.isNotEmpty()) {
-            PdfIndexingWorkScheduler.enqueueBatch(
-                context = container.appContext,
-                pdfIds = ids.toLongArray(),
-                startBatches = batches.toIntArray(),
-                useAiIndexing = true
-            )
-            AppDiagnosticLogger.info("PdfAutoResume", "Reanudando automáticamente ${ids.size} PDF(s) en pausa de cuota.")
-        }
+        // Reanudación automática con IA deshabilitada por solicitud del usuario.
     }
 
     fun retryFailedBatches(pdf: PdfDocumentEntity) {
@@ -1489,10 +1429,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val topicLabel = topicNames.joinToString(", ").ifBlank { "tus temas" }
         val text = when (personality) {
             AiPersonality.STRICT_DRILL -> if (hasPdfs) {
-                if (profanityIntensity >= 2) {
-                    "Soy Toshiro. Ya tengo tus PDFs de $topicLabel frente a mí. Aquí no vengo a perder el tiempo ni a solapar flojeras: dime qué no entiendes o qué quieres demostrar, y prepárate porque si dices una tontería te lo voy a señalar sin filtro antes de explicártelo bien."
-                } else {
-                    "Soy Toshiro. Tengo tus PDFs de $topicLabel listos. Pregunta con seriedad o pon a prueba tu respuesta; si fallas, te lo señalaré de inmediato y luego te daré la explicación exacta."
+                when (profanityIntensity.coerceIn(1, 3)) {
+                    3 -> "Soy Toshiro (Nivel 3 sin filtro). Ya tengo tus PDFs de $topicLabel frente a mí. Aquí no vengo a perder el tiempo ni a solapar pendejadas: dime qué no entiendes o qué quieres demostrar, y prepárate porque si dices una mierda te lo voy a decir sin filtro antes de explicártelo al detalle."
+                    2 -> "Soy Toshiro (Nivel 2). Tengo tus PDFs de $topicLabel listos. Pregunta en serio; si contestas tonterías te voy a corregir duro y sin rodeos antes de explicártelo bien."
+                    else -> "Soy Toshiro (Nivel 1). Tengo tus PDFs de $topicLabel listos. Pregunta con seriedad o pon a prueba tu respuesta; si fallas, te lo señalaré de inmediato y luego te daré la explicación exacta."
                 }
             } else {
                 "Soy Toshiro. No veo PDFs cargados en $topicLabel todavía. Sube tus documentos primero o dime qué duda puntual tienes y te aviso qué falta en tu material."
@@ -1832,12 +1772,16 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     val exact = answer.equals(question.correctAnswer.trim(), ignoreCase = true)
                     val mcComment = when (p.personality) {
                         AiPersonality.STRICT_DRILL -> if (exact) {
-                            "Toshiro: Correcto. Así se responde, sin dudar."
+                            when (p.profanityIntensity.coerceIn(1, 3)) {
+                                3 -> "Toshiro: Por fin una elección correcta. Así se responde, sin adivinar; sigue así."
+                                2 -> "Toshiro: Correcto. Eso alcanza el nivel exigido; no bajes el ritmo."
+                                else -> "Toshiro: Correcto. Así se responde, sin dudar."
+                            }
                         } else {
-                            when (p.profanityIntensity) {
-                                2 -> "Toshiro: Qué cagada de elección. Elegiste '$answer' al azar sin pensar; revisa por qué fallaste y memoriza lo correcto:"
-                                1 -> "Toshiro: Selección floja y errónea. Deja de adivinar y corrige esto ahora:"
-                                else -> "Toshiro: Respuesta incorrecta. No dominas la distinción clave de ${question.keyConcept}; revísala:"
+                            when (p.profanityIntensity.coerceIn(1, 3)) {
+                                3 -> "Toshiro: Qué mierda de elección, no mames. Elegiste '$answer' al azar sin pensar; déjate de pendejadas y memoriza lo correcto:"
+                                2 -> "Toshiro: Qué cagada de elección. No inventes ni elijas al tanteo; corrige esto ahora:"
+                                else -> "Toshiro: Respuesta floja e incorrecta. No dominas la distinción clave de ${question.keyConcept}; revísala:"
                             }
                         }
                         AiPersonality.CALM_MENTOR -> if (exact) {

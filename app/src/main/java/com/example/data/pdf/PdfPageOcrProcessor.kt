@@ -1,12 +1,15 @@
 package com.example.data.pdf
 
 import android.content.Context
-import com.example.data.ai.DailyQuotaExhaustedException
+import android.graphics.Bitmap
 import com.example.data.ai.SenseiAiService
 import com.example.data.local.PdfChunkEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.SenseiDao
 import com.example.data.util.AppDiagnosticLogger
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,11 +17,14 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 private const val TAG = "PdfPageOcrProcessor"
 
@@ -96,24 +102,18 @@ class PdfPageOcrProcessor(
 
         val pendingPages = noTextPages.filter { it !in effectiveRecords }
         val failedRetryCount = snapshot.failedOcrPages.keys.count { it !in effectiveRecords }
-        val ocrCalls = if (onlyFailedPages) failedRetryCount else pendingPages.size
-
-        // Estimación orientativa de ventanas de 1–2 págs. para actualizar el mapa tras OCR
-        val startP = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1))
-        val endP = pdf.rangeEndPage.coerceIn(startP, pdf.pageCount.coerceAtLeast(1))
-        val readableTotalPages = ((endP - startP + 1) - snapshot.imageOnlyOcrPages.size).coerceAtLeast(1)
-        val estimatedMapCalls = ((readableTotalPages + 1) / 2).coerceAtLeast(1)
         val existingConcepts = dao.getConceptsForPdfOnce(pdfId).isNotEmpty() ||
             dao.getConceptSectionsForPdfOnce(pdfId).isNotEmpty()
 
+        // OCR local con ML Kit: 0 llamadas a la IA y 0 consumo de cuota.
         PdfOcrCostEstimate(
             pdfId = pdfId,
             pdfTitle = pdf.title,
             totalNoTextPages = noTextPages.size,
             alreadyReadPages = noTextPages.count { it in effectiveRecords },
-            pendingOcrApiCalls = ocrCalls,
+            pendingOcrApiCalls = 0,
             failedRetryCalls = failedRetryCount,
-            estimatedMapCallsAfterOcr = estimatedMapCalls,
+            estimatedMapCallsAfterOcr = 0,
             hasExistingConceptMap = existingConcepts
         )
     }
@@ -206,15 +206,6 @@ class PdfPageOcrProcessor(
             )
         }
 
-        if (!isOnline) {
-            return@withContext PdfOcrRunResult(
-                outcome = PdfOcrRunOutcome.OFFLINE,
-                totalNoTextPages = noTextPages.size,
-                cacheOrChunkHits = cacheOrChunkHits,
-                message = "Sin conexión a internet para leer ${targetPages.size} páginas con imagen de \"${pdf.title}\"."
-            )
-        }
-
         if (!file.exists()) {
             return@withContext PdfOcrRunResult(
                 outcome = PdfOcrRunOutcome.ERROR,
@@ -235,7 +226,7 @@ class PdfPageOcrProcessor(
             totalTargetPages = totalTarget,
             failedPages = 0,
             currentPage = targetPages.first(),
-            message = "Leyendo con visión OCR 0/$totalTarget páginas con imagen..."
+            message = "Leyendo con OCR local (ML Kit) 0/$totalTarget páginas..."
         )
         updateProgress(pdfId, startProg)
         onProgress(startProg)
@@ -287,43 +278,26 @@ class PdfPageOcrProcessor(
                     continue
                 }
 
-                val aiResult = try {
-                    aiService.extractPageOcrWithRetry(
-                        pdfTitle = pdf.title,
-                        pageNumber = pageNum,
-                        totalPages = pdf.pageCount.coerceAtLeast(pageNum),
-                        pageBitmap = bmp,
-                        onRetryStatus = { _, _, waitMsg ->
-                            val retryProg = PdfOcrRunProgress(
-                                pdfId = pdfId,
-                                processedPages = idx,
-                                totalTargetPages = totalTarget,
-                                failedPages = failedCount,
-                                currentPage = pageNum,
-                                message = waitMsg,
-                                isRetrying = true
-                            )
-                            updateProgress(pdfId, retryProg)
-                            onProgress(retryProg)
-                        }
-                    )
+                val localOcrResult = try {
+                    runCatching { recognizeTextLocally(bmp) }
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
 
-                if (aiResult.isSuccess) {
-                    val parsed = aiResult.getOrThrow()
+                if (localOcrResult.isSuccess) {
+                    val rawText = localOcrResult.getOrThrow().trim()
+                    val hasReadableText = rawText.length >= 12
                     val record = PageOcrRecord(
                         fileSha256 = fileSha256,
                         pageNumber = pageNum,
-                        status = if (parsed.isImageOnlyNoReadableText) {
-                            PageOcrStatus.IMAGE_ONLY_NO_TEXT
-                        } else {
+                        status = if (hasReadableText) {
                             PageOcrStatus.COMPLETED
+                        } else {
+                            PageOcrStatus.IMAGE_ONLY_NO_TEXT
                         },
-                        transcribedText = parsed.transcribedText,
-                        visualDescription = parsed.visualDescription,
-                        illegibilityNotes = parsed.illegibilityNotes,
+                        transcribedText = if (hasReadableText) rawText else "",
+                        visualDescription = if (hasReadableText) "" else "Página con imagen sin texto legible detectado por OCR local (ML Kit).",
+                        illegibilityNotes = "",
                         updatedAt = System.currentTimeMillis()
                     )
                     persistPageOcrIntoChunks(pdf, record)
@@ -341,34 +315,19 @@ class PdfPageOcrProcessor(
                         failedPages = failedCount,
                         currentPage = pageNum,
                         message = if (record.status == PageOcrStatus.IMAGE_ONLY_NO_TEXT) {
-                            "OCR pág. $pageNum: solo imagen clínica (${idx + 1}/$totalTarget)"
+                            "OCR local pág. $pageNum: solo imagen (${idx + 1}/$totalTarget)"
                         } else {
-                            "OCR pág. $pageNum guardada (${idx + 1}/$totalTarget)"
+                            "OCR local pág. $pageNum guardada (${idx + 1}/$totalTarget)"
                         }
                     )
                     updateProgress(pdfId, stepProg)
                     onProgress(stepProg)
                 } else {
-                    val err = aiResult.exceptionOrNull() ?: IllegalStateException("Error OCR pág. $pageNum")
-                    if (err is DailyQuotaExhaustedException) {
-                        clearProgress(pdfId)
-                        return@withContext PdfOcrRunResult(
-                            outcome = PdfOcrRunOutcome.DAILY_QUOTA_EXHAUSTED,
-                            totalNoTextPages = noTextPages.size,
-                            newlyProcessedPages = newlyProcessed,
-                            cacheOrChunkHits = cacheOrChunkHits,
-                            imageOnlyPagesCount = currentSnapshot.imageOnlyOcrPages.size + imageOnlyNew,
-                            failedPagesCount = failedCount,
-                            message = "Cuota diaria agotada en OCR pág. $pageNum ($newlyProcessed/$totalTarget guardadas). Reanuda aprox. ${err.resetTimeLabel}.",
-                            dailyResetAtMs = err.resetAtMs,
-                            dailyResetLabel = err.resetTimeLabel
-                        )
-                    }
-
-                    val friendly = aiService.toFriendlySpanishError(err)
+                    val err = localOcrResult.exceptionOrNull() ?: IllegalStateException("Error OCR local pág. $pageNum")
+                    val friendly = err.message ?: "No se pudo leer esta página con OCR local."
                     AppDiagnosticLogger.error(
                         TAG,
-                        "OCR pág. $pageNum de '${pdf.title}' falló; continúa sin bloquear las demás: $friendly",
+                        "OCR local (ML Kit) pág. $pageNum de '${pdf.title}' falló; continúa sin bloquear las demás: $friendly",
                         err
                     )
                     ocrStore.markPageFailed(pdfId, pageNum, friendly)
@@ -507,6 +466,28 @@ class PdfPageOcrProcessor(
             }
         }
     }
+
+    private suspend fun recognizeTextLocally(bitmap: Bitmap): String =
+        suspendCancellableCoroutine { cont ->
+            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            recognizer.process(inputImage)
+                .addOnSuccessListener { result ->
+                    runCatching { recognizer.close() }
+                    if (cont.isActive) {
+                        cont.resume(result.text.orEmpty())
+                    }
+                }
+                .addOnFailureListener { error ->
+                    runCatching { recognizer.close() }
+                    if (cont.isActive) {
+                        cont.resumeWithException(error)
+                    }
+                }
+            cont.invokeOnCancellation {
+                runCatching { recognizer.close() }
+            }
+        }
 
     private fun computeSafeSha(pdf: PdfDocumentEntity, file: File): String {
         return if (file.exists()) {

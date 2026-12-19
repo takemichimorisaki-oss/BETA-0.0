@@ -20,9 +20,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConceptEntity::class,
         PdfConceptSectionEntity::class,
         GuidedClassSectionCacheEntity::class,
-        GuidedClassProgressEntity::class
+        GuidedClassProgressEntity::class,
+        AiResponseCacheEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SenseiDatabase : RoomDatabase() {
@@ -141,6 +142,28 @@ abstract class SenseiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_response_cache` (
+                        `cacheKey` TEXT NOT NULL,
+                        `featureType` TEXT NOT NULL,
+                        `tutorId` TEXT NOT NULL,
+                        `profanityIntensity` INTEGER NOT NULL,
+                        `contentHash` TEXT NOT NULL,
+                        `responseJson` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`cacheKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_response_cache_featureType` ON `ai_response_cache` (`featureType`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_response_cache_tutorId` ON `ai_response_cache` (`tutorId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_response_cache_contentHash` ON `ai_response_cache` (`contentHash`)")
+            }
+        }
+
         fun getInstance(context: Context): SenseiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -148,7 +171,7 @@ abstract class SenseiDatabase : RoomDatabase() {
                     SenseiDatabase::class.java,
                     "sensei_pingui_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

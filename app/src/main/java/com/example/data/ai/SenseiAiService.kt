@@ -2,9 +2,12 @@ package com.example.data.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.example.data.local.AiResponseCacheEntity
 import com.example.data.local.ConceptImportance
 import com.example.data.local.ConceptType
+import com.example.data.local.SenseiDao
 import com.example.data.local.StudyQuestionEntity
+import java.security.MessageDigest
 import com.example.data.pdf.ConceptMapNoiseFilter
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.TruncatedJsonRepair
@@ -140,7 +143,8 @@ data class OralWhiteboardAnalysis(
 
 class SenseiAiService(
     context: Context,
-    val rateLimiterQueue: GeminiRateLimiterQueue = GeminiRateLimiterQueue()
+    val rateLimiterQueue: GeminiRateLimiterQueue = GeminiRateLimiterQueue(),
+    private val cacheDao: SenseiDao? = null
 ) {
 
     private val appContext = context.applicationContext
@@ -358,12 +362,14 @@ class SenseiAiService(
                         "Tu método didáctico obligatorio: (1) explica con precisión paso a paso, (2) da al menos un ejemplo concreto sacado o alineado con sus PDFs, y (3) comprueba siempre que el estudiante entendió con una pregunta de verificación exigente. " +
                         "Cuando el estudiante comete un error, dice una imprecisión o muestra flojera intelectual, lo regañas de inmediato"
                 )
-                when (profanityIntensity) {
-                    2 -> append(
-                        " sin filtro y usando groserías reales, libres y directas en español (por ejemplo: 'qué mierda de respuesta', 'no mames', 'déjate de pendejadas', 'está del carajo ese fallo') apuntando directamente contra el error o la falta de rigor, manteniendo siempre autoridad docente."
+                when (profanityIntensity.coerceIn(1, 3)) {
+                    3 -> append(
+                        " sin filtro en nivel 3 (el más duro) y usando groserías reales, libres y directas en español (por ejemplo: 'qué mierda de respuesta', 'no mames', 'déjate de pendejadas', 'está del carajo ese fallo') apuntando directamente contra el error o la falta de rigor, manteniendo siempre autoridad docente y profesionalismo."
                     )
-                    1 -> append(" con un regaño coloquial tajante, cortante y duro dirigido contra el error, sin groserías fuertes.")
-                    else -> append(" con firmeza académica cortante y severa dirigida contra el error, completamente limpio y sin groserías.")
+                    2 -> append(
+                        " en nivel 2 con dureza frontal y groserías coloquiales moderadas en español (por ejemplo: 'qué cagada de respuesta', 'no inventes', 'déjate de tonterías') dirigidas contra el error, manteniendo autoridad docente."
+                    )
+                    else -> append(" en nivel 1 con un regaño cortante, tajante y exigente dirigido contra el error, sin groserías fuertes.")
                 }
                 append(
                     " REGLA INQUEBRANTABLE: las groserías y la dureza van ÚNICAMENTE contra el error o la falta de preparación; " +
@@ -590,6 +596,48 @@ class SenseiAiService(
                 throw e
             }
         }
+    }
+
+    /**
+     * Executes AT MOST ONE Gemini API request (no model fallback cascade and no automatic 429 retries)
+     * through [rateLimiterQueue] so chat, guided class, and checkpoints never multiply quota usage.
+     */
+    internal suspend fun <T> runSingleCall(
+        model: GenerativeModel,
+        operationName: String,
+        priority: GeminiRequestPriority = GeminiRequestPriority.INTERACTIVE,
+        timeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        onWaitingStatus: (suspend (String) -> Unit)? = null,
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        ensureFirebaseReady()
+        return rateLimiterQueue.execute(
+            operationName = operationName,
+            priority = priority,
+            maxRateLimitRetries = 0,
+            onWaitingStatus = onWaitingStatus
+        ) {
+            withTimeout(timeoutMs) { block(model) }
+        }
+    }
+
+    internal fun buildCacheKey(
+        featureType: String,
+        tutorId: String,
+        profanityIntensity: Int,
+        promptText: String,
+        contentText: String
+    ): Pair<String, String> {
+        val normPrompt = promptText.trim().lowercase().replace(Regex("\\s+"), " ")
+        val normContent = contentText.trim().take(4000).lowercase().replace(Regex("\\s+"), " ")
+        val contentHash = sha256Short(normContent)
+        val cacheKey = sha256Short("$featureType|$tutorId|$profanityIntensity|$normPrompt|$contentHash")
+        return cacheKey to contentHash
+    }
+
+    private fun sha256Short(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(16).joinToString("") { "%02x".format(it) }
     }
 
     suspend fun indexPdfBatchWithRetry(
@@ -1100,15 +1148,29 @@ class SenseiAiService(
         profanityIntensity: Int,
         isOnline: Boolean
     ): EvaluationFeedback {
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
+        val (cacheKey, contentHash) = buildCacheKey(
+            featureType = "eval_answer",
+            tutorId = personality.id,
+            profanityIntensity = effectiveLevel,
+            promptText = "${question.questionText}|${question.correctAnswer}|$userAnswer",
+            contentText = chunkContext
+        )
+        val cachedJson = runCatching { cacheDao?.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
+        if (!cachedJson.isNullOrBlank()) {
+            val cachedEval = runCatching { parseEvaluationJson(cachedJson, question) }.getOrNull()
+            if (cachedEval != null) return cachedEval
+        }
+
         if (!isOnline) {
-            return buildLocalEvaluation(question, userAnswer, personality, profanityIntensity)
+            return buildLocalEvaluation(question, userAnswer, personality, effectiveLevel)
         }
 
         val toneInstructions = when (personality) {
-            AiPersonality.STRICT_DRILL -> when (profanityIntensity) {
-                2 -> "Personaje activo: Toshiro (Docente universitario exigente, nivel 2 sin filtro). Si falla, regaña de frente con groserías reales y directas contra el error (sin insultos discriminatorios ni amenazas) en senseiComment, y luego explica paso a paso con un ejemplo preciso por qué falló y lo correcto en whyIsWrong/howToFix."
-                1 -> "Personaje activo: Toshiro (Docente universitario nivel 1). Regaño cortante y coloquial contra el error sin groserías fuertes, seguido de explicación rigurosa paso a paso con ejemplo."
-                else -> "Personaje activo: Toshiro (Docente universitario nivel 0 limpio). Firmeza académica severa contra el error sin groserías, seguida de explicación rigurosa paso a paso con ejemplo."
+            AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
+                3 -> "Personaje activo: Toshiro (Docente universitario exigente, nivel 3 el más duro y sin filtro). Si falla, regaña de frente con groserías reales y directas contra el error (sin insultos discriminatorios ni amenazas) en senseiComment, manteniendo autoridad profesional, y luego explica paso a paso con un ejemplo preciso por qué falló y lo correcto en whyIsWrong/howToFix."
+                2 -> "Personaje activo: Toshiro (Docente universitario nivel 2 duro). Regaño frontal con groserías coloquiales moderadas contra el error, seguido de explicación rigurosa paso a paso con ejemplo."
+                else -> "Personaje activo: Toshiro (Docente universitario nivel 1 firme). Firmeza cortante y tajante contra el error sin groserías fuertes, seguida de explicación rigurosa paso a paso con ejemplo."
             }
             AiPersonality.CALM_MENTOR ->
                 "Personaje activo: Sofi (Docente universitaria cercana y paciente, sin groserías). En whyIsWrong y howToFix explica con precisión paso a paso con un ejemplo concreto basado en el material, y en followUpQuestion comprueba que entendió antes de avanzar."
@@ -1139,8 +1201,8 @@ class SenseiAiService(
         """.trimIndent()
 
         return try {
-            val (primaryModelForPersona, fallbackModelForPersona) = getEvaluationModels(personality, profanityIntensity)
-            val jsonStr = runWithFallback(primaryModelForPersona, fallbackModelForPersona, "Evaluar respuesta") { model ->
+            val (primaryModelForPersona, _) = getEvaluationModels(personality, effectiveLevel)
+            val jsonStr = runSingleCall(primaryModelForPersona, "Evaluar respuesta") { model ->
                 val sb = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
@@ -1149,27 +1211,44 @@ class SenseiAiService(
                 sb.toString()
             }
             if (jsonStr.isBlank()) {
-                return buildLocalEvaluation(question, userAnswer, personality, profanityIntensity)
+                return buildLocalEvaluation(question, userAnswer, personality, effectiveLevel)
             }
-            val obj = JSONObject(jsonStr.trim())
-            EvaluationFeedback(
-                isCorrect = obj.optBoolean("isCorrect", false),
-                isPartial = obj.optBoolean("isPartial", false),
-                scorePercent = obj.optInt("scorePercent", 0).coerceIn(0, 100),
-                whatIsWrong = obj.optString("whatIsWrong", ""),
-                whyIsWrong = obj.optString("whyIsWrong", ""),
-                howToFix = obj.optString("howToFix", question.correctAnswer),
-                followUpQuestion = obj.optString("followUpQuestion", "Explica con tus propias palabras la idea central de ${question.keyConcept}."),
-                senseiComment = obj.optString("senseiComment", ""),
-                missingMaterialInfo = obj.optBoolean("missingMaterialInfo", false),
-                usedOfflineFallback = false
-            )
+            val parsed = parseEvaluationJson(jsonStr, question)
+            runCatching {
+                cacheDao?.upsertAiResponseCache(
+                    AiResponseCacheEntity(
+                        cacheKey = cacheKey,
+                        featureType = "eval_answer",
+                        tutorId = personality.id,
+                        profanityIntensity = effectiveLevel,
+                        contentHash = contentHash,
+                        responseJson = jsonStr.trim()
+                    )
+                )
+            }
+            parsed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             AppDiagnosticLogger.error(TAG, "Evaluación IA falló; usando evaluador local", e)
-            buildLocalEvaluation(question, userAnswer, personality, profanityIntensity)
+            buildLocalEvaluation(question, userAnswer, personality, effectiveLevel)
         }
+    }
+
+    private fun parseEvaluationJson(jsonStr: String, question: StudyQuestionEntity): EvaluationFeedback {
+        val obj = JSONObject(jsonStr.trim())
+        return EvaluationFeedback(
+            isCorrect = obj.optBoolean("isCorrect", false),
+            isPartial = obj.optBoolean("isPartial", false),
+            scorePercent = obj.optInt("scorePercent", 0).coerceIn(0, 100),
+            whatIsWrong = obj.optString("whatIsWrong", ""),
+            whyIsWrong = obj.optString("whyIsWrong", ""),
+            howToFix = obj.optString("howToFix", question.correctAnswer),
+            followUpQuestion = obj.optString("followUpQuestion", "Explica con tus propias palabras la idea central de ${question.keyConcept}."),
+            senseiComment = obj.optString("senseiComment", ""),
+            missingMaterialInfo = obj.optBoolean("missingMaterialInfo", false),
+            usedOfflineFallback = false
+        )
     }
 
     suspend fun chatWithTutor(
@@ -1181,8 +1260,29 @@ class SenseiAiService(
         profanityIntensity: Int,
         isOnline: Boolean
     ): TutorChatReply {
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
+        val (cacheKey, contentHash) = buildCacheKey(
+            featureType = "chat_tutor",
+            tutorId = personality.id,
+            profanityIntensity = effectiveLevel,
+            promptText = userMessage,
+            contentText = "${topicNames.joinToString(",")}|$pdfContextText"
+        )
+        val cachedJson = runCatching { cacheDao?.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
+        if (!cachedJson.isNullOrBlank()) {
+            val cachedObj = runCatching { JSONObject(cachedJson.trim()) }.getOrNull()
+            val cachedReply = cachedObj?.optString("replyText", "")?.trim().orEmpty()
+            if (cachedReply.isNotBlank()) {
+                return TutorChatReply(
+                    text = cachedReply,
+                    missingMaterialInfo = cachedObj?.optBoolean("missingMaterialInfo", false) ?: false,
+                    usedOfflineFallback = false
+                )
+            }
+        }
+
         if (!isOnline) {
-            return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+            return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
         }
 
         val historyBlock = recentHistory.takeLast(8).joinToString("\n") { (isUser, msg) ->
@@ -1198,7 +1298,7 @@ class SenseiAiService(
             1. Basa tu explicación exclusivamente en los fragmentos de PDFs proporcionados abajo.
             2. Si lo que pregunta el estudiante no aparece en los fragmentos de PDF o falta evidencia suficiente, marca missingMaterialInfo = true y díselo claramente antes de explicar solo lo que sí aparece.
             3. Todos los tutores actúan como docentes universitarios de alto nivel: explica con precisión, paso a paso, da al menos un ejemplo concreto del material y termina comprobando que el estudiante entendió:
-               - Toshiro: si el estudiante falla o pregunta algo flojo, regaña el error según intensidad $profanityIntensity (en nivel 2 con groserías directas libres contra el error, sin discriminación ni amenazas) y luego explica paso a paso con rigor, ejemplo y pregunta de comprobación.
+               - Toshiro: si el estudiante falla o pregunta algo flojo, regaña el error según intensidad $effectiveLevel (nivel 1: firme/tajante; nivel 2: duro con groserías moderadas; nivel 3: el más duro sin filtro con groserías directas contra el error, siempre profesional y explicando bien, sin discriminación ni amenazas) y luego explica paso a paso con rigor, ejemplo y pregunta de comprobación.
                - Sofi: cercana y paciente; explica paso a paso con ejemplo claro y comprueba que entendió.
                - Marco: calmado y motivador; explica paso a paso sin prisa con otra analogía si hace falta y comprueba que entendió.
             4. Escribe texto plano limpio (sin bloques JSON ni etiquetas técnicas dentro de replyText) optimizado para leerse y escucharse en voz alta.
@@ -1214,8 +1314,8 @@ class SenseiAiService(
         """.trimIndent()
 
         return try {
-            val (primary, fallback) = getChatModels(personality, profanityIntensity)
-            val jsonStr = runWithFallback(primary, fallback, "Chat con ${personality.characterName}") { model ->
+            val (primary, _) = getChatModels(personality, effectiveLevel)
+            val jsonStr = runSingleCall(primary, "Chat con ${personality.characterName}") { model ->
                 val sb = StringBuilder()
                 model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
@@ -1224,12 +1324,24 @@ class SenseiAiService(
                 sb.toString()
             }
             if (jsonStr.isBlank()) {
-                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
             }
             val obj = JSONObject(jsonStr.trim())
             val reply = obj.optString("replyText", "").trim()
             if (reply.isBlank()) {
-                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
+            }
+            runCatching {
+                cacheDao?.upsertAiResponseCache(
+                    AiResponseCacheEntity(
+                        cacheKey = cacheKey,
+                        featureType = "chat_tutor",
+                        tutorId = personality.id,
+                        profanityIntensity = effectiveLevel,
+                        contentHash = contentHash,
+                        responseJson = jsonStr.trim()
+                    )
+                )
             }
             TutorChatReply(
                 text = reply,
@@ -1240,7 +1352,7 @@ class SenseiAiService(
             throw e
         } catch (e: Exception) {
             AppDiagnosticLogger.error(TAG, "Chat con tutor falló; usando respuesta local", e)
-            buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, profanityIntensity)
+            buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
         }
     }
 
@@ -1274,12 +1386,13 @@ class SenseiAiService(
         val evidence = matched.joinToString("\n\n") { "• $it" }
         val topicLabel = topicNames.joinToString(", ").ifBlank { "tus temas" }
 
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val text = if (!hasPdfEvidence) {
             when (personality) {
-                AiPersonality.STRICT_DRILL -> if (profanityIntensity >= 2) {
-                    "¿Qué diablos quieres que revise si no hay fragmentos indexados en $topicLabel? No invento datos. Sube o selecciona un PDF con contenido y pregúntame sobre el texto real."
-                } else {
-                    "No hay fragmentos cargados en $topicLabel para responder con rigor. Sube o selecciona tus PDFs primero."
+                AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
+                    3 -> "¿Qué mierda quieres que revise si no hay fragmentos guardados en $topicLabel? No invento datos. Sube o selecciona un PDF con contenido real y entonces te lo explico como debe ser."
+                    2 -> "¿Qué cagada es esta? No hay fragmentos guardados en $topicLabel. Sube o selecciona un PDF con contenido antes de preguntar."
+                    else -> "No hay fragmentos cargados en $topicLabel para responder con rigor. Sube o selecciona tus PDFs primero."
                 }
                 AiPersonality.CALM_MENTOR ->
                     "Todavía no encuentro texto de tus PDFs en $topicLabel para explicártelo paso a paso con ejemplos. Sube o selecciona un tema con PDF y lo revisamos juntos."
@@ -1289,10 +1402,10 @@ class SenseiAiService(
         } else {
             when (personality) {
                 AiPersonality.STRICT_DRILL -> buildString {
-                    if (profanityIntensity >= 2) {
-                        append("Sin excusas ni rodeos: la respuesta está en tus propios PDFs, deja de adivinar.\n\n")
-                    } else {
-                        append("Atiende con precisión a lo que dicen tus PDFs:\n\n")
+                    when (effectiveLevel) {
+                        3 -> append("Déjate de pendejadas y deja de adivinar: la respuesta exacta está en tus propios PDFs. Léela bien:\n\n")
+                        2 -> append("Sin excusas ni tonterías: la respuesta está en tus propios PDFs. Atiende:\n\n")
+                        else -> append("Atiende con precisión a lo que dicen tus PDFs:\n\n")
                     }
                     append("Base exacta de $topicLabel:\n$evidence\n\n")
                     append("Estúdialo tal como aparece ahí y dime con tus palabras cuál es la idea central.")
@@ -1679,8 +1792,9 @@ class SenseiAiService(
         question: StudyQuestionEntity,
         userAnswer: String,
         personality: AiPersonality,
-        profanityIntensity: Int = 2
+        profanityIntensity: Int = 3
     ): EvaluationFeedback {
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val normalizedUser = userAnswer.lowercase().trim()
         val expectedTokens = question.correctAnswer.lowercase()
             .split(Regex("[^a-záéíóúñ0-9]+"))
@@ -1700,12 +1814,16 @@ class SenseiAiService(
 
         val prefixComment = when (personality) {
             AiPersonality.STRICT_DRILL -> if (isCorrect) {
-                "Toshiro: Bien. Eso alcanza el nivel universitario exigido; veamos un detalle clave."
+                when (effectiveLevel) {
+                    3 -> "Toshiro: Por fin una respuesta decente. Eso sí alcanza el nivel universitario; no te confíes y fija el detalle clave."
+                    2 -> "Toshiro: Bien. Eso alcanza el nivel exigido; mantén ese rigor en el siguiente punto."
+                    else -> "Toshiro: Correcto. Alcanzas el nivel universitario exigido; veamos un detalle clave."
+                }
             } else {
-                when (profanityIntensity) {
-                    2 -> "Toshiro: Qué mierda de respuesta, no mames. Deja de contestar al tanteo y atiende por qué fallaste:"
-                    1 -> "Toshiro: Respuesta floja y sin rigor. Corrige ese error de inmediato:"
-                    else -> "Toshiro: Nivel insuficiente. Tu respuesta carece del rigor académico exigido; revisa el error:"
+                when (effectiveLevel) {
+                    3 -> "Toshiro: Qué mierda de respuesta, no mames. Déjate de pendejadas y atiende por qué fallaste en ${question.keyConcept}:"
+                    2 -> "Toshiro: Qué cagada de respuesta. No inventes ni contestes al tanteo; corrige este error de inmediato:"
+                    else -> "Toshiro: Respuesta floja y sin rigor. Revisa con seriedad por qué fallaste:"
                 }
             }
             AiPersonality.CALM_MENTOR ->

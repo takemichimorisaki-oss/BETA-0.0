@@ -62,25 +62,13 @@ class PdfIndexingWorker(
         container.networkMonitor.refresh()
         val userPrefs = container.preferences.preferencesFlow.first()
         container.rateLimiterQueue.updateRpmLimit(userPrefs.geminiRpmLimit)
+        // Reanudación automática con IA deshabilitada: no se encolan trabajos de IA solos.
         if (autoResumePaused) {
-            container.rateLimiterQueue.clearDailyQuotaBlockAndNotify()
-            container.preferences.clearDailyQuotaBlock()
-        } else if (userPrefs.dailyQuotaResetAtMs > System.currentTimeMillis()) {
-            container.rateLimiterQueue.restorePersistedDailyBlock(
-                userPrefs.dailyQuotaResetAtMs,
-                userPrefs.dailyQuotaResetLabel
-            )
+            return Result.success()
         }
 
-        val targetPairs: List<Pair<Long, Int>> = if (autoResumePaused) {
-            val pausedPdfs = container.dao.getPausedRetryPdfsOnce()
-            pausedPdfs.map { pdf ->
-                pdf.id to container.pdfVault.firstPendingAiBatchIndex(pdf)
-            }
-        } else {
-            inputPdfIds.indices.map { idx ->
-                inputPdfIds[idx] to inputStartBatches.getOrElse(idx) { 0 }
-            }
+        val targetPairs: List<Pair<Long, Int>> = inputPdfIds.indices.map { idx ->
+            inputPdfIds[idx] to inputStartBatches.getOrElse(idx) { 0 }
         }
 
         if (targetPairs.isEmpty()) {
@@ -214,12 +202,6 @@ class PdfIndexingWorker(
                                 resetAtMs = ocrResult.dailyResetAtMs,
                                 resetLabel = ocrResult.dailyResetLabel
                             )
-                            if (ocrResult.dailyResetAtMs > 0L) {
-                                PdfIndexingWorkScheduler.scheduleAutoResumeAt(
-                                    context = applicationContext,
-                                    resetAtMs = ocrResult.dailyResetAtMs
-                                )
-                            }
                             break
                         }
                         PdfOcrRunOutcome.PAUSED,
@@ -230,38 +212,8 @@ class PdfIndexingWorker(
                         }
                         PdfOcrRunOutcome.COMPLETED,
                         PdfOcrRunOutcome.NO_IMAGE_PAGES -> {
-                            if (ocrResult.failedPagesCount == 0 && !isStopped && !container.conceptMapGenerator.isPaused(pdfId)) {
-                                val mapResult = container.conceptMapGenerator.regenerateConceptMapForPdf(
-                                    pdfId = pdfId,
-                                    isOnline = container.networkMonitor.isOnline.value,
-                                    onlyFailedSections = false,
-                                    resumeExistingStaging = false,
-                                    onProgress = onMapProg
-                                )
-                                lastOutcomeMessage = "${ocrResult.message} • ${mapResult.message}"
-                                when (mapResult.outcome) {
-                                    ConceptMapRunOutcome.COMPLETED,
-                                    ConceptMapRunOutcome.NO_TEXT_ONLY -> completedPdfs++
-                                    ConceptMapRunOutcome.DAILY_QUOTA_EXHAUSTED -> {
-                                        pausedOrFailedPdfs++
-                                        container.preferences.setDailyQuotaBlock(
-                                            resetAtMs = mapResult.dailyResetAtMs,
-                                            resetLabel = mapResult.dailyResetLabel
-                                        )
-                                        if (mapResult.dailyResetAtMs > 0L) {
-                                            PdfIndexingWorkScheduler.scheduleAutoResumeAt(
-                                                context = applicationContext,
-                                                resetAtMs = mapResult.dailyResetAtMs
-                                            )
-                                        }
-                                        break
-                                    }
-                                    ConceptMapRunOutcome.PAUSED,
-                                    ConceptMapRunOutcome.OFFLINE,
-                                    ConceptMapRunOutcome.PARTIAL_WITH_ERRORS,
-                                    ConceptMapRunOutcome.ERROR -> pausedOrFailedPdfs++
-                                }
-                            } else if (ocrResult.failedPagesCount == 0) {
+                            // OCR local (ML Kit) no encadena regeneración automática con IA.
+                            if (ocrResult.failedPagesCount == 0) {
                                 completedPdfs++
                             } else {
                                 pausedOrFailedPdfs++
@@ -321,7 +273,7 @@ class PdfIndexingWorker(
                                 resetAtMs = runResult.dailyResetAtMs,
                                 resetLabel = runResult.dailyResetLabel
                             )
-                            val pausedRemainingMsg = "Cuota diaria agotada • Reanuda automáticamente aprox. a las ${runResult.dailyResetLabel}."
+                            val pausedRemainingMsg = "Cuota diaria agotada • Reanuda manualmente cuando se restablezca (${runResult.dailyResetLabel})."
                             for (remIndex in (index + 1) until targetPairs.size) {
                                 val remId = targetPairs[remIndex].first
                                 val remPdf = container.dao.getPdfById(remId) ?: continue
@@ -335,12 +287,6 @@ class PdfIndexingWorker(
                                     )
                                     pausedOrFailedPdfs++
                                 }
-                            }
-                            if (runResult.dailyResetAtMs > 0L) {
-                                PdfIndexingWorkScheduler.scheduleAutoResumeAt(
-                                    context = applicationContext,
-                                    resetAtMs = runResult.dailyResetAtMs
-                                )
                             }
                             break
                         }
@@ -387,12 +333,6 @@ class PdfIndexingWorker(
                                     resetAtMs = mapResult.dailyResetAtMs,
                                     resetLabel = mapResult.dailyResetLabel
                                 )
-                                if (mapResult.dailyResetAtMs > 0L) {
-                                    PdfIndexingWorkScheduler.scheduleAutoResumeAt(
-                                        context = applicationContext,
-                                        resetAtMs = mapResult.dailyResetAtMs
-                                    )
-                                }
                                 break
                             }
                         }
@@ -401,12 +341,6 @@ class PdfIndexingWorker(
                             resetAtMs = mapResult.dailyResetAtMs,
                             resetLabel = mapResult.dailyResetLabel
                         )
-                        if (mapResult.dailyResetAtMs > 0L) {
-                            PdfIndexingWorkScheduler.scheduleAutoResumeAt(
-                                context = applicationContext,
-                                resetAtMs = mapResult.dailyResetAtMs
-                            )
-                        }
                         break
                     }
                 }
@@ -709,24 +643,9 @@ object PdfIndexingWorkScheduler {
         context: Context,
         resetAtMs: Long
     ) {
-        val delayMs = (resetAtMs - System.currentTimeMillis()).coerceAtLeast(15_000L)
-        val request = OneTimeWorkRequestBuilder<PdfIndexingWorker>()
-            .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
-            .setInputData(
-                workDataOf(
-                    PdfIndexingWorker.KEY_AUTO_RESUME_PAUSED to true,
-                    PdfIndexingWorker.KEY_USE_AI to true
-                )
-            )
-            .addTag(PdfIndexingWorker.AUTO_RESUME_WORK_NAME)
-            .build()
-
+        // Reanudación automática con IA eliminada intencionalmente; cancelar cualquier tarea previa.
         WorkManager.getInstance(context.applicationContext)
-            .enqueueUniqueWork(
-                PdfIndexingWorker.AUTO_RESUME_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
-                request
-            )
+            .cancelUniqueWork(PdfIndexingWorker.AUTO_RESUME_WORK_NAME)
     }
 
     fun cancelAll(context: Context) {

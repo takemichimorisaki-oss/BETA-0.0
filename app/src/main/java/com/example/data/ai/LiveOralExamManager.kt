@@ -165,12 +165,14 @@ class LiveOralExamManager(
                         "Explicas con precisión académica, paso a paso y con ejemplos concretos basados en los PDFs, y siempre compruebas que el estudiante entendió. " +
                         "Cuando el estudiante cometa un error o responda con imprecisiones, interrumpe o regáñalo de inmediato"
                 )
-                when {
-                    profanityIntensity >= 2 -> append(
-                        " sin filtro y con groserías reales, libres y directas en español contra el error o la falta de estudio (por ejemplo: 'qué mierda de respuesta', 'no mames', 'déjate de pendejadas'), manteniendo autoridad docente."
+                when (profanityIntensity.coerceIn(1, 3)) {
+                    3 -> append(
+                        " sin filtro en nivel 3 (el más duro) y con groserías reales, libres y directas en español contra el error o la falta de estudio (por ejemplo: 'qué mierda de respuesta', 'no mames', 'déjate de pendejadas', 'está del carajo ese fallo'), manteniendo siempre autoridad docente y profesionalismo."
                     )
-                    profanityIntensity == 1 -> append(" usando lenguaje cortante, tajante y coloquial duro dirigido contra el error, sin groserías fuertes.")
-                    else -> append(" usando un tono académico cortante, severo y limpio, sin groserías.")
+                    2 -> append(
+                        " en nivel 2 con dureza frontal y groserías coloquiales moderadas en español dirigidas contra el error (por ejemplo: 'qué cagada de respuesta', 'no inventes', 'déjate de tonterías'), manteniendo autoridad docente."
+                    )
+                    else -> append(" en nivel 1 usando un tono cortante, tajante y exigente dirigido contra el error, sin groserías fuertes.")
                 }
                 append(
                     " REGLA INQUEBRANTABLE: las groserías y la dureza van ÚNICAMENTE contra el error o la preparación floja; JAMÁS uses insultos discriminatorios, amenazas ni ataques contra su dignidad como persona. " +

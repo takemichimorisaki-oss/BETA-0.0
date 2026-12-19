@@ -443,7 +443,12 @@ class GuidedClassTest {
         sqlite.close()
 
         val migratedDb = Room.databaseBuilder(context, SenseiDatabase::class.java, dbName)
-            .addMigrations(SenseiDatabase.MIGRATION_1_2, SenseiDatabase.MIGRATION_2_3, SenseiDatabase.MIGRATION_3_4)
+            .addMigrations(
+                SenseiDatabase.MIGRATION_1_2,
+                SenseiDatabase.MIGRATION_2_3,
+                SenseiDatabase.MIGRATION_3_4,
+                SenseiDatabase.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
 

@@ -35,7 +35,7 @@ private val Context.senseiDataStore: DataStore<Preferences> by preferencesDataSt
 
 data class UserStudyPreferences(
     val personality: AiPersonality = AiPersonality.STRICT_DRILL,
-    val profanityIntensity: Int = 2, // Default 2: Toshiro severo sin filtros, configurable 0..2
+    val profanityIntensity: Int = 3, // Default 3: Toshiro más duro sin filtros, configurable 1..3
     val voiceProfile: TtsVoiceProfile = TtsVoiceProfile.STRICT_TUTOR,
     val ttsEnabled: Boolean = true,
     val ttsSpeechRate: Float = 1.0f,
@@ -57,6 +57,7 @@ class PreferencesRepository(private val context: Context) {
     private object Keys {
         val PERSONALITY = stringPreferencesKey("personality")
         val PROFANITY_INTENSITY = intPreferencesKey("profanity_intensity")
+        val PROFANITY_SCALE_V3 = booleanPreferencesKey("profanity_scale_v3")
         val VOICE_PROFILE = stringPreferencesKey("voice_profile")
         val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
         val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
@@ -121,7 +122,14 @@ class PreferencesRepository(private val context: Context) {
     val preferencesFlow: Flow<UserStudyPreferences> = context.senseiDataStore.data.map { prefs ->
         UserStudyPreferences(
             personality = AiPersonality.fromId(prefs[Keys.PERSONALITY] ?: AiPersonality.STRICT_DRILL.id),
-            profanityIntensity = (prefs[Keys.PROFANITY_INTENSITY] ?: 2).coerceIn(0, 2),
+            profanityIntensity = run {
+                val raw = prefs[Keys.PROFANITY_INTENSITY]
+                when {
+                    raw == null -> 3
+                    prefs[Keys.PROFANITY_SCALE_V3] == true -> raw.coerceIn(1, 3)
+                    else -> (raw + 1).coerceIn(1, 3)
+                }
+            },
             voiceProfile = TtsVoiceProfile.fromId(prefs[Keys.VOICE_PROFILE] ?: TtsVoiceProfile.STRICT_TUTOR.id),
             ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
             ttsSpeechRate = (prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.7f, 1.6f),
@@ -243,7 +251,10 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun setProfanityIntensity(level: Int) {
-        context.senseiDataStore.edit { it[Keys.PROFANITY_INTENSITY] = level.coerceIn(0, 2) }
+        context.senseiDataStore.edit {
+            it[Keys.PROFANITY_INTENSITY] = level.coerceIn(1, 3)
+            it[Keys.PROFANITY_SCALE_V3] = true
+        }
     }
 
     suspend fun setVoiceProfile(profile: TtsVoiceProfile) {

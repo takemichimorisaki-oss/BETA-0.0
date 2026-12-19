@@ -25,7 +25,7 @@ class AppContainer(context: Context) {
     val preferences: PreferencesRepository by lazy { PreferencesRepository(appContext) }
     val networkMonitor: NetworkMonitor by lazy { NetworkMonitor(appContext) }
     val rateLimiterQueue: GeminiRateLimiterQueue by lazy { GeminiRateLimiterQueue() }
-    val aiService: SenseiAiService by lazy { SenseiAiService(appContext, rateLimiterQueue) }
+    val aiService: SenseiAiService by lazy { SenseiAiService(appContext, rateLimiterQueue, dao) }
     val liveOralExamManager: LiveOralExamManager by lazy { LiveOralExamManager(appContext, aiService) }
     val pageOcrStore: PdfPageOcrStore by lazy { PdfPageOcrStore(appContext) }
     val pdfVault: PdfVaultManager by lazy { PdfVaultManager(appContext, dao, aiService, pageOcrStore) }

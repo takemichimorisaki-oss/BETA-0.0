@@ -239,19 +239,16 @@ fun PdfVaultScreen(
         val est = req.estimate
         AlertDialog(
             onDismissRequest = { ocrConfirmRequest = null },
-            title = { Text("Leer páginas con imágenes (OCR)") },
+            title = { Text("Leer páginas con imágenes (OCR local)") },
             text = {
                 Text(
                     buildString {
                         append("Documento: \"${est.pdfTitle}\"\n\n")
                         append("• Páginas sin texto embebido: ${est.totalNoTextPages}\n")
                         append("• Ya leídas y guardadas (texto/caché): ${est.alreadyReadPages}\n")
-                        append("• Llamadas de visión Gemini a consumir ahora: ~${est.pendingOcrApiCalls}\n")
-                        if (est.hasExistingConceptMap || est.estimatedMapCallsAfterOcr > 0) {
-                            append("• Actualización del mapa de este PDF al terminar sin errores: ~${est.estimatedMapCallsAfterOcr} llamada(s)\n")
-                        }
-                        append("\nModelo: gemini-3.5-flash-lite (respaldo gemini-4-hydrogen) en cola segura.\n")
-                        append("El texto OCR se guardará dentro de tus apuntes (pdf_chunks) y las imágenes sin texto legible no inventarán conceptos.")
+                        append("• Llamadas a la IA: 0 (OCR local en el dispositivo con ML Kit)\n")
+                        append("\nFunciona incluso sin conexión y no consume tu cuota de Gemini.\n")
+                        append("El texto extraído se guarda localmente dentro de tus apuntes (pdf_chunks).")
                     }
                 )
             },
@@ -265,7 +262,7 @@ fun PdfVaultScreen(
                         .heightIn(min = 48.dp)
                         .testTag("confirm_start_ocr_${req.pdf.id}")
                 ) {
-                    Text(if (est.pendingOcrApiCalls > 0) "Iniciar OCR" else "Actualizar mapa")
+                    Text("Iniciar OCR local")
                 }
             },
             dismissButton = {
@@ -525,61 +522,7 @@ fun PdfVaultScreen(
             }
         }
 
-        // Gemini Quota & RPM Telemetry Card
-        item {
-            val waitSeconds = quotaSnapshot.remainingWaitSeconds(quotaClockMs)
-            val isDailyWait = quotaSnapshot.isDailyQuotaExhausted && quotaSnapshot.dailyResetAtMs > quotaClockMs
-            val statusBanner = quotaSnapshot.readableWaitStatus(quotaClockMs)
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = when {
-                        isDailyWait -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                        waitSeconds > 0 -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    }
-                ),
-                modifier = Modifier.fillMaxWidth().testTag("library_quota_status_card")
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Speed,
-                                contentDescription = "Uso de cuota Gemini",
-                                tint = if (isDailyWait) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Uso API: ${quotaSnapshot.requestsUsedLastMinute} / ${quotaSnapshot.rpmLimit} RPM",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (isDailyWait) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Text(
-                            text = "Concurrencia ${quotaSnapshot.effectiveConcurrency}/2" +
-                                if (quotaSnapshot.queuedRequests > 0) " • ${quotaSnapshot.queuedRequests} en cola" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isDailyWait) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (statusBanner.isNotBlank()) {
-                        Text(
-                            text = statusBanner,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isDailyWait) MaterialTheme.colorScheme.onErrorContainer else semantics.gold,
-                            modifier = Modifier.testTag("library_quota_countdown_text")
-                        )
-                    }
-                }
-            }
-        }
+        // Tarjeta "Uso API / RPM / Concurrencia" oculta en Biblioteca (GeminiRateLimiterQueue sigue activo en segundo plano)
 
         // Library-wide Concept Map Coverage & Mastery Meter
         if (pdfsWithTopics.isNotEmpty()) {
@@ -1113,7 +1056,7 @@ fun PdfVaultScreen(
                                                 }
                                             }
                                         },
-                                        enabled = isOnline && estimatingOcrPdfId != pdf.id,
+                                        enabled = estimatingOcrPdfId != pdf.id,
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("start_ocr_${pdf.id}")
@@ -1135,7 +1078,7 @@ fun PdfVaultScreen(
                                                 }
                                             }
                                         },
-                                        enabled = isOnline && estimatingOcrPdfId != pdf.id,
+                                        enabled = estimatingOcrPdfId != pdf.id,
                                         modifier = Modifier
                                             .heightIn(min = 48.dp)
                                             .testTag("retry_failed_ocr_${pdf.id}")
@@ -1489,21 +1432,17 @@ private fun ImportPdfOptionsDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Indexar preguntas con IA (en cola)", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            if (isOnline) "Si falla un archivo o lote, los demás continúan y podrás reintentar."
-                            else "Sin red: se guardará texto local y preguntas base sin conexión.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(checked = useAi && isOnline, onCheckedChange = { useAi = it }, enabled = isOnline)
+                    Text(
+                        text = "Subir PDFs y extraer texto o páginas con imágenes usa procesamiento local en tu dispositivo (0 llamadas a IA, 0 consumo de cuota).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
             }
         },
@@ -1511,9 +1450,9 @@ private fun ImportPdfOptionsDialog(
             TextButton(onClick = {
                 val startP = if (useCustomRange) startPageText.toIntOrNull() else null
                 val endP = if (useCustomRange) endPageText.toIntOrNull() else null
-                onConfirm(selectedTopicIds.toList(), startP, endP, useAi && isOnline, createTopicPerPdf)
+                onConfirm(selectedTopicIds.toList(), startP, endP, false, createTopicPerPdf)
             }) {
-                Text("Guardar e indexar")
+                Text("Guardar localmente")
             }
         },
         dismissButton = {

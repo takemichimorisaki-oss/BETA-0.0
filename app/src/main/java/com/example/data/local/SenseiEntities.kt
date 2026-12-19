@@ -361,4 +361,20 @@ data class GuidedClassProgressEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-
+@Entity(
+    tableName = "ai_response_cache",
+    indices = [
+        Index("featureType"),
+        Index("tutorId"),
+        Index("contentHash")
+    ]
+)
+data class AiResponseCacheEntity(
+    @PrimaryKey val cacheKey: String,
+    val featureType: String,
+    val tutorId: String,
+    val profanityIntensity: Int,
+    val contentHash: String,
+    val responseJson: String,
+    val createdAt: Long = System.currentTimeMillis()
+)

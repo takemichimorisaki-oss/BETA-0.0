@@ -9,13 +9,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -71,7 +74,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
@@ -258,11 +263,20 @@ fun MultiTopicSelectorRow(
                 }
                 OutlinedButton(
                     onClick = onAddNewTopicClick,
-                    modifier = Modifier.testTag("add_topic_button")
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("add_topic_button")
                 ) {
                     Icon(Icons.Default.Add, contentDescription = "Nuevo tema", modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Nuevo tema")
+                    Text(
+                        text = "+ Nuevo",
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip
+                    )
                 }
             }
         }
@@ -284,23 +298,52 @@ fun MultiTopicSelectorRow(
                     val errorPct = if (topic.totalAttempts > 0) {
                         ((topic.errorCount.toFloat() / topic.totalAttempts) * 100).toInt()
                     } else 0
-                    val label = if (errorPct >= 30 && topic.totalAttempts >= 2) {
-                        "${topic.name} • ${errorPct}% fallos"
-                    } else {
-                        topic.name
-                    }
+                    val showErrorBadge = errorPct >= 30 && topic.totalAttempts >= 2
                     FilterChip(
                         selected = selected,
                         onClick = { onToggleTopic(topic.id) },
-                        label = { Text(label) },
+                        label = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.height(24.dp)
+                            ) {
+                                Text(
+                                    text = topic.name,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 170.dp)
+                                )
+                                if (showErrorBadge) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.errorContainer,
+                                        shape = MaterialTheme.shapes.extraSmall
+                                    ) {
+                                        Text(
+                                            text = "${errorPct}% fallos",
+                                            fontSize = 10.sp,
+                                            lineHeight = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        },
                         leadingIcon = if (selected) {
-                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
                         } else null,
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                         ),
-                        modifier = Modifier.testTag("topic_chip_${topic.id}")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("topic_chip_${topic.id}")
                     )
                 }
             }
@@ -363,9 +406,18 @@ fun PersonalityAndVoiceSheet(
                         Spacer(Modifier.width(6.dp))
                         CharacterAvatarBadge(personality = profile, size = 54.dp)
                         Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(profile.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = profile.characterName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
                                 Surface(
                                     color = MaterialTheme.colorScheme.secondaryContainer,
                                     shape = MaterialTheme.shapes.extraSmall
@@ -373,11 +425,19 @@ fun PersonalityAndVoiceSheet(
                                     Text(
                                         text = profile.voiceGenderLabel,
                                         style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
                             }
-                            Text(profile.subtitle, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = profile.shortRole,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -388,20 +448,29 @@ fun PersonalityAndVoiceSheet(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val intensityLabel = when (preferences.profanityIntensity) {
-                            2 -> "Nivel 2 (por defecto): Sin filtro — groserías directas contra el error y explicación clara después"
-                            1 -> "Nivel 1: Crítico firme — regaño coloquial tajante sin groserías fuertes"
-                            else -> "Nivel 0: Estricto limpio — firmeza académica absoluta sin groserías"
+                        val activeLevel = preferences.profanityIntensity.coerceIn(1, 3)
+                        val intensityLabel = when (activeLevel) {
+                            3 -> "Nivel 3 (por defecto): Sin filtro — el más duro, groserías directas contra el error y explicación profesional completa"
+                            2 -> "Nivel 2: Duro — exigente con groserías moderadas contra el error y explicación clara"
+                            else -> "Nivel 1: Firme — cortante y tajante contra el error, sin groserías fuertes"
                         }
-                        Text("Intensidad de Toshiro", style = MaterialTheme.typography.titleMedium)
-                        Text(intensityLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text("Intensidad de Toshiro (Nivel $activeLevel)", style = MaterialTheme.typography.titleMedium)
+                        Text(intensityLabel, style = MaterialTheme.typography.bodySmall)
                         Slider(
-                            value = preferences.profanityIntensity.toFloat(),
-                            onValueChange = { onSetProfanityIntensity(it.toInt()) },
-                            valueRange = 0f..2f,
+                            value = activeLevel.toFloat(),
+                            onValueChange = { onSetProfanityIntensity(kotlin.math.round(it).toInt().coerceIn(1, 3)) },
+                            valueRange = 1f..3f,
                             steps = 1,
                             modifier = Modifier.testTag("profanity_intensity_slider")
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("1 • Firme", style = MaterialTheme.typography.labelSmall)
+                            Text("2 • Duro", style = MaterialTheme.typography.labelSmall)
+                            Text("3 • Sin filtro", style = MaterialTheme.typography.labelSmall)
+                        }
                     }
                 }
             }

@@ -367,6 +367,14 @@ interface SenseiDao {
         }
         return remaining.size
     }
+
+    // --- AI Response Cache (content + tutor reuse) ---
+    @Query("SELECT * FROM ai_response_cache WHERE cacheKey = :cacheKey LIMIT 1")
+    suspend fun getCachedAiResponse(cacheKey: String): AiResponseCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAiResponseCache(entry: AiResponseCacheEntity)
+
+    @Query("DELETE FROM ai_response_cache WHERE createdAt < :olderThanMs")
+    suspend fun pruneOldAiResponseCache(olderThanMs: Long)
 }
-
-

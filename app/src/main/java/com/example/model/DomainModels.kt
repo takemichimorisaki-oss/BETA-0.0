@@ -9,6 +9,7 @@ enum class AiPersonality(
     val id: String,
     val characterName: String,
     val title: String,
+    val shortRole: String,
     val subtitle: String,
     val badgeText: String,
     val voiceGenderLabel: String
@@ -17,7 +18,8 @@ enum class AiPersonality(
         id = "STRICT_DRILL",
         characterName = "Toshiro",
         title = "Toshiro • Catedrático implacable",
-        subtitle = "Docente universitario de alto nivel: explica por pasos con ejemplos precisos y comprueba que entendiste. En nivel 2 corrige errores con groserías directas y autoridad, sin insultos discriminatorios ni amenazas.",
+        shortRole = "Catedrático implacable",
+        subtitle = "Docente universitario de alto nivel: explica por pasos con ejemplos precisos y comprueba que entendiste. Niveles 1 a 3: en nivel 3 corrige errores sin filtro con groserías directas y autoridad, siempre profesional y explicando bien, sin insultos discriminatorios ni amenazas.",
         badgeText = "Toshiro",
         voiceGenderLabel = "Voz Masculina 1"
     ),
@@ -25,6 +27,7 @@ enum class AiPersonality(
         id = "CALM_MENTOR",
         characterName = "Sofi",
         title = "Sofi • Docente cercana y paciente",
+        shortRole = "Docente cercana y paciente",
         subtitle = "Docente universitaria de alto nivel: cercana, cálida y paciente. Explica con precisión paso a paso con ejemplos claros y comprueba que entendiste.",
         badgeText = "Sofi",
         voiceGenderLabel = "Voz Femenina"
@@ -33,6 +36,7 @@ enum class AiPersonality(
         id = "OPTIMISTIC_COACH",
         characterName = "Marco",
         title = "Marco • Docente calmado y motivador",
+        shortRole = "Docente calmado y motivador",
         subtitle = "Docente universitario de alto nivel: calmado y motivador. Explica paso a paso con precisión, ejemplos y enfoques distintos, y comprueba que entendiste.",
         badgeText = "Marco",
         voiceGenderLabel = "Voz Masculina 2"

@@ -474,7 +474,9 @@ class GeminiRateLimiterQueue(
     }
 
     companion object {
-        const val DEFAULT_RPM = 9
+        // Constante editable para ajustar el límite de solicitudes por minuto (RPM) de Gemini.
+        const val EDITABLE_RPM_LIMIT = 9
+        const val DEFAULT_RPM = EDITABLE_RPM_LIMIT
         const val MIN_RPM = 4
         const val MAX_RPM = 25
         const val MAX_CONCURRENCY = 2
