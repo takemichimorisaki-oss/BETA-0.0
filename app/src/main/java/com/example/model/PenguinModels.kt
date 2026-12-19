@@ -353,6 +353,51 @@ object PenguinPhraseBank {
         "¡Nuestra racha sigue creciendo!"
     )
 
+    val tapShortPhrases = listOf(
+        "¡Pío! ¡Listos!",
+        "¡Hola! ¿Repasamos?",
+        "¡Brinco de energía!",
+        "¡A darle hoy!",
+        "¡Qué buen ritmo!",
+        "¡Aquí sigo contigo!"
+    )
+
+    val petHappyPhrases = listOf(
+        "¡Jiji, me encanta!",
+        "¡Qué feliz me haces! ♥",
+        "¡Más mimos, pío pío!",
+        "¡Cosquillas en las alitas!",
+        "¡Súper recargado! ♥"
+    )
+
+    val focusedPhrases = listOf(
+        "Modo enfoque activo.",
+        "Tú concéntrate, yo cuido.",
+        "Respira y lee con calma.",
+        "Vamos por esa respuesta."
+    )
+
+    val correctCelebratePhrases = listOf(
+        "¡Bien hecho! ¡Toma confeti!",
+        "¡Acertaste! ¡Un pescadito!",
+        "¡Brutal! ¡Así se hace!",
+        "¡Pío campeón! ¡Sigue así!"
+    )
+
+    val wrongEncouragePhrases = listOf(
+        "Uy, casi... ¡tú puedes!",
+        "No pasa nada, aprende y sigue.",
+        "¡Ánimo! La próxima cae.",
+        "Error hoy, acierto mañana."
+    )
+
+    val yawnPhrases = listOf(
+        "Bostezooo... ¿un repasito?",
+        "Mmm... tengo sueñito sin estudiar.",
+        "¿Estudiamos 5 min antes de dormir?",
+        "¡Ay, qué flojera! Tócame y vamos."
+    )
+
     fun streakContextPhrases(days: Int): List<String> = when {
         days <= 0 -> listOf(
             "¡Hoy es un día genial para iniciar una nueva racha! 🔥",

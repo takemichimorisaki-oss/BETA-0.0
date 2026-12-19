@@ -243,6 +243,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     ) { mascot, notice, reaction, plan, wokenUp ->
         val todayKey = SpacedRepetitionPlanner.todayDateKey()
         val effectiveSleeping = mascot.isSleeping && !wokenUp
+        val hoursSinceLastStudy = if (mascot.lastStudyTimestamp > 0L) {
+            ((System.currentTimeMillis() - mascot.lastStudyTimestamp) / 3_600_000L).toInt()
+        } else 0
+        val isYawning = !effectiveSleeping && !wokenUp && hoursSinceLastStudy in 18..35
         val effectiveMood: PenguinReactionMood
         val effectiveMessage: String?
         if (reaction.mood != PenguinReactionMood.IDLE && !reaction.message.isNullOrBlank()) {
@@ -251,6 +255,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         } else {
             effectiveMood = when {
                 effectiveSleeping -> PenguinReactionMood.SLEEPING
+                isYawning -> PenguinReactionMood.YAWNING
                 mascot.lostStreakDaysNotice > 0 -> PenguinReactionMood.SAD_GENTLE
                 mascot.isHungry -> PenguinReactionMood.STUDY_REMINDER
                 plan.totalDueCards > 0 -> PenguinReactionMood.STUDY_REMINDER
@@ -258,6 +263,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             }
             effectiveMessage = when {
                 effectiveSleeping -> PenguinPhraseBank.sleepPhrases.first()
+                isYawning -> PenguinPhraseBank.yawnPhrases.first()
                 mascot.lostStreakDaysNotice > 0 ->
                     PenguinPhraseBank.gentleStreakLostPhrase(mascot.lostStreakDaysNotice)
                 mascot.isHungry -> "¡Tengo hambre! Completa una lección para darme pescaditos 🐟"
@@ -265,7 +271,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     "Recordatorio de estudio: tienes ${plan.totalDueCards} tarjetas pendientes hoy. ¡Mantén tu racha!"
                 plan.totalDueCards > 0 ->
                     "Quedan ${plan.totalDueCards} tarjetas por repasar hoy. ¡Tú puedes!"
-                else -> "¡Vas al día con tu plan! Tócame para saludar o prueba el Examen Oral."
+                else -> "¡Tócame o mantenme presionado para jugar!"
             }
         }
         mascot.copy(
@@ -1921,15 +1927,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.CELEBRATING,
                         message = if (retryErrorId != null) {
-                            "¡Error corregido y dominado! ¡Excelente esfuerzo! 🐟✨"
+                            "¡Error corregido y dominado! ¡Toma confeti! 🐟✨"
                         } else {
-                            "¡Excelente acierto! Cada respuesta firme acerca la meta 🐟"
+                            pickNonRepeatingPhrase(PenguinPhraseBank.correctCelebratePhrases)
                         }
                     )
                 } else {
                     triggerPenguinReaction(
-                        PenguinReactionMood.ENCOURAGING,
-                        "¡Ánimo! Fallar mientras practicas te hace más fuerte en el examen."
+                        PenguinReactionMood.SAD_GENTLE,
+                        pickNonRepeatingPhrase(PenguinPhraseBank.wrongEncouragePhrases)
                     )
                 }
 
@@ -2647,17 +2653,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     private fun soundEffectForMood(mood: PenguinReactionMood): PenguinSoundEffect? = when (mood) {
         PenguinReactionMood.IDLE,
+        PenguinReactionMood.FOCUSED,
         PenguinReactionMood.WALKING,
         PenguinReactionMood.LOOKING_AT_USER -> null
         PenguinReactionMood.GREETING,
         PenguinReactionMood.TAPPED,
         PenguinReactionMood.ENCOURAGING,
         PenguinReactionMood.STUDY_REMINDER -> PenguinSoundEffect.BABY_CALL
+        PenguinReactionMood.HAPPY_PETTED -> PenguinSoundEffect.PET
         PenguinReactionMood.CELEBRATING,
         PenguinReactionMood.DANCING,
         PenguinReactionMood.CLAPPING,
         PenguinReactionMood.JUMPING -> PenguinSoundEffect.STREAK_CELEBRATION
         PenguinReactionMood.FED -> PenguinSoundEffect.EAT_FISH
+        PenguinReactionMood.YAWNING,
         PenguinReactionMood.SLEEPING -> PenguinSoundEffect.SLEEP
         PenguinReactionMood.WAKING_UP -> PenguinSoundEffect.WAKE_UP
         PenguinReactionMood.SAD_GENTLE -> PenguinSoundEffect.SAD_GENTLE
@@ -2710,6 +2719,25 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun setFloatingMascotVisible(visible: Boolean) {
         viewModelScope.launch {
             prefs.setFloatingMascotVisible(visible)
+        }
+    }
+
+    fun setPenguinAnimationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setPenguinAnimationsEnabled(enabled)
+        }
+    }
+
+    fun petPenguinHappy() {
+        _wokenUpThisSession.value = true
+        val line = pickNonRepeatingPhrase(PenguinPhraseBank.petHappyPhrases)
+        triggerPenguinReaction(
+            mood = PenguinReactionMood.HAPPY_PETTED,
+            message = line,
+            soundOverride = PenguinSoundEffect.PET
+        )
+        viewModelScope.launch {
+            prefs.petTapCare()
         }
     }
 
@@ -2806,23 +2834,19 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             return
         }
         val lines = buildList {
-            addAll(
-                PenguinPhraseBank.contextualPhrases(
-                    hungerLevel = current.hungerLevel,
-                    happinessLevel = current.happinessLevel,
-                    streakDays = current.studyStreakDays,
-                    isSleeping = false
-                )
-            )
-            if (plan.totalDueCards > 0) {
-                add("¡Oye! Tenemos ${plan.totalDueCards} tarjetas pendientes hoy. ¿Hacemos una ronda?")
+            addAll(PenguinPhraseBank.tapShortPhrases)
+            if (current.hungerLevel < 35) {
+                add("¡Pío! Un pescadito porfa 🐟")
+            } else if (plan.totalDueCards > 0) {
+                add("¡${plan.totalDueCards} tarjetas pendientes!")
             }
-            add("Con mi ${current.equippedOutfit.title} me siento invencible.")
-            add("Nota 7 a 10 = +5 pescados • Nota 1 a 6 = +1 pescado 🐟")
+            if (current.studyStreakDays > 0) {
+                add("¡Racha de ${current.studyStreakDays}d! 🔥")
+            }
         }
         val line = pickNonRepeatingPhrase(lines)
         triggerPenguinReaction(
-            mood = PenguinReactionMood.GREETING,
+            mood = PenguinReactionMood.JUMPING,
             message = line,
             soundOverride = PenguinSoundEffect.BABY_CALL
         )

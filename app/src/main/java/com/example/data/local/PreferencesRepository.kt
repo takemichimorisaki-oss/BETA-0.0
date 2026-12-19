@@ -115,6 +115,7 @@ class PreferencesRepository(private val context: Context) {
         val PENGUIN_LAST_STUDY_TS = longPreferencesKey("penguin_last_study_ts")
         val PENGUIN_LOST_STREAK_NOTICE = intPreferencesKey("penguin_lost_streak_notice")
         val PENGUIN_FLOATING_VISIBLE = booleanPreferencesKey("penguin_floating_visible")
+        val PENGUIN_ANIMATIONS_ENABLED = booleanPreferencesKey("penguin_animations_enabled")
 
         // Exams & Notifications
         val PENGUIN_EXAMS_JSON = stringPreferencesKey("penguin_exams_json")
@@ -253,7 +254,8 @@ class PreferencesRepository(private val context: Context) {
             lostStreakDaysNotice = (prefs[Keys.PENGUIN_LOST_STREAK_NOTICE] ?: 0).coerceAtLeast(0),
             isSleeping = computeIsSleeping(lastStudyTs, now),
             floatingMascotVisible = prefs[Keys.PENGUIN_FLOATING_VISIBLE] ?: true,
-            soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true
+            soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
+            animationsEnabled = prefs[Keys.PENGUIN_ANIMATIONS_ENABLED] ?: true
         )
     }
 
@@ -612,7 +614,8 @@ class PreferencesRepository(private val context: Context) {
                 lostStreakDaysNotice = (prefs[Keys.PENGUIN_LOST_STREAK_NOTICE] ?: 0).coerceAtLeast(0),
                 isSleeping = computeIsSleeping(lastStudyTs, now),
                 floatingMascotVisible = prefs[Keys.PENGUIN_FLOATING_VISIBLE] ?: true,
-                soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true
+                soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
+                animationsEnabled = prefs[Keys.PENGUIN_ANIMATIONS_ENABLED] ?: true
             )
         }
         return errorMsg?.let { Result.failure(IllegalStateException(it)) }
@@ -777,6 +780,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setFloatingMascotVisible(visible: Boolean) {
         context.senseiDataStore.edit { it[Keys.PENGUIN_FLOATING_VISIBLE] = visible }
+    }
+
+    suspend fun setPenguinAnimationsEnabled(enabled: Boolean) {
+        context.senseiDataStore.edit { it[Keys.PENGUIN_ANIMATIONS_ENABLED] = enabled }
     }
 
     private fun readNotificationSettingsFrom(prefs: Preferences): PenguinNotificationSettings =

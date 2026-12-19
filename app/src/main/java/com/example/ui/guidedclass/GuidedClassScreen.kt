@@ -109,8 +109,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.AppContainer
 import com.example.data.pdf.ConceptMapProgress
 import com.example.model.AiPersonality
+import com.example.model.PenguinPhraseBank
+import com.example.model.PenguinReactionMood
 import com.example.ui.components.CharacterAvatarBadge
 import com.example.ui.components.JapaneseDojoBackdrop
+import com.example.ui.components.LocalPenguinMascotActions
+import com.example.ui.components.LocalPenguinMascotState
+import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.components.ToriiGateMotifIcon
 import com.example.ui.theme.LocalSenseiSemanticColors
@@ -1265,35 +1270,133 @@ private fun GuidedClassLectureView(
             }
         }
 
-        // Real Progress Bar: "Sección X de Y • A de B conceptos"
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val coveredCount = (uiState.coveredConceptIds + step.targetConceptIds).size.coerceAtMost(plan.totalConceptCount.coerceAtLeast(1))
-            val progressText = if (plan.usedConceptMap && plan.totalConceptCount > 0) {
-                "Sección ${stepIndex + 1} de $totalSteps • $coveredCount de ${plan.totalConceptCount} conceptos"
-            } else {
-                "Sección ${stepIndex + 1} de $totalSteps (Págs. ${step.startPage1Based}–${step.endPage1Based})"
+        // Real Progress Bar: "Sección X de Y • A de B conceptos" + Pingüi interactivo en clase
+        val mascot = LocalPenguinMascotState.current
+        val mascotActions = LocalPenguinMascotActions.current
+        val initialMascotNonce = remember { mascot.reactionNonce }
+        var lastCheckpointEval by remember { mutableStateOf(uiState.checkpointEvaluation) }
+        var lastCheckpointMascotNonce by remember { mutableStateOf(mascot.reactionNonce) }
+        var checkpointBubble by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(uiState.checkpointEvaluation) {
+            val currentEval = uiState.checkpointEvaluation
+            if (currentEval != lastCheckpointEval) {
+                lastCheckpointEval = currentEval
+                lastCheckpointMascotNonce = mascot.reactionNonce
+                checkpointBubble = when {
+                    currentEval == null -> null
+                    currentEval.verdict == ClassAnswerVerdict.CORRECT ->
+                        PenguinPhraseBank.correctCelebratePhrases.random()
+                    else ->
+                        PenguinPhraseBank.wrongEncouragePhrases.random()
+                }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        }
+
+        val hasFreshTapReaction = mascot.reactionNonce != initialMascotNonce &&
+            mascot.reactionNonce != lastCheckpointMascotNonce &&
+            (mascot.reactionMood == PenguinReactionMood.JUMPING ||
+                mascot.reactionMood == PenguinReactionMood.HAPPY_PETTED ||
+                mascot.reactionMood == PenguinReactionMood.TAPPED)
+
+        val classPenguinMood = when {
+            hasFreshTapReaction -> mascot.reactionMood
+            uiState.checkpointEvaluation?.verdict == ClassAnswerVerdict.CORRECT ->
+                PenguinReactionMood.CELEBRATING
+            uiState.checkpointEvaluation != null ->
+                PenguinReactionMood.SAD_GENTLE
+            else -> PenguinReactionMood.FOCUSED
+        }
+
+        val classPenguinBubble = when {
+            hasFreshTapReaction -> mascot.reactionMessage?.takeIf { it.isNotBlank() }
+            uiState.checkpointEvaluation != null -> checkpointBubble
+            else -> null
+        }
+
+        val classPenguinNonce = if (hasFreshTapReaction) {
+            mascot.reactionNonce
+        } else {
+            uiState.checkpointEvaluation?.hashCode()?.toLong() ?: 0L
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    text = progressText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.testTag("guided_class_progress_summary")
+                val coveredCount = (uiState.coveredConceptIds + step.targetConceptIds).size.coerceAtMost(plan.totalConceptCount.coerceAtLeast(1))
+                val progressText = if (plan.usedConceptMap && plan.totalConceptCount > 0) {
+                    "Sección ${stepIndex + 1} de $totalSteps • $coveredCount de ${plan.totalConceptCount} conceptos"
+                } else {
+                    "Sección ${stepIndex + 1} de $totalSteps (Págs. ${step.startPage1Based}–${step.endPage1Based})"
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).testTag("guided_class_progress_summary")
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "${((stepIndex + 1) * 100) / totalSteps}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (stepIndex + 1).toFloat() / totalSteps.toFloat() },
+                    modifier = Modifier.fillMaxWidth().height(6.dp)
                 )
-                Text(
-                    text = "${((stepIndex + 1) * 100) / totalSteps}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (!classPenguinBubble.isNullOrBlank()) {
+                    Surface(
+                        color = when (classPenguinMood) {
+                            PenguinReactionMood.CELEBRATING -> semantics.success.copy(alpha = 0.14f)
+                            PenguinReactionMood.SAD_GENTLE -> semantics.gold.copy(alpha = 0.16f)
+                            PenguinReactionMood.HAPPY_PETTED -> semantics.sakuraAccent.copy(alpha = 0.16f)
+                            else -> MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.testTag("guided_class_penguin_bubble")
+                    ) {
+                        Text(
+                            text = "${mascot.petName}: $classPenguinBubble",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
-            LinearProgressIndicator(
-                progress = { (stepIndex + 1).toFloat() / totalSteps.toFloat() },
-                modifier = Modifier.fillMaxWidth().height(6.dp)
+
+            PenguinMascotCanvas(
+                outfit = mascot.equippedOutfit,
+                accessory = mascot.equippedAccessory,
+                hat = mascot.equippedHat,
+                scarf = mascot.equippedScarf,
+                happinessLevel = mascot.happinessLevel,
+                hungerLevel = mascot.hungerLevel,
+                mood = classPenguinMood,
+                reactionNonce = classPenguinNonce,
+                animationsEnabled = mascot.animationsEnabled,
+                size = 48.dp,
+                onTap = mascotActions.onTapPenguin,
+                onPet = mascotActions.onPetPenguin,
+                modifier = Modifier.testTag("guided_class_penguin_canvas")
             )
         }
 

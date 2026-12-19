@@ -440,6 +440,28 @@ fun StudySessionScreen(
                 }
             }
 
+            if (studyState.feedback == null) {
+                item {
+                    val mascot = LocalPenguinMascotState.current
+                    PenguinCompanionReactionBanner(
+                        visible = true,
+                        overrideMood = if (mascot.reactionMood == PenguinReactionMood.HAPPY_PETTED ||
+                            mascot.reactionMood == PenguinReactionMood.JUMPING ||
+                            mascot.reactionMood == PenguinReactionMood.TAPPED
+                        ) {
+                            mascot.reactionMood
+                        } else {
+                            PenguinReactionMood.FOCUSED
+                        },
+                        defaultMessage = if (studyState.mode == StudyMode.EXAM_SIMULATION) {
+                            "Concentrado en tu simulacro. ¡Tú puedes!"
+                        } else {
+                            "Modo enfoque activo. Lee con calma."
+                        }
+                    )
+                }
+            }
+
             // Structured (a / b / c) Feedback + Follow-up Challenge + Pingüi companion reaction
             studyState.feedback?.let { fb ->
                 item {
@@ -1130,12 +1152,16 @@ private fun SessionCompletedSummaryView(
                 PenguinMascotCanvas(
                     outfit = mascot.equippedOutfit,
                     accessory = mascot.equippedAccessory,
+                    hat = mascot.equippedHat,
+                    scarf = mascot.equippedScarf,
                     happinessLevel = mascot.happinessLevel,
                     hungerLevel = mascot.hungerLevel,
-                    mood = if (gradeValue >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                    mood = if (gradeValue >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.SAD_GENTLE,
                     reactionNonce = mascot.reactionNonce + 1L,
+                    animationsEnabled = mascot.animationsEnabled,
                     size = 90.dp,
                     onTap = mascotActions.onTapPenguin,
+                    onPet = mascotActions.onPetPenguin,
                     modifier = Modifier.testTag("completed_penguin_canvas")
                 )
                 Text("Lección completada", style = MaterialTheme.typography.headlineMedium)

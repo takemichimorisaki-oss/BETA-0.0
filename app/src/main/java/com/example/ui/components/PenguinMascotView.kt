@@ -17,6 +17,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,11 +61,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -110,8 +116,10 @@ data class PenguinMascotActions(
     val onFeedFeast: () -> Unit = {},
     val onCareForPenguin: () -> Unit = {},
     val onTapPenguin: () -> Unit = {},
+    val onPetPenguin: () -> Unit = {},
     val onRenamePenguin: (String) -> Unit = {},
     val onToggleSoundMute: () -> Unit = {},
+    val onToggleAnimations: (Boolean) -> Unit = {},
     val onResetAppearance: () -> Unit = {}
 )
 
@@ -166,14 +174,25 @@ fun PenguinMascotCanvas(
     hungerLevel: Int = 75,
     mood: PenguinReactionMood = PenguinReactionMood.IDLE,
     reactionNonce: Long = 0L,
+    animationsEnabled: Boolean = LocalPenguinMascotState.current.animationsEnabled,
     size: Dp = 88.dp,
     onTap: (() -> Unit)? = null,
+    onPet: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val country = LocalCountryTheme.current
     val ringColor = MaterialTheme.colorScheme.primary
-    val accentColor = when (mood) {
+    val scope = rememberCoroutineScope()
+
+    var localHappyHold by remember { mutableStateOf(false) }
+    var dragHappySent by remember { mutableStateOf(false) }
+    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
+
+    val effectiveMood = if (localHappyHold) PenguinReactionMood.HAPPY_PETTED else mood
+
+    val accentColor = when (effectiveMood) {
         PenguinReactionMood.CELEBRATING,
         PenguinReactionMood.FED,
         PenguinReactionMood.DANCING,
@@ -181,8 +200,11 @@ fun PenguinMascotCanvas(
         PenguinReactionMood.JUMPING -> semantics.success
         PenguinReactionMood.ENCOURAGING, PenguinReactionMood.WAKING_UP -> semantics.gold
         PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.SAD_GENTLE -> MaterialTheme.colorScheme.tertiary
-        PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING -> semantics.sakuraAccent
-        PenguinReactionMood.SLEEPING -> MaterialTheme.colorScheme.secondary
+        PenguinReactionMood.TAPPED,
+        PenguinReactionMood.HAPPY_PETTED,
+        PenguinReactionMood.GREETING -> semantics.sakuraAccent
+        PenguinReactionMood.FOCUSED -> MaterialTheme.colorScheme.primary
+        PenguinReactionMood.YAWNING, PenguinReactionMood.SLEEPING -> MaterialTheme.colorScheme.secondary
         PenguinReactionMood.IDLE, PenguinReactionMood.WALKING, PenguinReactionMood.LOOKING_AT_USER -> ringColor
     }
 
@@ -194,55 +216,117 @@ fun PenguinMascotCanvas(
         CountryTheme.CHINA -> Color(0xFF341212)
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "penguin_idle")
-    val idleBob by infiniteTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = when (mood) {
-                    PenguinReactionMood.CELEBRATING, PenguinReactionMood.DANCING -> 520
-                    PenguinReactionMood.SLEEPING -> 2200
-                    else -> 1500
-                },
-                easing = FastOutSlowInEasing
+    // Idle & mood continuous animations (strictly paused when animationsEnabled == false)
+    val idleBob: Float
+    val breathProgress: Float
+    val wingFlutter: Float
+    val sparkleSpin: Float
+    val yawnCycle: Float
+    val sleepDrift: Float
+
+    if (animationsEnabled) {
+        val infiniteTransition = rememberInfiniteTransition(label = "penguin_idle")
+        val bobAnim by infiniteTransition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (effectiveMood) {
+                        PenguinReactionMood.CELEBRATING,
+                        PenguinReactionMood.DANCING,
+                        PenguinReactionMood.HAPPY_PETTED -> 520
+                        PenguinReactionMood.FOCUSED -> 1900
+                        PenguinReactionMood.SLEEPING,
+                        PenguinReactionMood.YAWNING -> 2200
+                        else -> 1500
+                    },
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
             ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "idle_bob"
-    )
-    val wingFlutter by infiniteTransition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(
-                durationMillis = if (
-                    mood == PenguinReactionMood.CELEBRATING ||
-                    mood == PenguinReactionMood.TAPPED ||
-                    mood == PenguinReactionMood.GREETING ||
-                    mood == PenguinReactionMood.DANCING ||
-                    mood == PenguinReactionMood.CLAPPING
-                ) 260 else 1300,
-                easing = FastOutSlowInEasing
+            label = "idle_bob"
+        )
+        val breathAnim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (effectiveMood == PenguinReactionMood.SLEEPING) 2400 else 1700,
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
             ),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wing_flutter"
-    )
-    val sparkleSpin by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "sparkle_spin"
-    )
+            label = "breath_cycle"
+        )
+        val wingAnim by infiniteTransition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = if (
+                        effectiveMood == PenguinReactionMood.CELEBRATING ||
+                        effectiveMood == PenguinReactionMood.TAPPED ||
+                        effectiveMood == PenguinReactionMood.HAPPY_PETTED ||
+                        effectiveMood == PenguinReactionMood.GREETING ||
+                        effectiveMood == PenguinReactionMood.DANCING ||
+                        effectiveMood == PenguinReactionMood.CLAPPING
+                    ) 230 else 1300,
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "wing_flutter"
+        )
+        val spinAnim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "sparkle_spin"
+        )
+        val yawnAnim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "yawn_cycle"
+        )
+        val zzzAnim by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "sleep_drift"
+        )
+        idleBob = bobAnim
+        breathProgress = breathAnim
+        wingFlutter = wingAnim
+        sparkleSpin = spinAnim
+        yawnCycle = yawnAnim
+        sleepDrift = zzzAnim
+    } else {
+        idleBob = 0f
+        breathProgress = 0.5f
+        wingFlutter = 0f
+        sparkleSpin = 0f
+        yawnCycle = if (effectiveMood == PenguinReactionMood.YAWNING) 0.85f else 0f
+        sleepDrift = 0.35f
+    }
 
     var isBlinking by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(animationsEnabled, effectiveMood) {
+        if (!animationsEnabled) {
+            isBlinking = false
+            return@LaunchedEffect
+        }
         while (true) {
-            delay(3200L)
+            delay(if (effectiveMood == PenguinReactionMood.FOCUSED) 4200L else 3200L)
             isBlinking = true
             delay(130L)
             isBlinking = false
@@ -252,65 +336,153 @@ fun PenguinMascotCanvas(
     val jumpOffset = remember { Animatable(0f) }
     val popScale = remember { Animatable(1f) }
     val tiltDeg = remember { Animatable(0f) }
-    val particleAlpha = remember { Animatable(0f) }
+    val particleProgress = remember { Animatable(0f) }
 
-    LaunchedEffect(reactionNonce, mood) {
-        if (reactionNonce == 0L && mood == PenguinReactionMood.IDLE) return@LaunchedEffect
-        val targetJump = when (mood) {
+    LaunchedEffect(reactionNonce, effectiveMood, animationsEnabled) {
+        if (!animationsEnabled) {
+            jumpOffset.snapTo(0f)
+            popScale.snapTo(1f)
+            tiltDeg.snapTo(
+                when (effectiveMood) {
+                    PenguinReactionMood.SAD_GENTLE -> -6f
+                    PenguinReactionMood.FOCUSED -> 3f
+                    else -> 0f
+                }
+            )
+            particleProgress.snapTo(
+                if (effectiveMood == PenguinReactionMood.CELEBRATING || effectiveMood == PenguinReactionMood.FED) 0.4f else 0f
+            )
+            return@LaunchedEffect
+        }
+        if (reactionNonce == 0L && effectiveMood == PenguinReactionMood.IDLE) return@LaunchedEffect
+        val targetJump = when (effectiveMood) {
             PenguinReactionMood.CELEBRATING,
             PenguinReactionMood.FED,
             PenguinReactionMood.JUMPING,
-            PenguinReactionMood.DANCING -> -0.11f
-            PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING, PenguinReactionMood.WAKING_UP -> -0.09f
+            PenguinReactionMood.DANCING -> -0.14f
+            PenguinReactionMood.TAPPED,
+            PenguinReactionMood.HAPPY_PETTED,
+            PenguinReactionMood.GREETING,
+            PenguinReactionMood.WAKING_UP -> -0.11f
             PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.CLAPPING -> -0.06f
             PenguinReactionMood.ENCOURAGING -> -0.03f
-            PenguinReactionMood.SLEEPING, PenguinReactionMood.SAD_GENTLE -> 0.01f
+            PenguinReactionMood.FOCUSED -> -0.01f
+            PenguinReactionMood.SLEEPING,
+            PenguinReactionMood.YAWNING,
+            PenguinReactionMood.SAD_GENTLE -> 0.02f
             PenguinReactionMood.IDLE, PenguinReactionMood.WALKING, PenguinReactionMood.LOOKING_AT_USER -> 0f
         }
-        val targetScale = when (mood) {
+        val targetScale = when (effectiveMood) {
             PenguinReactionMood.CELEBRATING,
             PenguinReactionMood.TAPPED,
+            PenguinReactionMood.HAPPY_PETTED,
             PenguinReactionMood.GREETING,
             PenguinReactionMood.FED,
-            PenguinReactionMood.DANCING -> 1.11f
+            PenguinReactionMood.DANCING -> 1.12f
             PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.WAKING_UP, PenguinReactionMood.CLAPPING -> 1.07f
             PenguinReactionMood.ENCOURAGING, PenguinReactionMood.JUMPING -> 1.04f
             else -> 1f
         }
-        val targetTilt = when (mood) {
-            PenguinReactionMood.ENCOURAGING, PenguinReactionMood.SAD_GENTLE -> -7f
-            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.GREETING -> 7f
-            PenguinReactionMood.TAPPED, PenguinReactionMood.DANCING -> -6f
+        val targetTilt = when (effectiveMood) {
+            PenguinReactionMood.ENCOURAGING, PenguinReactionMood.SAD_GENTLE -> -8f
+            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.GREETING -> 8f
+            PenguinReactionMood.TAPPED, PenguinReactionMood.HAPPY_PETTED, PenguinReactionMood.DANCING -> -7f
+            PenguinReactionMood.FOCUSED -> 3f
             else -> 0f
         }
         launch {
-            jumpOffset.animateTo(targetJump, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium))
-            jumpOffset.animateTo(0f, spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow))
+            jumpOffset.animateTo(
+                targetJump,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+            )
+            jumpOffset.animateTo(
+                0f,
+                spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow)
+            )
         }
         launch {
             popScale.animateTo(targetScale, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
             popScale.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy))
         }
         launch {
-            tiltDeg.animateTo(targetTilt, tween(160))
-            if (mood == PenguinReactionMood.STUDY_REMINDER || mood == PenguinReactionMood.DANCING) {
-                tiltDeg.animateTo(-targetTilt, tween(160))
+            tiltDeg.animateTo(targetTilt, tween(150))
+            if (
+                effectiveMood == PenguinReactionMood.STUDY_REMINDER ||
+                effectiveMood == PenguinReactionMood.DANCING ||
+                effectiveMood == PenguinReactionMood.HAPPY_PETTED
+            ) {
+                tiltDeg.animateTo(-targetTilt, tween(150))
             }
-            tiltDeg.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+            tiltDeg.animateTo(
+                if (effectiveMood == PenguinReactionMood.SAD_GENTLE) -5f else 0f,
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy)
+            )
         }
-        if (mood != PenguinReactionMood.IDLE) {
+        if (effectiveMood != PenguinReactionMood.IDLE && effectiveMood != PenguinReactionMood.FOCUSED) {
             launch {
-                particleAlpha.snapTo(1f)
-                particleAlpha.animateTo(0f, tween(1100))
+                particleProgress.snapTo(0.01f)
+                particleProgress.animateTo(1f, tween(durationMillis = 1200, easing = FastOutSlowInEasing))
+                if (effectiveMood != PenguinReactionMood.CELEBRATING && effectiveMood != PenguinReactionMood.DANCING) {
+                    particleProgress.snapTo(0f)
+                }
             }
         }
     }
 
-    val interactiveMod = if (onTap != null) {
+    val interactiveMod = if (onTap != null || onPet != null) {
         modifier
             .size(size)
-            .clickable(role = Role.Button, onClick = onTap)
-            .semantics { contentDescription = "Mascota interactiva Pingüinito. Toca para saludar" }
+            .pointerInput(onTap, onPet) {
+                detectTapGestures(
+                    onTap = { onTap?.invoke() },
+                    onLongPress = {
+                        localHappyHold = true
+                        onPet?.invoke()
+                        scope.launch {
+                            delay(1200L)
+                            localHappyHold = false
+                        }
+                    }
+                )
+            }
+            .pointerInput(onPet) {
+                if (onPet != null) {
+                    detectDragGestures(
+                        onDragStart = {
+                            localHappyHold = true
+                            dragHappySent = false
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            scope.launch {
+                                val limit = this@pointerInput.size.width * 0.14f
+                                dragOffsetX.snapTo((dragOffsetX.value + dragAmount.x * 0.35f).coerceIn(-limit, limit))
+                                dragOffsetY.snapTo((dragOffsetY.value + dragAmount.y * 0.35f).coerceIn(-limit, limit))
+                            }
+                            if (!dragHappySent) {
+                                dragHappySent = true
+                                onPet()
+                            }
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                launch { dragOffsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                launch { dragOffsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                delay(650L)
+                                localHappyHold = false
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                launch { dragOffsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                launch { dragOffsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                localHappyHold = false
+                            }
+                        }
+                    )
+                }
+            }
+            .semantics { contentDescription = "Mascota interactiva Pingüinito. Toca para saludar o mantén/arrastra para mimar" }
     } else {
         modifier.size(size)
     }
@@ -326,24 +498,33 @@ fun PenguinMascotCanvas(
             center = Offset(w * 0.5f, h * 0.52f)
         )
         drawCircle(
-            color = accentColor.copy(alpha = 0.55f),
+            color = accentColor.copy(alpha = 0.62f),
             radius = w * 0.48f,
             center = Offset(w * 0.5f, h * 0.52f),
-            style = Stroke(width = w * 0.03f)
+            style = Stroke(width = w * 0.032f)
         )
 
-        // Celebratory / reaction sparkles inside ring
-        val burstAlpha = particleAlpha.value.coerceAtLeast(
-            if (mood == PenguinReactionMood.CELEBRATING || mood == PenguinReactionMood.DANCING) 0.55f else 0f
-        )
-        if (burstAlpha > 0.05f && mood != PenguinReactionMood.SLEEPING) {
+        // Confetti burst + jumping orange fish on CELEBRATING / FED / DANCING
+        val pProg = particleProgress.value
+        val showConfetti = (effectiveMood == PenguinReactionMood.CELEBRATING ||
+            effectiveMood == PenguinReactionMood.DANCING ||
+            effectiveMood == PenguinReactionMood.FED) && (pProg > 0f || !animationsEnabled)
+        if (showConfetti) {
+            val confettiT = if (animationsEnabled) pProg.coerceIn(0f, 1f) else 0.4f
+            val confettiAlpha = if (animationsEnabled) (1f - (confettiT * 0.85f)).coerceIn(0.2f, 1f) else 0.85f
+            drawCelebrationConfetti(w, h, confettiT, confettiAlpha)
+            drawJumpingRewardFish(w, h, confettiT, confettiAlpha)
+        } else if (pProg > 0.01f && effectiveMood != PenguinReactionMood.SLEEPING && effectiveMood != PenguinReactionMood.YAWNING) {
+            val sparkAlpha = (1f - pProg).coerceIn(0f, 1f)
             rotate(degrees = sparkleSpin * 0.25f, pivot = Offset(w * 0.5f, h * 0.5f)) {
-                val sparkColor = when (mood) {
-                    PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED, PenguinReactionMood.DANCING -> Color(0xFFFBBF24)
-                    PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING -> Color(0xFFF472B6)
-                    PenguinReactionMood.ENCOURAGING, PenguinReactionMood.SAD_GENTLE -> Color(0xFF38BDF8)
+                val sparkColor = when (effectiveMood) {
+                    PenguinReactionMood.TAPPED,
+                    PenguinReactionMood.HAPPY_PETTED,
+                    PenguinReactionMood.GREETING -> Color(0xFFF472B6)
+                    PenguinReactionMood.ENCOURAGING,
+                    PenguinReactionMood.SAD_GENTLE -> Color(0xFF38BDF8)
                     else -> Color(0xFFF59E0B)
-                }.copy(alpha = burstAlpha)
+                }.copy(alpha = sparkAlpha)
                 drawCircle(sparkColor, radius = w * 0.025f, center = Offset(w * 0.16f, h * 0.22f))
                 drawCircle(sparkColor, radius = w * 0.022f, center = Offset(w * 0.84f, h * 0.20f))
                 drawCircle(sparkColor, radius = w * 0.018f, center = Offset(w * 0.14f, h * 0.68f))
@@ -351,12 +532,16 @@ fun PenguinMascotCanvas(
             }
         }
 
-        val totalDy = (idleBob * h * 0.016f) + (jumpOffset.value * h)
-        val scale = popScale.value
+        val breathY = 1f + (breathProgress - 0.5f) * (if (effectiveMood == PenguinReactionMood.SLEEPING) 0.05f else 0.036f)
+        val breathX = 1f - (breathProgress - 0.5f) * 0.022f
+        val totalDy = (idleBob * h * 0.016f) + (jumpOffset.value * h) + dragOffsetY.value
+        val totalDx = dragOffsetX.value
+        val scaleX = popScale.value * breathX
+        val scaleY = popScale.value * breathY
 
         withTransform({
-            translate(left = 0f, top = totalDy)
-            scale(scaleX = scale, scaleY = scale, pivot = Offset(w * 0.5f, h * 0.58f))
+            translate(left = totalDx, top = totalDy)
+            scale(scaleX = scaleX, scaleY = scaleY, pivot = Offset(w * 0.5f, h * 0.62f))
             rotate(degrees = tiltDeg.value, pivot = Offset(w * 0.5f, h * 0.58f))
         }) {
             // Back accessories (Wooden Katana or Calligraphy Brush)
@@ -416,15 +601,21 @@ fun PenguinMascotCanvas(
             drawOval(color = Color(0xFFF59E0B), topLeft = Offset(w * 0.54f, h * 0.83f), size = Size(w * 0.18f, h * 0.09f))
 
             // Animated Flippers
-            val wingLift = when (mood) {
+            val wingLift = when (effectiveMood) {
                 PenguinReactionMood.CELEBRATING,
                 PenguinReactionMood.FED,
                 PenguinReactionMood.DANCING,
                 PenguinReactionMood.CLAPPING,
-                PenguinReactionMood.JUMPING -> -18f + (wingFlutter * 12f)
-                PenguinReactionMood.TAPPED, PenguinReactionMood.GREETING, PenguinReactionMood.WAKING_UP -> -13f + (wingFlutter * 10f)
+                PenguinReactionMood.JUMPING -> -20f + (wingFlutter * 14f)
+                PenguinReactionMood.TAPPED,
+                PenguinReactionMood.HAPPY_PETTED,
+                PenguinReactionMood.GREETING,
+                PenguinReactionMood.WAKING_UP -> -15f + (wingFlutter * 12f)
                 PenguinReactionMood.STUDY_REMINDER -> -10f + (wingFlutter * 8f)
+                PenguinReactionMood.FOCUSED -> -4f + (wingFlutter * 2f)
+                PenguinReactionMood.YAWNING -> -8f * yawnCycle
                 PenguinReactionMood.SLEEPING -> 6f
+                PenguinReactionMood.SAD_GENTLE -> 10f
                 else -> wingFlutter * 4f
             }
             val flipperColor = Color(0xFF1E3A5F)
@@ -461,16 +652,17 @@ fun PenguinMascotCanvas(
             )
 
             // Expressive Eyes based on mood & blink state
-            val joyfulEyes = mood == PenguinReactionMood.CELEBRATING ||
-                mood == PenguinReactionMood.FED ||
-                mood == PenguinReactionMood.TAPPED ||
-                mood == PenguinReactionMood.GREETING ||
-                mood == PenguinReactionMood.DANCING ||
-                mood == PenguinReactionMood.CLAPPING ||
-                mood == PenguinReactionMood.WAKING_UP
+            val joyfulEyes = effectiveMood == PenguinReactionMood.CELEBRATING ||
+                effectiveMood == PenguinReactionMood.FED ||
+                effectiveMood == PenguinReactionMood.TAPPED ||
+                effectiveMood == PenguinReactionMood.HAPPY_PETTED ||
+                effectiveMood == PenguinReactionMood.GREETING ||
+                effectiveMood == PenguinReactionMood.DANCING ||
+                effectiveMood == PenguinReactionMood.CLAPPING ||
+                effectiveMood == PenguinReactionMood.WAKING_UP
 
             when {
-                mood == PenguinReactionMood.SLEEPING || isBlinking -> {
+                effectiveMood == PenguinReactionMood.SLEEPING || isBlinking -> {
                     drawLine(
                         color = Color(0xFF0F172A),
                         start = Offset(w * 0.36f, h * 0.285f),
@@ -482,6 +674,23 @@ fun PenguinMascotCanvas(
                         color = Color(0xFF0F172A),
                         start = Offset(w * 0.55f, h * 0.285f),
                         end = Offset(w * 0.64f, h * 0.285f),
+                        strokeWidth = w * 0.025f,
+                        cap = StrokeCap.Round
+                    )
+                }
+                effectiveMood == PenguinReactionMood.YAWNING -> {
+                    // Half-closed sleepy eyes
+                    drawLine(
+                        color = Color(0xFF0F172A),
+                        start = Offset(w * 0.36f, h * 0.278f),
+                        end = Offset(w * 0.45f, h * 0.292f),
+                        strokeWidth = w * 0.025f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color(0xFF0F172A),
+                        start = Offset(w * 0.64f, h * 0.278f),
+                        end = Offset(w * 0.55f, h * 0.292f),
                         strokeWidth = w * 0.025f,
                         cap = StrokeCap.Round
                     )
@@ -506,7 +715,23 @@ fun PenguinMascotCanvas(
                     drawCircle(color = Color.White, radius = w * 0.011f, center = Offset(w * 0.425f, h * 0.268f))
                     drawCircle(color = Color.White, radius = w * 0.011f, center = Offset(w * 0.595f, h * 0.268f))
 
-                    if (mood == PenguinReactionMood.SAD_GENTLE) {
+                    if (effectiveMood == PenguinReactionMood.FOCUSED) {
+                        // Determined concentrated eyebrows
+                        drawLine(
+                            color = Color(0xFF0F172A),
+                            start = Offset(w * 0.35f, h * 0.215f),
+                            end = Offset(w * 0.455f, h * 0.242f),
+                            strokeWidth = w * 0.021f,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = Color(0xFF0F172A),
+                            start = Offset(w * 0.65f, h * 0.215f),
+                            end = Offset(w * 0.545f, h * 0.242f),
+                            strokeWidth = w * 0.021f,
+                            cap = StrokeCap.Round
+                        )
+                    } else if (effectiveMood == PenguinReactionMood.SAD_GENTLE) {
                         // Gentle worried eyebrows & small teardrop
                         drawLine(
                             color = Color(0xFF0F172A),
@@ -547,20 +772,21 @@ fun PenguinMascotCanvas(
             }
 
             // Rosy kawaii cheeks
-            if (happinessLevel >= 65 || joyfulEyes || mood == PenguinReactionMood.ENCOURAGING) {
+            if (happinessLevel >= 65 || joyfulEyes || effectiveMood == PenguinReactionMood.ENCOURAGING) {
+                val cheekAlpha = if (effectiveMood == PenguinReactionMood.HAPPY_PETTED) 0.78f else 0.56f
                 drawOval(
-                    color = Color(0xFFF472B6).copy(alpha = 0.56f),
+                    color = Color(0xFFF472B6).copy(alpha = cheekAlpha),
                     topLeft = Offset(w * 0.305f, h * 0.32f),
                     size = Size(w * 0.075f, h * 0.042f)
                 )
                 drawOval(
-                    color = Color(0xFFF472B6).copy(alpha = 0.56f),
+                    color = Color(0xFFF472B6).copy(alpha = cheekAlpha),
                     topLeft = Offset(w * 0.62f, h * 0.32f),
                     size = Size(w * 0.075f, h * 0.042f)
                 )
             }
 
-            // Cute rounded beak
+            // Cute rounded beak (opens gently when yawning!)
             val beak = Path().apply {
                 moveTo(w * 0.438f, h * 0.325f)
                 lineTo(w * 0.562f, h * 0.325f)
@@ -568,23 +794,32 @@ fun PenguinMascotCanvas(
                 close()
             }
             drawPath(beak, color = Color(0xFFF59E0B))
-
-            // Sleep Zzz bubbles
-            if (mood == PenguinReactionMood.SLEEPING) {
-                drawSleepZzz(w, h, Color(0xFF93C5FD))
+            if (effectiveMood == PenguinReactionMood.YAWNING && yawnCycle > 0.25f) {
+                val yawnH = h * (0.045f + 0.03f * yawnCycle)
+                drawOval(
+                    color = Color(0xFF7C2D12),
+                    topLeft = Offset(w * 0.455f, h * 0.335f),
+                    size = Size(w * 0.09f, yawnH)
+                )
             }
 
-            // Pet heart accent
-            if (mood == PenguinReactionMood.TAPPED) {
-                drawCircle(color = Color(0xFFF43F5E), radius = w * 0.028f, center = Offset(w * 0.77f, h * 0.18f))
-                drawCircle(color = Color(0xFFF43F5E), radius = w * 0.028f, center = Offset(w * 0.82f, h * 0.18f))
-                val heartBottom = Path().apply {
-                    moveTo(w * 0.743f, h * 0.19f)
-                    lineTo(w * 0.847f, h * 0.19f)
-                    lineTo(w * 0.795f, h * 0.255f)
-                    close()
+            // Sleep Zzz bubbles (drifting gently upward when animations enabled)
+            if (effectiveMood == PenguinReactionMood.SLEEPING) {
+                drawSleepZzz(w, h - (sleepDrift * h * 0.06f), Color(0xFF93C5FD).copy(alpha = 0.65f + 0.35f * (1f - sleepDrift)))
+            }
+
+            // Pet heart accents on tap or long-press/drag
+            if (effectiveMood == PenguinReactionMood.TAPPED || effectiveMood == PenguinReactionMood.HAPPY_PETTED) {
+                drawMiniHeart(w * 0.79f, h * 0.19f, w * 0.062f, Color(0xFFF43F5E))
+                if (effectiveMood == PenguinReactionMood.HAPPY_PETTED) {
+                    drawMiniHeart(w * 0.21f, h * 0.21f, w * 0.048f, Color(0xFFFB7185))
                 }
-                drawPath(heartBottom, color = Color(0xFFF43F5E))
+            }
+
+            // Focus indicator dot near head when concentrating in exam/class
+            if (effectiveMood == PenguinReactionMood.FOCUSED) {
+                drawCircle(color = Color(0xFF38BDF8), radius = w * 0.032f, center = Offset(w * 0.80f, h * 0.22f))
+                drawCircle(color = Color.White, radius = w * 0.014f, center = Offset(w * 0.80f, h * 0.22f))
             }
 
             // Head & face accessories
@@ -924,18 +1159,97 @@ private fun DrawScope.drawSleepZzz(w: Float, h: Float, color: Color) {
     drawLine(color, Offset(w * 0.82f, h * 0.26f), Offset(w * 0.88f, h * 0.26f), strokeWidth = sw * 0.85f, cap = StrokeCap.Round)
 }
 
+private fun DrawScope.drawMiniHeart(cx: Float, cy: Float, radius: Float, color: Color) {
+    val r = radius * 0.46f
+    drawCircle(color = color, radius = r, center = Offset(cx - r * 0.85f, cy - r * 0.25f))
+    drawCircle(color = color, radius = r, center = Offset(cx + r * 0.85f, cy - r * 0.25f))
+    val bottom = Path().apply {
+        moveTo(cx - r * 1.72f, cy + r * 0.05f)
+        lineTo(cx + r * 1.72f, cy + r * 0.05f)
+        lineTo(cx, cy + r * 2.1f)
+        close()
+    }
+    drawPath(bottom, color = color)
+}
+
+private fun DrawScope.drawCelebrationConfetti(w: Float, h: Float, t: Float, alpha: Float) {
+    val colors = listOf(
+        Color(0xFFFBBF24),
+        Color(0xFF34D399),
+        Color(0xFFF472B6),
+        Color(0xFF38BDF8),
+        Color(0xFFFB7185),
+        Color(0xFFA78BFA)
+    )
+    val startPositions = listOf(
+        Offset(w * 0.20f, h * 0.30f) to Offset(-w * 0.10f, -h * 0.18f),
+        Offset(w * 0.80f, h * 0.28f) to Offset(w * 0.11f, -h * 0.16f),
+        Offset(w * 0.16f, h * 0.62f) to Offset(-w * 0.08f, -h * 0.10f),
+        Offset(w * 0.84f, h * 0.60f) to Offset(w * 0.08f, -h * 0.09f),
+        Offset(w * 0.34f, h * 0.18f) to Offset(-w * 0.07f, -h * 0.14f),
+        Offset(w * 0.68f, h * 0.18f) to Offset(w * 0.07f, -h * 0.14f)
+    )
+    val gravity = h * 0.36f * t * t
+    startPositions.forEachIndexed { idx, (origin, vel) ->
+        val cx = origin.x + vel.x * t
+        val cy = origin.y + vel.y * t + gravity
+        rotate(degrees = (if (idx % 2 == 0) 1f else -1f) * t * 240f, pivot = Offset(cx, cy)) {
+            drawRoundRect(
+                color = colors[idx % colors.size].copy(alpha = alpha),
+                topLeft = Offset(cx - w * 0.024f, cy - h * 0.015f),
+                size = Size(w * 0.048f, h * 0.028f),
+                cornerRadius = CornerRadius(w * 0.008f, w * 0.008f)
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawJumpingRewardFish(w: Float, h: Float, t: Float, alpha: Float) {
+    val fx = w * (0.76f + 0.08f * t)
+    val fy = h * (0.36f - 0.18f * kotlin.math.sin(t * Math.PI).toFloat())
+    val fishSize = w * 0.095f
+    rotate(degrees = -18f + t * 36f, pivot = Offset(fx, fy)) {
+        drawOval(
+            color = Color(0xFFFB923C).copy(alpha = alpha),
+            topLeft = Offset(fx - fishSize * 0.6f, fy - fishSize * 0.34f),
+            size = Size(fishSize * 1.1f, fishSize * 0.68f)
+        )
+        val tail = Path().apply {
+            moveTo(fx + fishSize * 0.42f, fy)
+            lineTo(fx + fishSize * 0.85f, fy - fishSize * 0.34f)
+            lineTo(fx + fishSize * 0.85f, fy + fishSize * 0.34f)
+            close()
+        }
+        drawPath(tail, color = Color(0xFFF97316).copy(alpha = alpha))
+        drawCircle(
+            color = Color(0xFF0F172A).copy(alpha = alpha),
+            radius = fishSize * 0.10f,
+            center = Offset(fx - fishSize * 0.28f, fy - fishSize * 0.06f)
+        )
+    }
+}
+
 /**
- * Compañero animado Pingüinito durante las sesiones (aciertos, ánimo tras fallos y toques).
+ * Compañero animado Pingüinito durante las sesiones (concentrado en examen/clase,
+ * celebración con confeti/pescado en acierto, gesto triste/ánimo en fallo y caricias).
  */
 @Composable
 fun PenguinCompanionReactionBanner(
     visible: Boolean,
+    overrideMood: PenguinReactionMood? = null,
     defaultMessage: String? = null,
     modifier: Modifier = Modifier
 ) {
     val mascot = LocalPenguinMascotState.current
     val actions = LocalPenguinMascotActions.current
-    val displayMessage = mascot.reactionMessage?.takeIf { it.isNotBlank() } ?: defaultMessage
+    val effectiveMood = overrideMood ?: mascot.reactionMood
+    val displayMessage = if (overrideMood != null && mascot.reactionMessage.isNullOrBlank()) {
+        defaultMessage
+    } else if (overrideMood == PenguinReactionMood.FOCUSED) {
+        defaultMessage ?: mascot.reactionMessage
+    } else {
+        mascot.reactionMessage?.takeIf { it.isNotBlank() } ?: defaultMessage
+    }
 
     AnimatedVisibility(
         visible = visible && !displayMessage.isNullOrBlank(),
@@ -944,9 +1258,11 @@ fun PenguinCompanionReactionBanner(
         modifier = modifier
     ) {
         val semantics = LocalSenseiSemanticColors.current
-        val borderColor = when (mascot.reactionMood) {
+        val borderColor = when (effectiveMood) {
             PenguinReactionMood.CELEBRATING, PenguinReactionMood.FED -> semantics.success
+            PenguinReactionMood.HAPPY_PETTED, PenguinReactionMood.TAPPED -> semantics.sakuraAccent
             PenguinReactionMood.ENCOURAGING -> semantics.gold
+            PenguinReactionMood.FOCUSED -> MaterialTheme.colorScheme.primary
             PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.SAD_GENTLE -> MaterialTheme.colorScheme.tertiary
             else -> MaterialTheme.colorScheme.primary
         }
@@ -971,10 +1287,12 @@ fun PenguinCompanionReactionBanner(
                     scarf = mascot.equippedScarf,
                     happinessLevel = mascot.happinessLevel,
                     hungerLevel = mascot.hungerLevel,
-                    mood = mascot.reactionMood,
+                    mood = effectiveMood,
                     reactionNonce = mascot.reactionNonce,
+                    animationsEnabled = mascot.animationsEnabled,
                     size = 56.dp,
                     onTap = actions.onTapPenguin,
+                    onPet = actions.onPetPenguin,
                     modifier = Modifier.testTag("session_penguin_canvas")
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1358,10 +1676,14 @@ fun PenguinWardrobeSheet(
                                 hungerLevel = mascot.hungerLevel,
                                 mood = if (previewTapNonce > 0L) PenguinReactionMood.TAPPED else mascot.reactionMood,
                                 reactionNonce = mascot.reactionNonce + previewTapNonce,
+                                animationsEnabled = mascot.animationsEnabled,
                                 size = 104.dp,
                                 onTap = {
                                     previewTapNonce++
                                     actions.onTapPenguin()
+                                },
+                                onPet = {
+                                    actions.onPetPenguin()
                                 },
                                 modifier = Modifier.testTag("wardrobe_penguin_preview")
                             )
@@ -1464,6 +1786,23 @@ fun PenguinWardrobeSheet(
                             Spacer(Modifier.width(4.dp))
                             Text("Original", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Animaciones de ${mascot.petName}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Switch(
+                            checked = mascot.animationsEnabled,
+                            onCheckedChange = actions.onToggleAnimations,
+                            modifier = Modifier.testTag("wardrobe_animations_switch")
+                        )
                     }
                 }
             }

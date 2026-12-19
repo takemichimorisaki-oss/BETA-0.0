@@ -44,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -90,6 +91,8 @@ fun BackupAndSettingsScreen(
     onOpenPersonalitySheet: () -> Unit,
     onOpenDiagnosticLogs: () -> Unit,
     onSetGeminiRpmLimit: (Int) -> Unit = {},
+    penguinAnimationsEnabled: Boolean = true,
+    onTogglePenguinAnimations: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -512,6 +515,41 @@ fun BackupAndSettingsScreen(
                             Text("+1 RPM")
                         }
                     }
+                }
+            }
+        }
+
+        // Pingüi animations toggle
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_penguin_animations_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Animaciones de Pingüi",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Activa respiración, parpadeo, saltos, confeti y bostezos de la mascota.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = penguinAnimationsEnabled,
+                        onCheckedChange = onTogglePenguinAnimations,
+                        modifier = Modifier.testTag("settings_penguin_animations_switch")
+                    )
                 }
             }
         }

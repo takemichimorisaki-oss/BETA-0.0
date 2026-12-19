@@ -704,8 +704,10 @@ fun DojoHomeScreen(
                             hungerLevel = mascot.hungerLevel,
                             mood = mascot.reactionMood,
                             reactionNonce = mascot.reactionNonce,
+                            animationsEnabled = mascot.animationsEnabled,
                             size = 74.dp,
                             onTap = mascotActions.onTapPenguin,
+                            onPet = mascotActions.onPetPenguin,
                             modifier = Modifier.testTag("home_penguin_canvas")
                         )
                         Spacer(Modifier.width(12.dp))

@@ -201,8 +201,10 @@ private fun SenseiPinguiApp(
             onFeedFeast = viewModel::feedPenguinFeast,
             onCareForPenguin = viewModel::careForPenguin,
             onTapPenguin = viewModel::tapPenguin,
+            onPetPenguin = viewModel::petPenguinHappy,
             onRenamePenguin = viewModel::renamePenguin,
             onToggleSoundMute = viewModel::togglePenguinSoundMute,
+            onToggleAnimations = viewModel::setPenguinAnimationsEnabled,
             onResetAppearance = viewModel::resetMascotAppearance
         )
     }
@@ -509,6 +511,8 @@ private fun SenseiPinguiApp(
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
                                 onOpenDiagnosticLogs = { showDiagnosticLogsDialog = true },
                                 onSetGeminiRpmLimit = viewModel::setGeminiRpmLimit,
+                                penguinAnimationsEnabled = penguinState.animationsEnabled,
+                                onTogglePenguinAnimations = viewModel::setPenguinAnimationsEnabled,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }

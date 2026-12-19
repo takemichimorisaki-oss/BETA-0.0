@@ -637,11 +637,14 @@ enum class PenguinAccessory(
 enum class PenguinReactionMood {
     IDLE,
     TAPPED,
+    HAPPY_PETTED,
+    FOCUSED,
     CELEBRATING,
     ENCOURAGING,
     STUDY_REMINDER,
     FED,
     GREETING,
+    YAWNING,
     SLEEPING,
     WAKING_UP,
     SAD_GENTLE,
@@ -679,6 +682,7 @@ data class PenguinMascotState(
     val animationAction: PenguinAnimationAction = PenguinAnimationAction.SITTING,
     val floatingMascotVisible: Boolean = true,
     val soundEnabled: Boolean = true,
+    val animationsEnabled: Boolean = true,
     val reactionMood: PenguinReactionMood = PenguinReactionMood.IDLE,
     val reactionMessage: String? = null,
     val reactionNonce: Long = 0L,
@@ -689,6 +693,9 @@ data class PenguinMascotState(
 
     val moodLabel: String
         get() = when {
+            reactionMood == PenguinReactionMood.FOCUSED -> "Concentrado contigo en la sesión"
+            reactionMood == PenguinReactionMood.HAPPY_PETTED -> "¡Súper feliz con tus mimos!"
+            reactionMood == PenguinReactionMood.YAWNING -> "Bostezando... ¿repasamos un poco?"
             isSleeping -> "Durmiendo tranquilito (Zzz...)"
             lostStreakDaysNotice > 0 -> "Te extrañó, pero está feliz de verte"
             hungerLevel < 30 -> "Con hambre — ¡alímentalo con 1 pez!"
