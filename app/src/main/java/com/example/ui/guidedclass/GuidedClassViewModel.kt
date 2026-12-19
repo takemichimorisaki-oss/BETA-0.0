@@ -1378,12 +1378,13 @@ class GuidedClassViewModel(
         if (!p.ttsEnabled) return
         if (_uiState.value.voiceMutedInClass && !forceSpeakEvenIfMutedInUi) return
         container.penguinSoundManager.stop()
+        val activeProfile = _uiState.value.activeTutor.toClassVoiceProfile()
         tts.speak(
             messageId = messageId,
             text = text,
-            voiceProfile = _uiState.value.activeTutor.toClassVoiceProfile(),
+            voiceProfile = activeProfile,
             userRate = p.ttsSpeechRate,
-            isOnline = isOnline.value
+            tutorVoiceSettings = p.voiceSettingsFor(activeProfile)
         )
     }
 

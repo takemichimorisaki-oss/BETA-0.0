@@ -171,10 +171,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val ocrProcessor = container.pageOcrProcessor
     private val contextRetriever = container.contextRetriever
     private val tts = container.ttsManager
+    private val neuralVoiceDownloader = container.neuralVoiceDownloader
     private val penguinSound = container.penguinSoundManager
     private val backup = container.backupManager
     private val network = container.networkMonitor
     private val scannedOcrSignatureByPdf = ConcurrentHashMap<Long, String>()
+
+    val neuralVoiceStates: StateFlow<Map<String, com.example.data.tts.VoiceDownloadState>> =
+        neuralVoiceDownloader.states
 
     val soundSettings: StateFlow<PenguinSoundSettings> = prefs.soundSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, PenguinSoundSettings())
@@ -1385,7 +1389,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         text = firstQ.questionText,
                         voiceProfile = p.voiceProfile,
                         userRate = p.ttsSpeechRate,
-                        isOnline = isOnline.value
+                        tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
                     )
                 }
             }
@@ -1531,7 +1535,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         text = botEntry.text,
                         voiceProfile = p.voiceProfile,
                         userRate = p.ttsSpeechRate,
-                        isOnline = isOnline.value
+                        tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
                     )
                 }
             } catch (e: CancellationException) {
@@ -1958,7 +1962,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         text = spokenText,
                         voiceProfile = p.voiceProfile,
                         userRate = p.ttsSpeechRate,
-                        isOnline = isOnline.value
+                        tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
                     )
                 }
             } catch (e: CancellationException) {
@@ -2360,7 +2364,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 text = "${step.title}. ${step.narration}",
                 voiceProfile = p.voiceProfile,
                 userRate = p.ttsSpeechRate,
-                isOnline = isOnline.value
+                tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
             )
         } else {
             tts.stop()
@@ -2415,7 +2419,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
                 AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
             }
-            tts.updateActiveVoiceLabelForProfile(mappedVoice)
+            tts.updateActiveVoiceLabelForProfile(mappedVoice, preferences.value.voiceSettingsFor(mappedVoice))
         }
         viewModelScope.launch {
             prefs.setPersonality(personality)
@@ -2429,7 +2433,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
         }
         tts.stop()
-        tts.updateActiveVoiceLabelForProfile(mappedVoice)
+        tts.updateActiveVoiceLabelForProfile(mappedVoice, preferences.value.voiceSettingsFor(mappedVoice))
         viewModelScope.launch {
             prefs.setPersonality(personality)
             prefs.setVoiceProfile(mappedVoice)
@@ -2443,7 +2447,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             TtsVoiceProfile.RAPID_COACH -> AiPersonality.OPTIMISTIC_COACH
         }
         tts.stop()
-        tts.updateActiveVoiceLabelForProfile(profile)
+        tts.updateActiveVoiceLabelForProfile(profile, preferences.value.voiceSettingsFor(profile))
         viewModelScope.launch {
             prefs.setPersonality(mappedPersonality)
             prefs.setVoiceProfile(profile)
@@ -2455,7 +2459,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setVoiceProfile(profile: TtsVoiceProfile) {
-        tts.updateActiveVoiceLabelForProfile(profile)
+        tts.updateActiveVoiceLabelForProfile(profile, preferences.value.voiceSettingsFor(profile))
         viewModelScope.launch {
             prefs.setVoiceProfile(profile)
         }
@@ -2468,6 +2472,78 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setTtsSpeechRate(rate: Float) {
         viewModelScope.launch { prefs.setTtsSpeechRate(rate) }
+    }
+
+    fun setTutorPitch(profile: TtsVoiceProfile, pitch: Float) {
+        viewModelScope.launch { prefs.setTutorPitch(profile, pitch) }
+    }
+
+    fun setTutorSpeechRate(profile: TtsVoiceProfile, rate: Float) {
+        viewModelScope.launch { prefs.setTutorSpeechRate(profile, rate) }
+    }
+
+    fun selectTutorNeuralVoice(profile: TtsVoiceProfile, voiceId: String) {
+        viewModelScope.launch {
+            val result = prefs.setTutorNeuralVoice(profile, voiceId)
+            if (result.isFailure) {
+                showBanner(result.exceptionOrNull()?.message ?: "No se pudo asignar esta voz al tutor por incompatibilidad de género.")
+                return@launch
+            }
+            val updatedSettings = preferences.value.voiceSettingsFor(profile).copy(neuralVoiceId = voiceId.trim())
+            if (preferences.value.voiceProfile == profile) {
+                tts.updateActiveVoiceLabelForProfile(profile, updatedSettings)
+            }
+            val label = if (voiceId.isBlank()) {
+                "Voz del sistema (Android TTS)"
+            } else {
+                com.example.data.tts.NeuralVoiceCatalog.findById(voiceId)?.displayName ?: voiceId
+            }
+            showBanner("${profile.characterName} ahora usa: $label")
+        }
+    }
+
+    fun downloadNeuralVoice(voice: com.example.data.tts.NeuralVoiceCatalogItem) {
+        neuralVoiceDownloader.downloadVoice(voice) { result ->
+            viewModelScope.launch {
+                result.onSuccess {
+                    showBanner("Voz neural '${voice.displayName}' descargada y lista para usar sin cuota.")
+                }.onFailure { err ->
+                    showBanner("Error descargando '${voice.displayName}': ${err.message ?: "fallo de red"}")
+                }
+            }
+        }
+    }
+
+    fun cancelNeuralVoiceDownload(voiceId: String) {
+        neuralVoiceDownloader.cancelDownload(voiceId)
+    }
+
+    fun deleteNeuralVoice(voice: com.example.data.tts.NeuralVoiceCatalogItem) {
+        viewModelScope.launch {
+            tts.stop()
+            tts.evictLoadedArchive(voice.archiveId)
+            val removedIds = neuralVoiceDownloader.deleteVoiceArchive(voice)
+            prefs.clearNeuralVoiceFromAllTutors(removedIds)
+            val activeProfile = preferences.value.voiceProfile
+            tts.updateActiveVoiceLabelForProfile(activeProfile, preferences.value.voiceSettingsFor(activeProfile))
+            showBanner("Voz '${voice.displayName}' borrada. Se usará Android TTS si no hay otra asignada.")
+        }
+    }
+
+    fun previewTutorVoice(profile: TtsVoiceProfile, sampleText: String) {
+        val p = preferences.value
+        if (!p.ttsEnabled) {
+            showBanner("Activa el audio en voz alta para probar la voz.")
+            return
+        }
+        penguinSound.stop()
+        tts.speak(
+            messageId = "voice_preview_${profile.id}",
+            text = sampleText,
+            voiceProfile = profile,
+            userRate = p.ttsSpeechRate,
+            tutorVoiceSettings = p.voiceSettingsFor(profile)
+        )
     }
 
     fun setAutoReadFeedback(enabled: Boolean) {
@@ -2490,7 +2566,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             text = text,
             voiceProfile = p.voiceProfile,
             userRate = p.ttsSpeechRate,
-            isOnline = isOnline.value
+            tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
         )
     }
 
@@ -2536,7 +2612,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     text = targetQuestion.questionText,
                     voiceProfile = p.voiceProfile,
                     userRate = p.ttsSpeechRate,
-                    isOnline = isOnline.value
+                    tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
                 )
             }
         }

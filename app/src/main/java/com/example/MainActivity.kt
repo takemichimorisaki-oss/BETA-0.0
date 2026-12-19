@@ -156,6 +156,7 @@ private fun SenseiPinguiApp(
     val ttsReady by viewModel.ttsReady.collectAsStateWithLifecycle()
     val ttsError by viewModel.ttsError.collectAsStateWithLifecycle()
     val ttsActiveVoiceLabel by viewModel.ttsActiveVoiceLabel.collectAsStateWithLifecycle()
+    val neuralVoiceStates by viewModel.neuralVoiceStates.collectAsStateWithLifecycle()
     val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
@@ -228,15 +229,20 @@ private fun SenseiPinguiApp(
                 ttsReady = ttsReady,
                 ttsError = ttsError,
                 activeVoiceLabel = ttsActiveVoiceLabel,
+                neuralVoiceStates = neuralVoiceStates,
                 onSelectPersonality = viewModel::setPersonality,
                 onSetProfanityIntensity = viewModel::setProfanityIntensity,
-                onSelectVoiceProfile = viewModel::setVoiceProfile,
                 onSetTtsEnabled = viewModel::setTtsEnabled,
-                onSetTtsRate = viewModel::setTtsSpeechRate,
                 onSetAutoRead = viewModel::setAutoReadFeedback,
                 onSetSyncVoice = viewModel::setSyncVoiceWithPersonality,
-                onTestVoice = {
-                    val sampleLine = when (preferences.voiceProfile) {
+                onSelectTutorNeuralVoice = viewModel::selectTutorNeuralVoice,
+                onDownloadNeuralVoice = viewModel::downloadNeuralVoice,
+                onCancelNeuralVoiceDownload = viewModel::cancelNeuralVoiceDownload,
+                onDeleteNeuralVoice = viewModel::deleteNeuralVoice,
+                onSetTutorPitch = viewModel::setTutorPitch,
+                onSetTutorRate = viewModel::setTutorSpeechRate,
+                onPreviewTutorVoice = { targetProfile ->
+                    val sampleLine = when (targetProfile) {
                         com.example.model.TtsVoiceProfile.STRICT_TUTOR ->
                             "Soy Toshiro. Si respondes sin pensar te lo voy a señalar sin filtro, pero después te explico exactamente por qué fallaste y cuál es la respuesta correcta."
                         com.example.model.TtsVoiceProfile.ANALYTIC_REVIEWER ->
@@ -244,7 +250,7 @@ private fun SenseiPinguiApp(
                         com.example.model.TtsVoiceProfile.RAPID_COACH ->
                             "Hola, soy Marco. Vamos con calma y sin prisa; si algo no queda claro, te lo explico de otra forma hasta que lo domines."
                     }
-                    viewModel.toggleSpeakMessage("voice_preview", sampleLine)
+                    viewModel.previewTutorVoice(targetProfile, sampleLine)
                 },
                 onDismiss = { showPersonalitySheet = false }
             )

@@ -131,6 +131,8 @@ dependencies {
   implementation(libs.pdfbox.android)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(files("libs/sherpa-onnx-1.12.15.aar"))
+  implementation(libs.commons.compress)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

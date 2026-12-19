@@ -358,14 +358,19 @@ fun PersonalityAndVoiceSheet(
     ttsReady: Boolean,
     ttsError: String?,
     activeVoiceLabel: String,
+    neuralVoiceStates: Map<String, com.example.data.tts.VoiceDownloadState>,
     onSelectPersonality: (AiPersonality) -> Unit,
     onSetProfanityIntensity: (Int) -> Unit,
-    onSelectVoiceProfile: (TtsVoiceProfile) -> Unit,
     onSetTtsEnabled: (Boolean) -> Unit,
-    onSetTtsRate: (Float) -> Unit,
     onSetAutoRead: (Boolean) -> Unit,
     onSetSyncVoice: (Boolean) -> Unit,
-    onTestVoice: () -> Unit,
+    onSelectTutorNeuralVoice: (TtsVoiceProfile, String) -> Unit,
+    onDownloadNeuralVoice: (com.example.data.tts.NeuralVoiceCatalogItem) -> Unit,
+    onCancelNeuralVoiceDownload: (String) -> Unit,
+    onDeleteNeuralVoice: (com.example.data.tts.NeuralVoiceCatalogItem) -> Unit,
+    onSetTutorPitch: (TtsVoiceProfile, Float) -> Unit,
+    onSetTutorRate: (TtsVoiceProfile, Float) -> Unit,
+    onPreviewTutorVoice: (TtsVoiceProfile) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -381,7 +386,7 @@ fun PersonalityAndVoiceSheet(
                 Text("Tutores y Personalidades", style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                text = "Elige entre Toshiro (Voz Masculina 1), Sofi (Voz Femenina) y Marco (Voz Masculina 2). Los tres explican con precisión basándose en tus PDFs en chat, correcciones, voz y examen oral en vivo.",
+                text = "Elige entre Toshiro (Voz Masculina 1), Sofi (Voz Femenina) y Marco (Voz Masculina 2). Cada tutor conserva su propia voz neural local (o Android TTS como respaldo), tono y velocidad.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -477,25 +482,25 @@ fun PersonalityAndVoiceSheet(
 
             SeigaihaWaveDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                Column {
-                    Text("Voces (2 Masculinas • 1 Femenina)", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "Activa: $activeVoiceLabel",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
             if (!ttsReady && ttsError != null) {
                 Text(
                     text = ttsError,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else if (ttsError != null) {
+                Text(
+                    text = ttsError,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
             }
+
+            Text(
+                text = "Motor activo: $activeVoiceLabel",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -524,64 +529,25 @@ fun PersonalityAndVoiceSheet(
                 Switch(checked = preferences.syncVoiceWithPersonality, onCheckedChange = onSetSyncVoice)
             }
 
-            TtsVoiceProfile.entries.forEach { voice ->
-                val selected = preferences.voiceProfile == voice
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectVoiceProfile(voice) },
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                ) {
-                    Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = selected, onClick = { onSelectVoiceProfile(voice) })
-                        Spacer(Modifier.width(6.dp))
-                        TutorAvatarCircle(
-                            drawableRes = voice.avatarDrawableRes(),
-                            contentDescription = "Voz de ${voice.characterName}",
-                            isToshiro = voice == TtsVoiceProfile.STRICT_TUTOR,
-                            size = 38.dp
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(voice.title, style = MaterialTheme.typography.titleMedium)
-                            Text(voice.subtitle, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
+            NeuralVoiceCatalogSection(
+                preferences = preferences,
+                neuralVoiceStates = neuralVoiceStates,
+                onSelectTutorVoice = onSelectTutorNeuralVoice,
+                onDownloadVoice = onDownloadNeuralVoice,
+                onCancelDownload = onCancelNeuralVoiceDownload,
+                onDeleteVoice = onDeleteNeuralVoice,
+                onSetTutorPitch = onSetTutorPitch,
+                onSetTutorRate = onSetTutorRate,
+                onPreviewTutorVoice = onPreviewTutorVoice
+            )
 
-            Column {
-                Text(
-                    text = "Velocidad de lectura: ${String.format("%.2fx", preferences.ttsSpeechRate)}",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Slider(
-                    value = preferences.ttsSpeechRate,
-                    onValueChange = onSetTtsRate,
-                    valueRange = 0.7f..1.6f
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
             ) {
-                OutlinedButton(
-                    onClick = onTestVoice,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Probar voz")
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Listo")
-                }
+                Text("Listo")
             }
             Spacer(Modifier.height(16.dp))
         }

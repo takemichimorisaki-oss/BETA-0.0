@@ -32,7 +32,10 @@ class AppContainer(context: Context) {
     val conceptMapGenerator: ConceptMapGenerator by lazy { ConceptMapGenerator(appContext, dao, aiService, pageOcrStore) }
     val pageOcrProcessor: PdfPageOcrProcessor by lazy { PdfPageOcrProcessor(appContext, dao, aiService, pdfVault, pageOcrStore) }
     val contextRetriever: PdfContextRetriever by lazy { PdfContextRetriever(dao) }
-    val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext) }
+    val neuralVoiceDownloader: com.example.data.tts.NeuralVoiceDownloader by lazy {
+        com.example.data.tts.NeuralVoiceDownloader(appContext)
+    }
+    val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext, neuralVoiceDownloader) }
     val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager(appContext) }
     val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }
 
