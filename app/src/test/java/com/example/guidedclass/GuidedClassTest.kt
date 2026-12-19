@@ -447,7 +447,9 @@ class GuidedClassTest {
                 SenseiDatabase.MIGRATION_1_2,
                 SenseiDatabase.MIGRATION_2_3,
                 SenseiDatabase.MIGRATION_3_4,
-                SenseiDatabase.MIGRATION_4_5
+                SenseiDatabase.MIGRATION_4_5,
+                SenseiDatabase.MIGRATION_5_6,
+                SenseiDatabase.MIGRATION_6_7
             )
             .allowMainThreadQueries()
             .build()

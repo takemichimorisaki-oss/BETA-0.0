@@ -34,6 +34,9 @@ interface SenseiDao {
     @Query("UPDATE topics SET totalAttempts = totalAttempts + 1, errorCount = errorCount + :errorDelta WHERE id = :topicId")
     suspend fun recordTopicAttempt(topicId: Long, errorDelta: Int)
 
+    @Query("UPDATE topics SET examDateMillis = :examDateMillis WHERE id = :topicId")
+    suspend fun updateTopicExamDate(topicId: Long, examDateMillis: Long?)
+
     @Query("DELETE FROM topics WHERE id = :topicId")
     suspend fun deleteTopic(topicId: Long)
 
@@ -82,6 +85,9 @@ interface SenseiDao {
 
     @Query("SELECT * FROM pdf_topic_cross_ref")
     suspend fun getAllCrossRefsOnce(): List<PdfTopicCrossRef>
+
+    @Query("SELECT * FROM pdf_topic_cross_ref")
+    fun observeAllCrossRefs(): Flow<List<PdfTopicCrossRef>>
 
     // --- PDF Chunks ---
     @Query("SELECT * FROM pdf_chunks WHERE pdfId = :pdfId ORDER BY batchIndex ASC, startPage ASC")
@@ -219,6 +225,18 @@ interface SenseiDao {
 
     @Query("UPDATE concept_map SET masteryState = :masteryState, reviewCount = reviewCount + 1, lastReviewedAt = :reviewedAt WHERE id = :conceptId")
     suspend fun updateConceptMastery(conceptId: Long, masteryState: String, reviewedAt: Long)
+
+    @Query("UPDATE concept_map SET masteryState = :masteryState, intervalDays = :intervalDays, nextReviewAt = :nextReviewAt, reviewCount = reviewCount + 1, lastReviewedAt = :reviewedAt WHERE id = :conceptId")
+    suspend fun updateConceptSpacedReview(
+        conceptId: Long,
+        masteryState: String,
+        intervalDays: Int,
+        nextReviewAt: Long,
+        reviewedAt: Long
+    )
+
+    @Query("SELECT * FROM concept_map WHERE nextReviewAt <= :endOfTodayMillis ORDER BY (CASE WHEN masteryState = 'WEAK' THEN 0 ELSE 1 END) ASC, nextReviewAt ASC")
+    suspend fun getConceptsDueByOnce(endOfTodayMillis: Long): List<ConceptEntity>
 
     @Query("DELETE FROM concept_map WHERE pdfId = :pdfId")
     suspend fun deleteConceptsForPdf(pdfId: Long)
@@ -377,4 +395,60 @@ interface SenseiDao {
 
     @Query("DELETE FROM ai_response_cache WHERE createdAt < :olderThanMs")
     suspend fun pruneOldAiResponseCache(olderThanMs: Long)
+
+    // --- Infinite Exam helpers ---
+    @Query("SELECT questionText FROM study_questions WHERE topicId IN (:topicIds)")
+    suspend fun getQuestionTextsForTopics(topicIds: List<Long>): List<String>
+
+    @Query("""
+        SELECT * FROM study_questions
+        WHERE topicId IN (:topicIds)
+          AND questionType IN ('MULTIPLE_CHOICE', 'TRUE_FALSE', 'FILL_BLANK', 'CLINICAL_CASE')
+        ORDER BY
+            (CASE WHEN lastResult = 'WRONG' THEN 4 WHEN lastResult = 'PARTIAL' THEN 3 WHEN lastResult = 'UNSEEN' THEN 2 ELSE 1 END) DESC,
+            (errorCount * 10 - attemptCount) DESC,
+            nextReviewAt ASC,
+            id DESC
+    """)
+    suspend fun getInfiniteExamQuestionsForTopics(topicIds: List<Long>): List<StudyQuestionEntity>
+
+    // --- NotebookLM-style Flashcards ---
+    @Query("SELECT * FROM notebook_flashcards ORDER BY id DESC")
+    fun observeAllNotebookFlashcards(): Flow<List<NotebookFlashcardEntity>>
+
+    @Query("""
+        SELECT * FROM notebook_flashcards
+        WHERE topicId IN (:topicIds)
+        ORDER BY
+            (CASE
+                WHEN lastResult = 'WRONG' THEN 5
+                WHEN lastResult = 'PARTIAL' THEN 4
+                WHEN nextReviewAt > 0 AND nextReviewAt <= :nowMillis THEN 3
+                WHEN lastResult = 'UNSEEN' THEN 2
+                ELSE 1
+            END) DESC,
+            nextReviewAt ASC,
+            errorCount DESC,
+            id DESC
+    """)
+    suspend fun getSpacedNotebookFlashcardsForTopics(topicIds: List<Long>, nowMillis: Long): List<NotebookFlashcardEntity>
+
+    @Query("SELECT frontQuestion FROM notebook_flashcards WHERE topicId IN (:topicIds)")
+    suspend fun getNotebookFlashcardFrontsForTopics(topicIds: List<Long>): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotebookFlashcards(cards: List<NotebookFlashcardEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertNotebookFlashcard(card: NotebookFlashcardEntity): Long
+
+    @Update
+    suspend fun updateNotebookFlashcard(card: NotebookFlashcardEntity)
+
+    @Query("SELECT * FROM notebook_flashcards WHERE topicId IN (:topicIds)")
+    suspend fun getNotebookFlashcardsForTopicsOnce(topicIds: List<Long>): List<NotebookFlashcardEntity>
+
+    @Query("DELETE FROM notebook_flashcards WHERE id = :id")
+    suspend fun deleteNotebookFlashcard(id: Long)
 }
+

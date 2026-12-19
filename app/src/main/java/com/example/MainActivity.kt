@@ -173,6 +173,8 @@ private fun SenseiPinguiApp(
     val conceptsByPdf by viewModel.conceptsByPdf.collectAsStateWithLifecycle()
     val ocrSnapshotsByPdf by viewModel.ocrSnapshotsByPdf.collectAsStateWithLifecycle()
     val activeOcrProgress by viewModel.activeOcrProgress.collectAsStateWithLifecycle()
+    val smartReviewSummaries by viewModel.smartReviewSummaries.collectAsStateWithLifecycle()
+    val smartReviewReminderSettings by viewModel.smartReviewReminderSettings.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(bannerMessage) {
@@ -381,6 +383,7 @@ private fun SenseiPinguiApp(
                                 },
                                 activeTopicsCoverage = activeTopicsCoverage,
                                 topicCoverageSummaries = topicCoverageSummaries,
+                                smartReviewDueCount = smartReviewSummaries.sumOf { it.dueCount },
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -464,8 +467,13 @@ private fun SenseiPinguiApp(
                                 onEvaluateAnswer = viewModel::evaluateCurrentAnswer,
                                 onUpdateFollowUp = viewModel::updateFollowUpAnswer,
                                 onSubmitFollowUp = viewModel::submitFollowUpChallenge,
+                                onSkipMiniChallenge = viewModel::skipMiniChallenge,
                                 onFlipFlashcard = viewModel::flipFlashcard,
                                 onRateFlashcard = viewModel::recordFlashcardRating,
+                                onRateNotebookFlashcard = viewModel::recordNotebookFlashcardRating,
+                                onGenerateMoreFlashcards = viewModel::generateMoreNotebookFlashcards,
+                                onOpenPdfAtPage = viewModel::openPdfViewerAtPage,
+                                onFinishSessionEarly = viewModel::finishCurrentSession,
                                 onNextQuestion = viewModel::nextQuestion,
                                 onToggleMultimedia = viewModel::toggleMultimediaPanel,
                                 onRequestAiDiagramImage = viewModel::requestAiDiagramImage,
@@ -494,6 +502,16 @@ private fun SenseiPinguiApp(
                                     viewModel.exitStudySession()
                                     currentTab = AppTab.DOJO
                                 },
+                                smartReviewSummaries = smartReviewSummaries,
+                                smartReviewReminderSettings = smartReviewReminderSettings,
+                                onStartSmartReviewAll = { viewModel.startSmartReviewQuickSession(null) },
+                                onStartSmartReviewTopic = { topicId ->
+                                    viewModel.startSmartReviewQuickSession(setOf(topicId))
+                                },
+                                onReturnToSmartReviewHub = viewModel::returnToSmartReviewHub,
+                                onSetTopicExamDate = viewModel::setTopicExamDate,
+                                onUpdateSmartReviewReminder = viewModel::updateSmartReviewReminderSettings,
+                                onGradeSmartReviewOpenItem = viewModel::gradeSmartReviewOpenItem,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -541,6 +559,14 @@ private fun SenseiPinguiApp(
                         currentTab = AppTab.LIBRARY
                     },
                     onExit = { guidedClassLaunchArgs = null }
+                )
+            }
+
+            if (pdfViewerState.pdf != null) {
+                com.example.ui.screens.OfflinePdfViewerDialog(
+                    state = pdfViewerState,
+                    onPageChange = viewModel::loadPdfViewerPage,
+                    onDismiss = viewModel::closePdfViewer
                 )
             }
         }

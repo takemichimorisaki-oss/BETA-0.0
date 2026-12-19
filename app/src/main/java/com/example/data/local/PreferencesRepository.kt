@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.ai.GeminiRateLimiterQueue
 import com.example.data.notifications.ExamReminderScheduler
+import com.example.data.notifications.SmartReviewReminderScheduler
 import com.example.model.AiPersonality
 import com.example.model.AppColorPalette
 import com.example.model.CountryTheme
@@ -25,6 +26,7 @@ import com.example.model.PenguinNotificationSettings
 import com.example.model.PenguinOutfit
 import com.example.model.PenguinScarf
 import com.example.model.PenguinSoundSettings
+import com.example.model.SmartReviewReminderSettings
 import com.example.model.SpacedRepetitionPlanner
 import com.example.data.tts.NeuralVoiceCatalog
 import com.example.model.TtsVoiceProfile
@@ -126,6 +128,11 @@ class PreferencesRepository(private val context: Context) {
         val NOTIF_0D = booleanPreferencesKey("pinguinito_notif_0d")
         val NOTIF_HOUR = intPreferencesKey("pinguinito_notif_hour")
         val NOTIF_MINUTE = intPreferencesKey("pinguinito_notif_minute")
+
+        // Smart Review Daily Reminder (WorkManager, 100% local)
+        val SMART_REVIEW_REMINDER_ENABLED = booleanPreferencesKey("smart_review_reminder_enabled")
+        val SMART_REVIEW_REMINDER_HOUR = intPreferencesKey("smart_review_reminder_hour")
+        val SMART_REVIEW_REMINDER_MINUTE = intPreferencesKey("smart_review_reminder_minute")
 
         // Sound Preferences
         val SOUND_ENABLED = booleanPreferencesKey("pinguinito_sound_enabled")
@@ -858,6 +865,31 @@ class PreferencesRepository(private val context: Context) {
         if (!ExamReminderScheduler.hasNotificationPermission(context)) return false
         ExamReminderScheduler.sendTestNotification(context, nearestExam)
         return true
+    }
+
+    val smartReviewReminderSettingsFlow: Flow<SmartReviewReminderSettings> =
+        context.senseiDataStore.data.map { prefs ->
+            SmartReviewReminderSettings(
+                enabled = prefs[Keys.SMART_REVIEW_REMINDER_ENABLED] ?: false,
+                hour = (prefs[Keys.SMART_REVIEW_REMINDER_HOUR] ?: 19).coerceIn(0, 23),
+                minute = (prefs[Keys.SMART_REVIEW_REMINDER_MINUTE] ?: 0).coerceIn(0, 59)
+            )
+        }
+
+    suspend fun updateSmartReviewReminderSettings(settings: SmartReviewReminderSettings) {
+        val safeHour = settings.hour.coerceIn(0, 23)
+        val safeMinute = settings.minute.coerceIn(0, 59)
+        context.senseiDataStore.edit { prefs ->
+            prefs[Keys.SMART_REVIEW_REMINDER_ENABLED] = settings.enabled
+            prefs[Keys.SMART_REVIEW_REMINDER_HOUR] = safeHour
+            prefs[Keys.SMART_REVIEW_REMINDER_MINUTE] = safeMinute
+        }
+        SmartReviewReminderScheduler.scheduleDaily(
+            context = context,
+            enabled = settings.enabled,
+            hour = safeHour,
+            minute = safeMinute
+        )
     }
 
     suspend fun updateSoundSettings(settings: PenguinSoundSettings) {

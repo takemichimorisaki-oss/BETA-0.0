@@ -21,9 +21,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PdfConceptSectionEntity::class,
         GuidedClassSectionCacheEntity::class,
         GuidedClassProgressEntity::class,
-        AiResponseCacheEntity::class
+        AiResponseCacheEntity::class,
+        NotebookFlashcardEntity::class
     ],
-    version = 5,
+    version = 7,
     exportSchema = false
 )
 abstract class SenseiDatabase : RoomDatabase() {
@@ -164,6 +165,50 @@ abstract class SenseiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `explanation` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `sourcePage` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `miniChallengePrompt` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `miniChallengeAnswer` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `notebook_flashcards` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `topicId` INTEGER NOT NULL,
+                        `pdfId` INTEGER DEFAULT NULL,
+                        `chunkId` INTEGER DEFAULT NULL,
+                        `frontQuestion` TEXT NOT NULL,
+                        `backAnswer` TEXT NOT NULL,
+                        `keyConcept` TEXT NOT NULL,
+                        `sourcePage` INTEGER DEFAULT NULL,
+                        `sourceHint` TEXT NOT NULL,
+                        `attemptCount` INTEGER NOT NULL,
+                        `errorCount` INTEGER NOT NULL,
+                        `easeFactor` REAL NOT NULL,
+                        `intervalHours` INTEGER NOT NULL,
+                        `nextReviewAt` INTEGER NOT NULL,
+                        `lastResult` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notebook_flashcards_topicId` ON `notebook_flashcards` (`topicId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notebook_flashcards_pdfId` ON `notebook_flashcards` (`pdfId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notebook_flashcards_chunkId` ON `notebook_flashcards` (`chunkId`)")
+            }
+        }
+
+        val MIGRATION_6_7: Migration = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `topics` ADD COLUMN `examDateMillis` INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE `concept_map` ADD COLUMN `nextReviewAt` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `concept_map` ADD COLUMN `intervalDays` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_concept_map_nextReviewAt` ON `concept_map` (`nextReviewAt`)")
+            }
+        }
+
         fun getInstance(context: Context): SenseiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -171,7 +216,7 @@ abstract class SenseiDatabase : RoomDatabase() {
                     SenseiDatabase::class.java,
                     "sensei_pingui_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .build()
                     .also { INSTANCE = it }
             }

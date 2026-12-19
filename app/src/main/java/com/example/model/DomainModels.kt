@@ -97,7 +97,9 @@ enum class StudyMode(val id: String, val title: String, val description: String)
     ACTIVE_STUDY("ACTIVE_STUDY", "Recuerdo Activo", "Una pregunta a la vez con corrección estricta (a/b/c) y seguimiento."),
     TUTOR_CHAT("TUTOR_CHAT", "Chat con Tutor", "Conversa sobre tus PDFs con Toshiro, Sofi o Marco; explican según tu material y con voz."),
     LIVE_ORAL_EXAM("LIVE_ORAL_EXAM", "Examen Oral en Vivo", "Habla continuamente por micrófono con respuesta hablada en tiempo real (Gemini Live)."),
-    FLASHCARDS("FLASHCARDS", "Tarjetas de Repaso", "Repaso espaciado por tema con 3 niveles (No la sabía, Dudé, La sabía)."),
+    FLASHCARDS("FLASHCARDS", "Tarjetas NotebookLM", "Pregunta corta al frente y respuesta de 1-2 líneas atrás, con página y acceso al PDF."),
+    INFINITE_EXAM("INFINITE_EXAM", "Examen Infinito", "Lotes de 25+ preguntas variadas verificadas en tu PDF. Repite más lo que fallas."),
+    SMART_REVIEW("SMART_REVIEW", "Repaso Inteligente", "100% local • Conceptos vencidos y débiles priorizados por fecha de examen."),
     EXAM_SIMULATION("EXAM_SIMULATION", "Simulacro de Examen", "Evaluación sin pistas con nota final y lista de temas fallados.");
 
     companion object {
@@ -721,6 +723,8 @@ data class TutorChatMessage(
     val text: String,
     val missingMaterialInfo: Boolean = false,
     val usedOfflineFallback: Boolean = false,
+    val citedPdfId: Long? = null,
+    val citedPage: Int? = null,
     val timestamp: Long = System.currentTimeMillis()
 )
 

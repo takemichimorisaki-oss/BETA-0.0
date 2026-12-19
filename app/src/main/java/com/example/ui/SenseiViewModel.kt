@@ -14,9 +14,11 @@ import com.example.data.local.ConceptCoverageSummary
 import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ErrorHistoryEntity
+import com.example.data.local.NotebookFlashcardEntity
 import com.example.data.local.PdfChunkEntity
 import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
+import com.example.data.local.PdfTopicCrossRef
 import com.example.data.local.PdfWithTopics
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.StudySessionEntity
@@ -57,12 +59,16 @@ import com.example.model.PenguinReactionMood
 import com.example.model.PenguinScarf
 import com.example.model.PenguinSoundEffect
 import com.example.model.PenguinSoundSettings
+import com.example.model.SmartReviewReminderSettings
+import com.example.model.SmartReviewScheduler
 import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StorageStats
 import com.example.model.StudyMode
 import com.example.model.StudyPlanOverview
+import com.example.model.TopicSmartReviewSummary
 import com.example.model.TtsVoiceProfile
 import com.example.model.TutorChatMessage
+import com.example.model.TutorExplanationTemplates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -124,7 +130,15 @@ data class StudySessionUiState(
     val chatInput: String = "",
     val isChatReplying: Boolean = false,
     val activePdfContextSummary: String = "",
-    val retryErrorEntryId: Long? = null
+    val retryErrorEntryId: Long? = null,
+    // Infinite Exam & NotebookLM Flashcards state
+    val isGeneratingBatch: Boolean = false,
+    val batchNumber: Int = 1,
+    val batchStatusNotice: String = "",
+    val miniChallengeSkipped: Boolean = false,
+    val notebookFlashcards: List<NotebookFlashcardEntity> = emptyList(),
+    val notebookFlashcardIndex: Int = 0,
+    val notebookFlashcardRetryCounts: Map<Long, Int> = emptyMap()
 )
 
 private data class PenguinTransientReaction(
@@ -293,6 +307,32 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     val allConcepts: StateFlow<List<ConceptEntity>> = dao.observeAllConcepts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allNotebookFlashcards: StateFlow<List<NotebookFlashcardEntity>> = dao.observeAllNotebookFlashcards()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCrossRefs: StateFlow<List<PdfTopicCrossRef>> = dao.observeAllCrossRefs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val smartReviewReminderSettings: StateFlow<SmartReviewReminderSettings> =
+        prefs.smartReviewReminderSettingsFlow
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmartReviewReminderSettings())
+
+    val smartReviewSummaries: StateFlow<List<TopicSmartReviewSummary>> = combine(
+        topics,
+        allConcepts,
+        allCrossRefs,
+        allQuestions,
+        allNotebookFlashcards
+    ) { topicList, conceptList, crossRefs, questionList, flashcardList ->
+        SmartReviewScheduler.groupPendingConceptsByTopic(
+            topics = topicList,
+            concepts = conceptList,
+            crossRefs = crossRefs,
+            savedQuestions = questionList,
+            savedFlashcards = flashcardList
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val conceptsByPdf: StateFlow<Map<Long, List<ConceptEntity>>> = allConcepts
         .map { list -> list.groupBy { it.pdfId } }
@@ -1307,6 +1347,31 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun openPdfViewerAtPage(pdfId: Long?, page1Based: Int?, fallbackTopicId: Long? = null) {
+        viewModelScope.launch {
+            val targetPdf = when {
+                pdfId != null -> dao.getPdfById(pdfId)
+                fallbackTopicId != null -> dao.getPdfsWithTopicsOnce()
+                    .firstOrNull { pwt -> pwt.topics.any { it.id == fallbackTopicId } }?.pdf
+                else -> dao.getPdfsWithTopicsOnce().firstOrNull()?.pdf
+            }
+            if (targetPdf == null) {
+                showBanner("No encontré el PDF local asociado a esta tarjeta o pregunta.")
+                return@launch
+            }
+            val chunks = dao.getChunksForPdfOnce(targetPdf.id)
+            val maxPageIdx = (targetPdf.pageCount - 1).coerceAtLeast(0)
+            val pageIdx = ((page1Based ?: targetPdf.rangeStartPage) - 1).coerceIn(0, maxPageIdx)
+            _pdfViewerState.value = PdfViewerState(
+                pdf = targetPdf,
+                currentPage = pageIdx,
+                isLoading = true,
+                extractedChunks = chunks
+            )
+            loadPdfViewerPage(pageIdx)
+        }
+    }
+
     fun loadPdfViewerPage(pageIndex: Int) {
         val pdf = _pdfViewerState.value.pdf ?: return
         val clamped = pageIndex.coerceIn(0, (pdf.pageCount - 1).coerceAtLeast(0))
@@ -1327,17 +1392,37 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val chosenIds = (overrideTopicIds ?: _selectedTopicIds.value).ifEmpty {
                 topics.value.map { it.id }.toSet()
             }
-            val allowsEmptyBank = mode == StudyMode.LIVE_ORAL_EXAM || mode == StudyMode.TUTOR_CHAT
+            val allowsEmptyBank = mode == StudyMode.LIVE_ORAL_EXAM ||
+                mode == StudyMode.TUTOR_CHAT ||
+                mode == StudyMode.INFINITE_EXAM ||
+                mode == StudyMode.FLASHCARDS ||
+                mode == StudyMode.SMART_REVIEW
             if (chosenIds.isEmpty() && !allowsEmptyBank) {
                 showBanner("Primero crea al menos un tema o importa un PDF para estudiar.")
                 return@launch
             }
+            if (mode == StudyMode.SMART_REVIEW) {
+                _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
+                _studyState.value = StudySessionUiState(
+                    isActive = true,
+                    attemptId = UUID.randomUUID().toString(),
+                    mode = StudyMode.SMART_REVIEW,
+                    selectedTopicIds = chosenIds,
+                    questions = emptyList(),
+                    currentIndex = 0
+                )
+                return@launch
+            }
+            if (mode == StudyMode.INFINITE_EXAM) {
+                startInfiniteExamInternal(chosenIds)
+                return@launch
+            }
+            if (mode == StudyMode.FLASHCARDS) {
+                startNotebookFlashcardsInternal(chosenIds)
+                return@launch
+            }
             val prioritized = if (chosenIds.isNotEmpty()) {
-                if (mode == StudyMode.FLASHCARDS) {
-                    dao.getSpacedFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis())
-                } else {
-                    dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
-                }
+                dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
             } else {
                 emptyList()
             }
@@ -1347,7 +1432,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             }
             val sessionQuestions = when (mode) {
                 StudyMode.EXAM_SIMULATION -> prioritized.take(12)
-                StudyMode.FLASHCARDS -> prioritized.take(20)
                 else -> prioritized.take(15)
             }
 
@@ -1498,13 +1582,20 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
         viewModelScope.launch {
             try {
+                val preferredPage = PdfContextRetriever.extractFirstPageNumber(promptText)
                 val retrieved = retrievePdfContextForTopics(
                     topicIds = st.selectedTopicIds,
                     queryText = promptText,
-                    preferredPage = PdfContextRetriever.extractFirstPageNumber(promptText),
+                    preferredPage = preferredPage,
                     maxChars = 24_000,
                     maxChunks = 24
                 )
+                val localChunks = if (st.selectedTopicIds.isNotEmpty()) {
+                    dao.getChunksForTopics(st.selectedTopicIds.toList())
+                } else {
+                    dao.getAllChunksOnce()
+                }.distinctBy { it.id }
+                val pdfTitlesById = dao.getPdfsWithTopicsOnce().associate { it.pdf.id to it.pdf.title }
                 val contextText = retrieved.formattedContext
                 val topicMap = topics.value.associateBy { it.id }
                 val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
@@ -1517,7 +1608,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     topicNames = topicNames,
                     personality = p.personality,
                     profanityIntensity = p.profanityIntensity,
-                    isOnline = isOnline.value
+                    isOnline = isOnline.value,
+                    localChunks = localChunks,
+                    pdfTitlesById = pdfTitlesById,
+                    preferredPage = preferredPage
                 )
                 val botEntry = TutorChatMessage(
                     id = "bot_${System.currentTimeMillis()}",
@@ -1526,7 +1620,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     personality = p.personality,
                     text = reply.text,
                     missingMaterialInfo = reply.missingMaterialInfo,
-                    usedOfflineFallback = reply.usedOfflineFallback
+                    usedOfflineFallback = reply.usedOfflineFallback,
+                    citedPdfId = reply.citedPdfId,
+                    citedPage = reply.citedPage
                 )
                 _studyState.update {
                     it.copy(
@@ -1778,7 +1874,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }.take(9000)
 
                 val p = preferences.value
-                val feedback = if (question.questionType == "MULTIPLE_CHOICE" && !isOnline.value) {
+                val feedback = if (st.mode == StudyMode.INFINITE_EXAM || st.mode == StudyMode.SMART_REVIEW) {
+                    // Zero extra Gemini calls: local explanation templates in the tutor's style
+                    TutorExplanationTemplates.evaluateExamAnswerLocally(
+                        question = question,
+                        userAnswer = answer,
+                        personality = p.personality,
+                        profanityIntensity = p.profanityIntensity
+                    )
+                } else if (question.questionType == "MULTIPLE_CHOICE" && !isOnline.value) {
                     val exact = answer.equals(question.correctAnswer.trim(), ignoreCase = true)
                     val mcComment = when (p.personality) {
                         AiPersonality.STRICT_DRILL -> if (exact) {
@@ -1873,7 +1977,23 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         else -> "WRONG"
                     }
                 )
-                dao.updateQuestion(updatedQuestion)
+                if (question.id >= 0L) {
+                    dao.updateQuestion(updatedQuestion)
+                } else {
+                    val cardId = -question.id
+                    allNotebookFlashcards.value.firstOrNull { it.id == cardId }?.let { card ->
+                        dao.updateNotebookFlashcard(
+                            card.copy(
+                                attemptCount = updatedQuestion.attemptCount,
+                                errorCount = updatedQuestion.errorCount,
+                                easeFactor = updatedQuestion.easeFactor,
+                                intervalHours = updatedQuestion.intervalHours,
+                                nextReviewAt = updatedQuestion.nextReviewAt,
+                                lastResult = updatedQuestion.lastResult
+                            )
+                        )
+                    }
+                }
                 dao.recordTopicAttempt(question.topicId, if (feedback.isCorrect) 0 else 1)
 
                 val answerMastery = when {
@@ -1890,7 +2010,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     targetState = answerMastery
                 )
 
-                if (!feedback.isCorrect) {
+                if (!feedback.isCorrect && question.id >= 0L) {
                     val topicName = topics.value.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
                     dao.insertErrorHistory(
                         ErrorHistoryEntity(
@@ -1984,14 +2104,38 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         _studyState.update { it.copy(followUpAnswer = text) }
     }
 
+    fun skipMiniChallenge() {
+        _studyState.update {
+            it.copy(
+                miniChallengeSkipped = true,
+                followUpCheckedMessage = "Desafío saltado. Pulsa \"Siguiente\" cuando estés listo."
+            )
+        }
+    }
+
     fun submitFollowUpChallenge() {
         val st = _studyState.value
         val ans = st.followUpAnswer.trim()
+        val q = st.questions.getOrNull(st.currentIndex)
+        if (st.mode == StudyMode.INFINITE_EXAM && q != null) {
+            val challenge = TutorExplanationTemplates.resolveMiniChallenge(q)
+            val (ok, msg) = TutorExplanationTemplates.checkMiniChallengeAnswer(ans, challenge.expectedAnswer)
+            val earnedFollowUp = ok && q.id !in st.rewardedFollowUpIds
+            if (earnedFollowUp) {
+                awardFish(1, "Mini-desafío completado")
+            }
+            _studyState.update {
+                it.copy(
+                    followUpCheckedMessage = if (earnedFollowUp) "$msg (+1 pez)" else msg,
+                    rewardedFollowUpIds = if (earnedFollowUp) it.rewardedFollowUpIds + q.id else it.rewardedFollowUpIds
+                )
+            }
+            return
+        }
         if (ans.length < 4) {
             showBanner("Escribe tu verificación del mini-reto para confirmar que el error quedó corregido.")
             return
         }
-        val q = st.questions.getOrNull(st.currentIndex)
         val ok = ans.length >= 10
         val earnedFollowUp = ok && q != null && q.id !in st.rewardedFollowUpIds
         if (earnedFollowUp && q != null) {
@@ -2169,9 +2313,27 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun nextQuestion() {
         tts.stop()
         val st = _studyState.value
+        if (st.mode == StudyMode.FLASHCARDS && st.notebookFlashcards.isNotEmpty()) {
+            val nextIdx = st.notebookFlashcardIndex + 1
+            if (nextIdx >= st.notebookFlashcards.size) {
+                finishSession()
+            } else {
+                _studyState.update {
+                    it.copy(
+                        notebookFlashcardIndex = nextIdx,
+                        flashcardFlipped = false
+                    )
+                }
+            }
+            return
+        }
         val nextIdx = st.currentIndex + 1
         if (nextIdx >= st.questions.size) {
-            finishSession()
+            if (st.mode == StudyMode.INFINITE_EXAM) {
+                generateNextInfiniteExamBatch(isContinuation = true)
+            } else {
+                finishSession()
+            }
         } else {
             _studyState.update {
                 it.copy(
@@ -2181,6 +2343,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     feedback = null,
                     followUpAnswer = "",
                     followUpCheckedMessage = null,
+                    miniChallengeSkipped = false,
                     flashcardFlipped = false,
                     multimediaOpen = false,
                     visualGuide = null,
@@ -2195,10 +2358,286 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun startInfiniteExamInternal(chosenIds: Set<Long>) {
+        val existing = dao.getInfiniteExamQuestionsForTopics(chosenIds.toList())
+        _penguinReaction.update { it.copy(mood = PenguinReactionMood.FOCUSED, message = null) }
+        _studyState.value = StudySessionUiState(
+            isActive = true,
+            attemptId = UUID.randomUUID().toString(),
+            mode = StudyMode.INFINITE_EXAM,
+            selectedTopicIds = chosenIds,
+            questions = existing,
+            currentIndex = 0,
+            isGeneratingBatch = existing.size < 10,
+            batchNumber = 1,
+            batchStatusNotice = if (existing.size >= 10) "${existing.size} preguntas listas (priorizando fallos)." else "Generando lote de 25+ preguntas verificadas en tu PDF..."
+        )
+        if (existing.size < 10) {
+            generateNextInfiniteExamBatch(isContinuation = false)
+        }
+    }
+
+    fun generateNextInfiniteExamBatch(isContinuation: Boolean) {
+        val st = _studyState.value
+        val chosenIds = st.selectedTopicIds.ifEmpty { topics.value.map { it.id }.toSet() }
+        if (chosenIds.isEmpty()) {
+            showBanner("Primero crea o selecciona un tema con PDFs.")
+            return
+        }
+        viewModelScope.launch {
+            _studyState.update {
+                it.copy(
+                    isGeneratingBatch = true,
+                    batchStatusNotice = "Generando lote nuevo sin repetir y priorizando tus fallos..."
+                )
+            }
+            val chunks = dao.getChunksForTopics(chosenIds.toList()).distinctBy { it.id }
+            if (chunks.isEmpty()) {
+                _studyState.update { it.copy(isGeneratingBatch = false) }
+                showBanner("Importa un PDF en este tema para generar el Examen Infinito.")
+                return@launch
+            }
+            val topicMap = topics.value.associateBy { it.id }
+            val primaryTopicId = chosenIds.first()
+            val topicName = chosenIds.mapNotNull { topicMap[it]?.name }.joinToString(", ").ifBlank { "Tema" }
+            val existingTexts = dao.getQuestionTextsForTopics(chosenIds.toList())
+
+            val result = ai.generateInfiniteExamBatch(
+                topicId = primaryTopicId,
+                topicName = topicName,
+                chunks = chunks,
+                alreadyAskedQuestions = existingTexts,
+                isOnline = isOnline.value,
+                desiredCount = 28
+            )
+            if (result.questions.isNotEmpty()) {
+                dao.insertQuestions(result.questions)
+            }
+
+            // Re-load from Room so IDs are real and failed questions repeat more often
+            val allBank = dao.getInfiniteExamQuestionsForTopics(chosenIds.toList())
+            val failedPool = allBank.filter { it.lastResult == "WRONG" || it.errorCount > 0 }.take(8)
+            val newIds = result.questions.map { it.questionText }.toSet()
+            val freshPool = allBank.filter { it.questionText in newIds }
+            val nextBatchList = if (isContinuation) {
+                (failedPool + freshPool + allBank.filterNot { it in failedPool || it in freshPool }.take(10))
+                    .ifEmpty { allBank }
+            } else {
+                (freshPool + failedPool + allBank.filterNot { it in freshPool || it in failedPool })
+                    .ifEmpty { allBank }
+            }
+
+            if (nextBatchList.isEmpty()) {
+                _studyState.update {
+                    it.copy(
+                        isGeneratingBatch = false,
+                        batchStatusNotice = "No se encontraron suficientes datos respaldados en tus PDFs."
+                    )
+                }
+                showBanner("No se pudieron generar preguntas respaldadas por el texto del PDF.")
+                return@launch
+            }
+
+            _studyState.update {
+                it.copy(
+                    questions = nextBatchList,
+                    currentIndex = 0,
+                    userAnswer = "",
+                    selectedOptionIndex = null,
+                    feedback = null,
+                    followUpAnswer = "",
+                    followUpCheckedMessage = null,
+                    miniChallengeSkipped = false,
+                    isGeneratingBatch = false,
+                    batchNumber = if (isContinuation) it.batchNumber + 1 else 1,
+                    batchStatusNotice = result.statusNote + if (failedPool.isNotEmpty() && isContinuation) " • Repitiendo ${failedPool.size} falladas" else ""
+                )
+            }
+        }
+    }
+
+    private suspend fun startNotebookFlashcardsInternal(chosenIds: Set<Long>) {
+        val existing = dao.getSpacedNotebookFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis())
+        _penguinReaction.update { it.copy(mood = PenguinReactionMood.FOCUSED, message = null) }
+        _studyState.value = StudySessionUiState(
+            isActive = true,
+            attemptId = UUID.randomUUID().toString(),
+            mode = StudyMode.FLASHCARDS,
+            selectedTopicIds = chosenIds,
+            notebookFlashcards = existing,
+            notebookFlashcardIndex = 0,
+            isGeneratingBatch = existing.isEmpty(),
+            batchStatusNotice = if (existing.isNotEmpty()) "${existing.size} tarjetas verificadas listas." else "Creando tarjetas estilo NotebookLM desde tu PDF..."
+        )
+        if (existing.isEmpty()) {
+            generateMoreNotebookFlashcards()
+        }
+    }
+
+    fun generateMoreNotebookFlashcards() {
+        val st = _studyState.value
+        val chosenIds = st.selectedTopicIds.ifEmpty { topics.value.map { it.id }.toSet() }
+        if (chosenIds.isEmpty()) return
+        viewModelScope.launch {
+            _studyState.update {
+                it.copy(
+                    isGeneratingBatch = true,
+                    batchStatusNotice = "Generando tarjetas verificadas en tu PDF..."
+                )
+            }
+            val chunks = dao.getChunksForTopics(chosenIds.toList()).distinctBy { it.id }
+            if (chunks.isEmpty()) {
+                _studyState.update { it.copy(isGeneratingBatch = false) }
+                showBanner("Importa un PDF en este tema para generar tarjetas.")
+                return@launch
+            }
+            val topicMap = topics.value.associateBy { it.id }
+            val primaryTopicId = chosenIds.first()
+            val topicName = chosenIds.mapNotNull { topicMap[it]?.name }.joinToString(", ").ifBlank { "Tema" }
+            val existingFronts = dao.getNotebookFlashcardFrontsForTopics(chosenIds.toList())
+
+            val result = ai.generateNotebookFlashcardsBatch(
+                topicId = primaryTopicId,
+                topicName = topicName,
+                chunks = chunks,
+                existingFronts = existingFronts,
+                isOnline = isOnline.value
+            )
+            if (result.cards.isNotEmpty()) {
+                dao.insertNotebookFlashcards(result.cards)
+            }
+            val refreshed = dao.getSpacedNotebookFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis())
+            _studyState.update {
+                it.copy(
+                    notebookFlashcards = refreshed,
+                    notebookFlashcardIndex = 0,
+                    flashcardFlipped = false,
+                    isGeneratingBatch = false,
+                    batchStatusNotice = result.statusNote
+                )
+            }
+        }
+    }
+
+    fun recordNotebookFlashcardRating(rating: FlashcardRating) {
+        val st = _studyState.value
+        val card = st.notebookFlashcards.getOrNull(st.notebookFlashcardIndex) ?: return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val proxyQuestion = StudyQuestionEntity(
+                id = card.id,
+                topicId = card.topicId,
+                pdfId = card.pdfId,
+                chunkId = card.chunkId,
+                questionText = card.frontQuestion,
+                correctAnswer = card.backAnswer,
+                keyConcept = card.keyConcept,
+                easeFactor = card.easeFactor,
+                intervalHours = card.intervalHours,
+                attemptCount = card.attemptCount,
+                errorCount = card.errorCount,
+                nextReviewAt = card.nextReviewAt,
+                lastResult = card.lastResult
+            )
+            val schedule = SpacedRepetitionPlanner.computeFlashcardSchedule(
+                question = proxyQuestion,
+                rating = rating,
+                nowMillis = now
+            )
+            val updated = card.copy(
+                attemptCount = card.attemptCount + 1,
+                errorCount = card.errorCount + schedule.errorIncrement,
+                easeFactor = schedule.nextEaseFactor,
+                intervalHours = schedule.nextIntervalHours,
+                lastResult = schedule.nextLastResult,
+                nextReviewAt = schedule.nextReviewAtMillis
+            )
+            dao.updateNotebookFlashcard(updated)
+            dao.recordTopicAttempt(card.topicId, schedule.errorIncrement)
+            val cardMastery = when (rating) {
+                FlashcardRating.KNEW_IT -> ConceptMasteryState.MASTERED
+                FlashcardRating.HESITATED -> ConceptMasteryState.SEEN
+                FlashcardRating.DID_NOT_KNOW -> ConceptMasteryState.WEAK
+            }
+            updateConceptMasteryFromUserAnswer(
+                pdfId = card.pdfId,
+                topicId = card.topicId,
+                keyConcept = card.keyConcept,
+                sourceHint = card.sourceHint,
+                questionText = card.frontQuestion,
+                targetState = cardMastery
+            )
+
+            val mutableCards = st.notebookFlashcards.toMutableList()
+            if (st.notebookFlashcardIndex in mutableCards.indices) {
+                mutableCards[st.notebookFlashcardIndex] = updated
+            }
+            val retryCount = st.notebookFlashcardRetryCounts[card.id] ?: 0
+            val nextRetryMap = st.notebookFlashcardRetryCounts.toMutableMap()
+            when (rating) {
+                FlashcardRating.DID_NOT_KNOW -> {
+                    if (retryCount < 2) {
+                        val insertIdx = (st.notebookFlashcardIndex + 3).coerceAtMost(mutableCards.size)
+                        mutableCards.add(insertIdx, updated)
+                        nextRetryMap[card.id] = retryCount + 1
+                    }
+                }
+                FlashcardRating.HESITATED -> {
+                    if (retryCount < 1 && mutableCards.size - st.notebookFlashcardIndex > 2) {
+                        val insertIdx = (st.notebookFlashcardIndex + 5).coerceAtMost(mutableCards.size)
+                        mutableCards.add(insertIdx, updated)
+                        nextRetryMap[card.id] = retryCount + 1
+                    }
+                }
+                FlashcardRating.KNEW_IT -> Unit
+            }
+
+            val isPass = rating == FlashcardRating.KNEW_IT
+            val rewardKey = -card.id // avoid colliding with study_questions IDs
+            val earned = isPass && rewardKey !in st.rewardedQuestionIds
+            if (earned) {
+                awardFish(1, "Tarjeta dominada")
+            }
+            when (rating) {
+                FlashcardRating.KNEW_IT -> triggerPenguinReaction(
+                    PenguinReactionMood.CELEBRATING,
+                    pickNonRepeatingPhrase(PenguinPhraseBank.correctCelebratePhrases)
+                )
+                FlashcardRating.HESITATED -> triggerPenguinReaction(
+                    PenguinReactionMood.ENCOURAGING,
+                    "Buen ojo por marcar duda: volverá pronto."
+                )
+                FlashcardRating.DID_NOT_KNOW -> triggerPenguinReaction(
+                    PenguinReactionMood.SAD_GENTLE,
+                    pickNonRepeatingPhrase(PenguinPhraseBank.wrongEncouragePhrases)
+                )
+            }
+            _studyState.update {
+                it.copy(
+                    notebookFlashcards = mutableCards,
+                    notebookFlashcardRetryCounts = nextRetryMap,
+                    examAnswersCorrect = it.examAnswersCorrect + (rewardKey to isPass),
+                    failedTopicIdsInSession = if (isPass) it.failedTopicIdsInSession else it.failedTopicIdsInSession + card.topicId,
+                    rewardedQuestionIds = if (earned) it.rewardedQuestionIds + rewardKey else it.rewardedQuestionIds
+                )
+            }
+            nextQuestion()
+        }
+    }
+
+    fun finishCurrentSession() {
+        finishSession()
+    }
+
     private fun finishSession() {
         val st = _studyState.value
         if (st.completionRewardGranted) return
-        val total = st.examAnswersCorrect.size.coerceAtLeast(st.questions.size).coerceAtLeast(1)
+        val bankSize = if (st.mode == StudyMode.FLASHCARDS && st.notebookFlashcards.isNotEmpty()) {
+            st.notebookFlashcards.size
+        } else {
+            st.questions.size
+        }
+        val total = st.examAnswersCorrect.size.coerceAtLeast(bankSize).coerceAtLeast(1)
         val correct = st.examAnswersCorrect.values.count { it }
         val score = ((correct.toFloat() / total.toFloat()) * 100f).roundToInt()
         val gradeOutOf10 = (((correct.toFloat() / total.toFloat()) * 100f).roundToInt() / 10f).coerceIn(0f, 10f)
@@ -2241,9 +2680,19 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
             triggerPenguinReaction(
-                mood = if (milestoneHit != null || gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                mood = if (milestoneHit != null || gradeOutOf10 >= 7.0f) {
+                    PenguinReactionMood.CELEBRATING
+                } else if (st.mode == StudyMode.SMART_REVIEW && gradeOutOf10 < 5.0f) {
+                    PenguinReactionMood.SAD_GENTLE
+                } else {
+                    PenguinReactionMood.ENCOURAGING
+                },
                 message = when {
                     milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
+                    st.mode == StudyMode.SMART_REVIEW && gradeOutOf10 >= 7.0f ->
+                        "¡Repaso inteligente completado (${formatGrade10(gradeOutOf10)}/10)! Tu memoria quedó más fuerte 🐟✨"
+                    st.mode == StudyMode.SMART_REVIEW ->
+                        "¡Buen repaso (${formatGrade10(gradeOutOf10)}/10)! Los conceptos débiles volverán mañana en 1 día."
                     gradeOutOf10 >= 7.0f ->
                         "¡Lección completada con ${formatGrade10(gradeOutOf10)}/10! +$grantedFish pescados y racha de $streak días 🐟"
                     gradeOutOf10 >= 1.0f ->
@@ -2268,6 +2717,174 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         tts.stop()
         liveOral.stopLiveExam()
         _studyState.value = StudySessionUiState()
+    }
+
+    // --- Smart Review ("Repaso inteligente", 100% local, zero Gemini calls) ---
+    fun startSmartReviewQuickSession(topicIds: Set<Long>? = null) {
+        viewModelScope.launch {
+            val allSummaries = smartReviewSummaries.value
+            val filteredSummaries = if (!topicIds.isNullOrEmpty()) {
+                allSummaries.filter { it.topicId in topicIds }
+            } else {
+                allSummaries
+            }
+            val savedQs = dao.getAllQuestionsOnce()
+            val targetIds = if (!topicIds.isNullOrEmpty()) {
+                topicIds
+            } else {
+                filteredSummaries.map { it.topicId }.toSet().ifEmpty { topics.value.map { it.id }.toSet() }
+            }
+            val savedCards = if (targetIds.isNotEmpty()) {
+                dao.getNotebookFlashcardsForTopicsOnce(targetIds.toList())
+            } else {
+                emptyList()
+            }
+            val summariesForQueue = if (filteredSummaries.isNotEmpty()) {
+                filteredSummaries
+            } else {
+                SmartReviewScheduler.groupPendingConceptsByTopic(
+                    topics = topics.value.filter { it.id in targetIds },
+                    concepts = allConcepts.value,
+                    crossRefs = allCrossRefs.value,
+                    savedQuestions = savedQs,
+                    savedFlashcards = savedCards
+                )
+            }
+            val queue = SmartReviewScheduler.buildQuickReviewQueue(
+                topicSummaries = summariesForQueue,
+                savedQuestions = savedQs,
+                savedFlashcards = savedCards,
+                maxItems = 15
+            )
+            if (queue.isEmpty()) {
+                showBanner("Aún no hay preguntas ni tarjetas guardadas en este tema.")
+                return@launch
+            }
+            _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
+            _studyState.value = StudySessionUiState(
+                isActive = true,
+                attemptId = UUID.randomUUID().toString(),
+                mode = StudyMode.SMART_REVIEW,
+                selectedTopicIds = targetIds,
+                questions = queue,
+                currentIndex = 0
+            )
+        }
+    }
+
+    fun returnToSmartReviewHub() {
+        tts.stop()
+        _studyState.update {
+            StudySessionUiState(
+                isActive = true,
+                attemptId = UUID.randomUUID().toString(),
+                mode = StudyMode.SMART_REVIEW,
+                selectedTopicIds = it.selectedTopicIds,
+                questions = emptyList(),
+                currentIndex = 0
+            )
+        }
+    }
+
+    fun setTopicExamDate(topicId: Long, examDateMillis: Long?) {
+        viewModelScope.launch {
+            dao.updateTopicExamDate(topicId, examDateMillis)
+            showBanner(
+                if (examDateMillis != null && examDateMillis > 0L) {
+                    "Fecha de examen guardada. Priorizaré sus conceptos débiles."
+                } else {
+                    "Fecha de examen quitada de este tema."
+                }
+            )
+        }
+    }
+
+    fun updateSmartReviewReminderSettings(settings: SmartReviewReminderSettings) {
+        viewModelScope.launch {
+            prefs.updateSmartReviewReminderSettings(settings)
+            showBanner(
+                if (settings.enabled) {
+                    "Recordatorio diario activado a las ${settings.formattedTime()}."
+                } else {
+                    "Recordatorio diario de repaso desactivado."
+                }
+            )
+        }
+    }
+
+    fun gradeSmartReviewOpenItem(isCorrect: Boolean) {
+        val st = _studyState.value
+        val question = st.questions.getOrNull(st.currentIndex) ?: return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val newEase = if (isCorrect) (question.easeFactor + 0.15f).coerceAtMost(3.2f)
+            else (question.easeFactor - 0.30f).coerceAtLeast(1.3f)
+            val newInterval = when {
+                !isCorrect -> 1
+                question.intervalHours == 0 -> 12
+                else -> (question.intervalHours * newEase).roundToInt()
+            }
+            val updatedQuestion = question.copy(
+                attemptCount = question.attemptCount + 1,
+                errorCount = question.errorCount + if (isCorrect) 0 else 1,
+                easeFactor = newEase,
+                intervalHours = newInterval,
+                nextReviewAt = now + newInterval * 3600_000L,
+                lastResult = if (isCorrect) "CORRECT" else "WRONG"
+            )
+            if (question.id >= 0L) {
+                dao.updateQuestion(updatedQuestion)
+            } else {
+                val cardId = -question.id
+                allNotebookFlashcards.value.firstOrNull { it.id == cardId }?.let { card ->
+                    dao.updateNotebookFlashcard(
+                        card.copy(
+                            attemptCount = updatedQuestion.attemptCount,
+                            errorCount = updatedQuestion.errorCount,
+                            easeFactor = updatedQuestion.easeFactor,
+                            intervalHours = updatedQuestion.intervalHours,
+                            nextReviewAt = updatedQuestion.nextReviewAt,
+                            lastResult = updatedQuestion.lastResult
+                        )
+                    )
+                }
+            }
+            dao.recordTopicAttempt(question.topicId, if (isCorrect) 0 else 1)
+            updateConceptMasteryFromUserAnswer(
+                pdfId = question.pdfId,
+                topicId = question.topicId,
+                keyConcept = question.keyConcept,
+                sourceHint = question.sourceHint,
+                questionText = question.questionText,
+                targetState = if (isCorrect) ConceptMasteryState.MASTERED else ConceptMasteryState.WEAK
+            )
+            val earnedFish = if (question.id !in st.rewardedQuestionIds && isCorrect) 1 else 0
+            if (earnedFish > 0) {
+                awardFish(earnedFish, "Repaso inteligente acertado")
+            }
+            if (isCorrect) {
+                triggerPenguinReaction(
+                    mood = PenguinReactionMood.CELEBRATING,
+                    message = pickNonRepeatingPhrase(PenguinPhraseBank.correctCelebratePhrases)
+                )
+            } else {
+                triggerPenguinReaction(
+                    mood = PenguinReactionMood.SAD_GENTLE,
+                    message = pickNonRepeatingPhrase(PenguinPhraseBank.wrongEncouragePhrases)
+                )
+            }
+            val updatedQuestions = st.questions.toMutableList().also { it[st.currentIndex] = updatedQuestion }
+            _studyState.update {
+                it.copy(
+                    questions = updatedQuestions,
+                    examAnswersCorrect = it.examAnswersCorrect + (question.id to isCorrect),
+                    failedTopicIdsInSession = if (isCorrect) it.failedTopicIdsInSession else it.failedTopicIdsInSession + question.topicId,
+                    rewardedQuestionIds = if (earnedFish > 0) it.rewardedQuestionIds + question.id else it.rewardedQuestionIds,
+                    flashcardFlipped = false
+                )
+            }
+            nextQuestion()
+        }
     }
 
     // --- Embedded Multimedia Studio (Diagrams + Interactive Video) ---
@@ -3079,8 +3696,26 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 questionText = questionText
             )
             val nowMs = System.currentTimeMillis()
+            val candidateById = candidateConcepts.associateBy { it.id }
             matchedIds.forEach { conceptId ->
-                dao.updateConceptMastery(conceptId, targetState.id, nowMs)
+                val existing = candidateById[conceptId]
+                if (existing != null && targetState != ConceptMasteryState.SEEN) {
+                    val isCorrect = targetState == ConceptMasteryState.MASTERED
+                    val schedule = SmartReviewScheduler.computeNextSchedule(
+                        currentIntervalDays = existing.intervalDays,
+                        isCorrect = isCorrect,
+                        nowMillis = nowMs
+                    )
+                    dao.updateConceptSpacedReview(
+                        conceptId = conceptId,
+                        masteryState = schedule.nextMasteryState.id,
+                        intervalDays = schedule.nextIntervalDays,
+                        nextReviewAt = schedule.nextReviewAtMillis,
+                        reviewedAt = nowMs
+                    )
+                } else {
+                    dao.updateConceptMastery(conceptId, targetState.id, nowMs)
+                }
             }
         }
     }

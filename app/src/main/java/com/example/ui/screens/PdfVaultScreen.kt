@@ -215,13 +215,7 @@ fun PdfVaultScreen(
         }
     }
 
-    if (pdfViewerState.pdf != null) {
-        OfflinePdfViewerDialog(
-            state = pdfViewerState,
-            onPageChange = onLoadViewerPage,
-            onDismiss = onClosePdfViewer
-        )
-    }
+    // OfflinePdfViewerDialog se muestra ahora desde MainActivity para estar disponible en todas las pestañas (incluido Ver en el PDF).
 
     viewerConceptsForPdf?.let { targetPdf ->
         ConceptMapViewerDialog(
@@ -1507,7 +1501,7 @@ private fun AssignTopicsDialog(
 }
 
 @Composable
-private fun OfflinePdfViewerDialog(
+internal fun OfflinePdfViewerDialog(
     state: PdfViewerState,
     onPageChange: (Int) -> Unit,
     onDismiss: () -> Unit

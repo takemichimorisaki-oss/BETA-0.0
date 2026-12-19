@@ -5,10 +5,13 @@ import android.graphics.Bitmap
 import com.example.data.local.AiResponseCacheEntity
 import com.example.data.local.ConceptImportance
 import com.example.data.local.ConceptType
+import com.example.data.local.NotebookFlashcardEntity
+import com.example.data.local.PdfChunkEntity
 import com.example.data.local.SenseiDao
 import com.example.data.local.StudyQuestionEntity
 import java.security.MessageDigest
 import com.example.data.pdf.ConceptMapNoiseFilter
+import com.example.data.pdf.PdfGroundingValidator
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.TruncatedJsonRepair
 import com.example.model.AiPersonality
@@ -127,7 +130,23 @@ data class PageOcrAiResult(
 data class TutorChatReply(
     val text: String,
     val missingMaterialInfo: Boolean = false,
-    val usedOfflineFallback: Boolean = false
+    val usedOfflineFallback: Boolean = false,
+    val citedPdfId: Long? = null,
+    val citedPage: Int? = null
+)
+
+data class InfiniteExamBatchResult(
+    val questions: List<StudyQuestionEntity>,
+    val discardedUnsupportedCount: Int = 0,
+    val usedOfflineFallback: Boolean = false,
+    val statusNote: String = ""
+)
+
+data class NotebookFlashcardBatchResult(
+    val cards: List<NotebookFlashcardEntity>,
+    val discardedUnsupportedCount: Int = 0,
+    val usedOfflineFallback: Boolean = false,
+    val statusNote: String = ""
 )
 
 data class OralWhiteboardAnalysis(
@@ -344,6 +363,57 @@ class SenseiAiService(
     }
     private val fallbackOcrModel by lazy {
         createJsonModel("gemini-4-hydrogen", ThinkingLevel.LOW, pageOcrSchema, maxTokens = 4096)
+    }
+
+    private val infiniteExamSchema = Schema.obj(
+        properties = mapOf(
+            "questions" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "questionText" to Schema.string("Enunciado claro y concreto basado en el PDF. Si es FILL_BLANK incluye '_____'"),
+                        "questionType" to Schema.enumeration(listOf("MULTIPLE_CHOICE", "TRUE_FALSE", "FILL_BLANK", "CLINICAL_CASE")),
+                        "options" to Schema.array(Schema.string(), "4 opciones para MULTIPLE_CHOICE o CLINICAL_CASE; ['Verdadero','Falso'] para TRUE_FALSE; lista vacía para FILL_BLANK"),
+                        "correctAnswer" to Schema.string("Respuesta exacta literal respaldada por el PDF (si es opción múltiple/caso clínico, idéntica a una de las opciones; si es TRUE_FALSE, 'Verdadero' o 'Falso')"),
+                        "keyConcept" to Schema.string("Concepto clave evaluado (2-5 palabras)"),
+                        "explanation" to Schema.string("Explicación breve y precisa basada solo en el PDF (1-2 frases)"),
+                        "sourcePage" to Schema.integer("Número de página 1-based exacto del PDF de donde sale el dato"),
+                        "miniChallengePrompt" to Schema.string("Frase corta con '_____' para completar como mini-desafío de refuerzo"),
+                        "miniChallengeAnswer" to Schema.string("Palabra o término corto exacto que va en el espacio '_____'")
+                    )
+                ),
+                description = "Lista variada de 26 a 30 preguntas distintas basadas exclusivamente en el texto proporcionado del PDF"
+            )
+        )
+    )
+
+    private val notebookFlashcardsSchema = Schema.obj(
+        properties = mapOf(
+            "cards" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "frontQuestion" to Schema.string("Pregunta corta y directa al frente (máximo 14 palabras)"),
+                        "backAnswer" to Schema.string("Respuesta ultra concisa de 1 a 2 líneas (máximo 180 caracteres), estrictamente literal del PDF"),
+                        "keyConcept" to Schema.string("Concepto corto (2-4 palabras)"),
+                        "sourcePage" to Schema.integer("Número de página 1-based exacto del PDF")
+                    )
+                ),
+                description = "16 a 20 tarjetas de estudio estilo NotebookLM basadas exclusivamente en el texto del PDF"
+            )
+        )
+    )
+
+    private val primaryInfiniteExamModel by lazy {
+        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, infiniteExamSchema, maxTokens = 16384)
+    }
+
+    private val primaryFlashcardsModel by lazy {
+        createJsonModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, notebookFlashcardsSchema, maxTokens = 8192)
+    }
+
+    private fun isQuotaCurrentlyBlocked(): Boolean {
+        val snap = rateLimiterQueue.quotaSnapshot.value
+        val now = System.currentTimeMillis()
+        return (snap.isDailyQuotaExhausted && snap.dailyResetAtMs > now) || snap.remainingWaitSeconds(now) > 3
     }
 
     private val evalModelsCache = java.util.concurrent.ConcurrentHashMap<String, Pair<GenerativeModel, GenerativeModel>>()
@@ -1258,7 +1328,10 @@ class SenseiAiService(
         topicNames: List<String>,
         personality: AiPersonality,
         profanityIntensity: Int,
-        isOnline: Boolean
+        isOnline: Boolean,
+        localChunks: List<PdfChunkEntity> = emptyList(),
+        pdfTitlesById: Map<Long, String> = emptyMap(),
+        preferredPage: Int? = null
     ): TutorChatReply {
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val (cacheKey, contentHash) = buildCacheKey(
@@ -1281,8 +1354,18 @@ class SenseiAiService(
             }
         }
 
-        if (!isOnline) {
-            return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
+        if (!isOnline || isQuotaCurrentlyBlocked()) {
+            return buildLocalChatReply(
+                userMessage = userMessage,
+                pdfContextText = pdfContextText,
+                topicNames = topicNames,
+                personality = personality,
+                profanityIntensity = effectiveLevel,
+                localChunks = localChunks,
+                pdfTitlesById = pdfTitlesById,
+                preferredPage = preferredPage,
+                quotaUnavailable = isOnline && isQuotaCurrentlyBlocked()
+            )
         }
 
         val historyBlock = recentHistory.takeLast(8).joinToString("\n") { (isUser, msg) ->
@@ -1295,7 +1378,7 @@ class SenseiAiService(
             Temas activos del estudiante: ${topicNames.joinToString(", ").ifBlank { "Estudio general" }}.
             
             REGLAS DEL CHAT CON PDFs:
-            1. Basa tu explicación exclusivamente en los fragmentos de PDFs proporcionados abajo.
+            1. Basa tu explicación exclusivamente en los fragmentos de PDFs proporcionados abajo y cita la página (ej. Pág. X) cuando corresponda.
             2. Si lo que pregunta el estudiante no aparece en los fragmentos de PDF o falta evidencia suficiente, marca missingMaterialInfo = true y díselo claramente antes de explicar solo lo que sí aparece.
             3. Todos los tutores actúan como docentes universitarios de alto nivel: explica con precisión, paso a paso, da al menos un ejemplo concreto del material y termina comprobando que el estudiante entendió:
                - Toshiro: si el estudiante falla o pregunta algo flojo, regaña el error según intensidad $effectiveLevel (nivel 1: firme/tajante; nivel 2: duro con groserías moderadas; nivel 3: el más duro sin filtro con groserías directas contra el error, siempre profesional y explicando bien, sin discriminación ni amenazas) y luego explica paso a paso con rigor, ejemplo y pregunta de comprobación.
@@ -1324,12 +1407,18 @@ class SenseiAiService(
                 sb.toString()
             }
             if (jsonStr.isBlank()) {
-                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
+                return buildLocalChatReply(
+                    userMessage, pdfContextText, topicNames, personality, effectiveLevel,
+                    localChunks, pdfTitlesById, preferredPage, quotaUnavailable = false
+                )
             }
             val obj = JSONObject(jsonStr.trim())
             val reply = obj.optString("replyText", "").trim()
             if (reply.isBlank()) {
-                return buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
+                return buildLocalChatReply(
+                    userMessage, pdfContextText, topicNames, personality, effectiveLevel,
+                    localChunks, pdfTitlesById, preferredPage, quotaUnavailable = false
+                )
             }
             runCatching {
                 cacheDao?.upsertAiResponseCache(
@@ -1351,8 +1440,14 @@ class SenseiAiService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            AppDiagnosticLogger.error(TAG, "Chat con tutor falló; usando respuesta local", e)
-            buildLocalChatReply(userMessage, pdfContextText, topicNames, personality, effectiveLevel)
+            AppDiagnosticLogger.error(TAG, "Chat con tutor falló; usando búsqueda local en PDFs", e)
+            val quotaHit = e is DailyQuotaExhaustedException ||
+                GeminiRateLimiterQueue.isDailyQuotaExhausted(e) ||
+                GeminiRateLimiterQueue.isRateLimitFailure(e)
+            buildLocalChatReply(
+                userMessage, pdfContextText, topicNames, personality, effectiveLevel,
+                localChunks, pdfTitlesById, preferredPage, quotaUnavailable = quotaHit
+            )
         }
     }
 
@@ -1361,71 +1456,97 @@ class SenseiAiService(
         pdfContextText: String,
         topicNames: List<String>,
         personality: AiPersonality,
-        profanityIntensity: Int
+        profanityIntensity: Int,
+        localChunks: List<PdfChunkEntity> = emptyList(),
+        pdfTitlesById: Map<Long, String> = emptyMap(),
+        preferredPage: Int? = null,
+        quotaUnavailable: Boolean = false
     ): TutorChatReply {
-        val keywords = userMessage.lowercase()
-            .split(Regex("[^a-záéíóúñ0-9]+"))
-            .filter { it.length >= 4 }
-            .distinct()
-
-        val snippets = pdfContextText
-            .split("\n")
-            .map { it.trim() }
-            .filter { it.length >= 25 }
-
-        val matched = if (keywords.isEmpty()) {
-            snippets.take(2)
+        val citedHits = if (localChunks.isNotEmpty()) {
+            PdfGroundingValidator.searchChunksWithCitations(
+                queryText = userMessage,
+                chunks = localChunks,
+                pdfTitlesById = pdfTitlesById,
+                preferredPage = preferredPage,
+                maxResults = 3
+            )
         } else {
-            snippets.sortedByDescending { line ->
-                val lower = line.lowercase()
-                keywords.count { it in lower }
-            }.take(2)
+            emptyList()
         }
 
-        val hasPdfEvidence = matched.isNotEmpty()
-        val evidence = matched.joinToString("\n\n") { "• $it" }
+        val fallbackLines = if (citedHits.isEmpty()) {
+            val keywords = PdfGroundingValidator.extractTokens(userMessage)
+            pdfContextText
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.length >= 25 }
+                .sortedByDescending { line ->
+                    val norm = PdfGroundingValidator.normalize(line)
+                    keywords.count { it in norm }
+                }
+                .take(2)
+        } else {
+            emptyList()
+        }
+
+        val hasPdfEvidence = citedHits.isNotEmpty() || fallbackLines.isNotEmpty()
+        val evidence = if (citedHits.isNotEmpty()) {
+            citedHits.joinToString("\n\n") { hit ->
+                "• [${hit.pdfTitle} • ${hit.pageLabel}]\n  \"${hit.excerpt}\""
+            }
+        } else {
+            fallbackLines.joinToString("\n\n") { "• $it" }
+        }
+        val primaryHit = citedHits.firstOrNull()
         val topicLabel = topicNames.joinToString(", ").ifBlank { "tus temas" }
+        val modeNote = if (quotaUnavailable) {
+            "(Búsqueda local en PDFs — sin cuota API disponible en este momento)"
+        } else {
+            "(Búsqueda local en PDFs con cita de página)"
+        }
 
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val text = if (!hasPdfEvidence) {
             when (personality) {
                 AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                    3 -> "¿Qué mierda quieres que revise si no hay fragmentos guardados en $topicLabel? No invento datos. Sube o selecciona un PDF con contenido real y entonces te lo explico como debe ser."
-                    2 -> "¿Qué cagada es esta? No hay fragmentos guardados en $topicLabel. Sube o selecciona un PDF con contenido antes de preguntar."
-                    else -> "No hay fragmentos cargados en $topicLabel para responder con rigor. Sube o selecciona tus PDFs primero."
+                    3 -> "¿Qué mierda quieres que revise si no encontré eso en los PDFs de $topicLabel? No invento datos. Verifica la página o sube el documento real."
+                    2 -> "¿Qué cagada es esta? No aparece evidencia en tus PDFs de $topicLabel. Sube o selecciona un PDF con contenido antes de preguntar."
+                    else -> "No hay fragmentos coincidentes en $topicLabel para responder con rigor. Verifica tus PDFs primero."
                 }
                 AiPersonality.CALM_MENTOR ->
-                    "Todavía no encuentro texto de tus PDFs en $topicLabel para explicártelo paso a paso con ejemplos. Sube o selecciona un tema con PDF y lo revisamos juntos."
+                    "No encuentro ese dato exacto en tus PDFs de $topicLabel. Si quieres, pregúntalo con otras palabras o revisa que el PDF esté importado en la Biblioteca."
                 AiPersonality.OPTIMISTIC_COACH ->
-                    "Tranquilo, todavía no hay fragmentos cargados en $topicLabel. Apenas selecciones o importes un PDF, lo desglosamos sin prisa y te lo explico desde varios ángulos."
+                    "Tranquilo, por ahora no hallé coincidencia exacta en los PDFs de $topicLabel. Prueba con otra palabra clave o añade el PDF correspondiente."
             }
         } else {
             when (personality) {
                 AiPersonality.STRICT_DRILL -> buildString {
+                    append("$modeNote\n\n")
                     when (effectiveLevel) {
-                        3 -> append("Déjate de pendejadas y deja de adivinar: la respuesta exacta está en tus propios PDFs. Léela bien:\n\n")
-                        2 -> append("Sin excusas ni tonterías: la respuesta está en tus propios PDFs. Atiende:\n\n")
-                        else -> append("Atiende con precisión a lo que dicen tus PDFs:\n\n")
+                        3 -> append("Déjate de pendejadas y revisa directo la fuente en tus PDFs:\n\n")
+                        2 -> append("Sin excusas: la evidencia exacta está en tus PDFs:\n\n")
+                        else -> append("Atiende con precisión a lo que citan tus PDFs:\n\n")
                     }
-                    append("Base exacta de $topicLabel:\n$evidence\n\n")
-                    append("Estúdialo tal como aparece ahí y dime con tus palabras cuál es la idea central.")
+                    append("$evidence\n\n")
+                    append("Estudia esa cita y dime con tus propias palabras cuál es la idea central.")
                 }
                 AiPersonality.CALM_MENTOR ->
-                    "Vamos paso a paso usando tus PDFs de $topicLabel:\n\n" +
-                        "1. Lo que indica tu material:\n$evidence\n\n" +
-                        "2. Ejemplo práctico: imagina aplicar ese mismo punto directamente en un caso de examen donde debas justificar la causa.\n\n" +
-                        "Para comprobar que quedó claro antes de seguir: ¿qué idea clave rescatas de este fragmento?"
-                AiPersonality.OPTIMISTIC_COACH ->
-                    "¡Vamos bien, sin prisa! Revisemos juntos lo que dicen tus PDFs de $topicLabel:\n\n" +
+                    "$modeNote\n\nVamos paso a paso con lo que encontré en tus PDFs de $topicLabel:\n\n" +
                         "$evidence\n\n" +
-                        "Dicho de otra forma más sencilla: quédate con la relación principal entre los conceptos anteriores y cómo se conectan entre sí. ¿Quieres que lo veamos con otro enfoque o pasamos al siguiente punto?"
+                        "Para comprobar que quedó claro: ¿qué punto clave rescatas de esta cita?"
+                AiPersonality.OPTIMISTIC_COACH ->
+                    "$modeNote\n\n¡Bien! Encontré esto en tus PDFs de $topicLabel:\n\n" +
+                        "$evidence\n\n" +
+                        "¿Quieres que revisemos otra palabra clave o la página completa?"
             }
         }
 
         return TutorChatReply(
             text = text,
             missingMaterialInfo = !hasPdfEvidence,
-            usedOfflineFallback = true
+            usedOfflineFallback = true,
+            citedPdfId = primaryHit?.pdfId,
+            citedPage = primaryHit?.sourcePage
         )
     }
 
@@ -1932,5 +2053,509 @@ class SenseiAiService(
             ),
             usedOfflineFallback = true
         )
+    }
+
+    /**
+     * Generates 25+ varied exam questions (MULTIPLE_CHOICE, TRUE_FALSE, FILL_BLANK, CLINICAL_CASE)
+     * in AT MOST ONE Gemini call via [GeminiRateLimiterQueue]. Every item is strictly validated
+     * against [chunks]; unsupported items are discarded. Falls back to local chunk questions if
+     * offline or quota-blocked.
+     */
+    suspend fun generateInfiniteExamBatch(
+        topicId: Long,
+        topicName: String,
+        chunks: List<PdfChunkEntity>,
+        alreadyAskedQuestions: List<String>,
+        isOnline: Boolean,
+        desiredCount: Int = 28
+    ): InfiniteExamBatchResult {
+        if (chunks.isEmpty()) {
+            return InfiniteExamBatchResult(
+                questions = emptyList(),
+                usedOfflineFallback = true,
+                statusNote = "No hay texto de PDF en este tema."
+            )
+        }
+
+        val normalizedExisting = alreadyAskedQuestions
+            .map { PdfGroundingValidator.normalize(it) }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+
+        if (!isOnline || isQuotaCurrentlyBlocked()) {
+            val local = buildLocalInfiniteExamQuestions(topicId, chunks, normalizedExisting, desiredCount)
+            return InfiniteExamBatchResult(
+                questions = local,
+                discardedUnsupportedCount = 0,
+                usedOfflineFallback = true,
+                statusNote = "Lote generado localmente desde tus PDFs (sin usar cuota)."
+            )
+        }
+
+        val combinedContext = buildString {
+            for (c in chunks.take(28)) {
+                val body = c.contentText.ifBlank { c.aiSummary }.take(1400)
+                if (body.length < 30) continue
+                append("[PDF_ID=${c.pdfId} | Págs. ${c.startPage}-${c.endPage} | ${c.chapterTitle}]\n")
+                append(body).append("\n\n")
+                if (length >= 26_000) break
+            }
+        }
+        val avoidList = alreadyAskedQuestions.takeLast(35).joinToString("\n") { "- ${it.take(120)}" }
+
+        val prompt = """
+            Genera entre 26 y 30 preguntas VARIADAS de examen para el tema "$topicName" usando EXCLUSIVAMENTE el texto del PDF proporcionado abajo.
+            No inventes cifras, dosis, nombres ni hechos que no aparezcan textualmente en el material.
+
+            DISTRIBUCIÓN OBLIGATORIA:
+            - ~8 MULTIPLE_CHOICE (4 opciones reales; correctAnswer debe coincidir exactamente con una opción)
+            - ~7 TRUE_FALSE (options: ["Verdadero", "Falso"]; correctAnswer: "Verdadero" o "Falso")
+            - ~6 FILL_BLANK (enunciado con "_____", options: [], correctAnswer: palabra o frase corta literal del PDF)
+            - ~6 CLINICAL_CASE (mini caso clínico o práctico basado en los hallazgos del PDF, 4 opciones reales)
+
+            REGLAS:
+            1. Incluye sourcePage (número de página 1-based exacto del bloque [Págs. X-Y]).
+            2. Incluye explanation (1-2 frases precisas respaldadas por el PDF).
+            3. Incluye miniChallengePrompt (frase corta con "_____" para reforzar) y miniChallengeAnswer (palabra/término exacto).
+            4. NO repitas ninguna de estas preguntas ya usadas:
+            ${avoidList.ifBlank { "(Ninguna todavía)" }}
+
+            TEXTO REAL DEL PDF:
+            $combinedContext
+        """.trimIndent()
+
+        return try {
+            val rawJson = runSingleCall(
+                model = primaryInfiniteExamModel,
+                operationName = "Examen Infinito ($topicName)",
+                timeoutMs = 75_000L
+            ) { model ->
+                model.generateContent(prompt).text.orEmpty()
+            }
+            val repaired = TruncatedJsonRepair.repairAndParseObject(rawJson)
+                ?: throw org.json.JSONException("JSON inválido en Examen Infinito")
+            val arr = repaired.optJSONArray("questions") ?: JSONArray()
+
+            val kept = mutableListOf<StudyQuestionEntity>()
+            var discarded = 0
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val qText = obj.optString("questionText", "").trim()
+                val rawType = obj.optString("questionType", "MULTIPLE_CHOICE").trim().uppercase()
+                val qType = if (rawType in setOf("MULTIPLE_CHOICE", "TRUE_FALSE", "FILL_BLANK", "CLINICAL_CASE")) {
+                    rawType
+                } else {
+                    "MULTIPLE_CHOICE"
+                }
+                val answer = obj.optString("correctAnswer", "").trim()
+                val keyConcept = obj.optString("keyConcept", topicName).trim().ifBlank { topicName }
+                val explanation = obj.optString("explanation", "").trim()
+                val sourcePage = obj.optInt("sourcePage", -1).takeIf { it > 0 }
+                val miniPrompt = obj.optString("miniChallengePrompt", "").trim()
+                val miniAnswer = obj.optString("miniChallengeAnswer", "").trim()
+
+                if (qText.length < 12 || answer.isBlank()) {
+                    discarded++
+                    continue
+                }
+                val normQ = PdfGroundingValidator.normalize(qText)
+                if (normQ in normalizedExisting) continue
+
+                val optArr = obj.optJSONArray("options") ?: JSONArray()
+                val parsedOpts = (0 until optArr.length())
+                    .mapNotNull { optArr.optString(it, "").trim().takeIf(String::isNotBlank) }
+                    .distinct()
+                val finalOptions = when (qType) {
+                    "TRUE_FALSE" -> listOf("Verdadero", "Falso")
+                    "FILL_BLANK" -> emptyList()
+                    else -> {
+                        if (parsedOpts.size >= 2 && parsedOpts.any { it.equals(answer, ignoreCase = true) }) {
+                            parsedOpts.take(4)
+                        } else if (parsedOpts.size >= 2) {
+                            (listOf(answer) + parsedOpts).distinct().take(4)
+                        } else {
+                            discarded++
+                            continue
+                        }
+                    }
+                }
+
+                // Ground strictly against actual PDF text!
+                val isTf = qType == "TRUE_FALSE"
+                val factToVerify = if (isTf) "$qText $explanation" else "$answer $explanation"
+                val check = PdfGroundingValidator.verifyAgainstChunks(
+                    factText = factToVerify,
+                    keyConcept = keyConcept,
+                    preferredPage = sourcePage,
+                    chunks = chunks,
+                    isTrueFalseStatement = isTf
+                )
+                if (!check.isGrounded) {
+                    discarded++
+                    continue
+                }
+
+                normalizedExisting.add(normQ)
+                val finalPage = check.resolvedPage ?: sourcePage
+                val hint = if (finalPage != null) "Pág. $finalPage" else topicName
+
+                kept.add(
+                    StudyQuestionEntity(
+                        topicId = topicId,
+                        pdfId = check.resolvedPdfId,
+                        chunkId = check.resolvedChunkId,
+                        questionText = qText,
+                        questionType = qType,
+                        optionsJson = JSONArray(finalOptions).toString(),
+                        correctAnswer = answer,
+                        keyConcept = keyConcept,
+                        sourceHint = hint,
+                        explanation = explanation.ifBlank { check.matchedExcerpt },
+                        sourcePage = finalPage,
+                        miniChallengePrompt = miniPrompt,
+                        miniChallengeAnswer = miniAnswer
+                    )
+                )
+            }
+
+            if (kept.isEmpty()) {
+                val local = buildLocalInfiniteExamQuestions(topicId, chunks, normalizedExisting, desiredCount)
+                InfiniteExamBatchResult(
+                    questions = local,
+                    discardedUnsupportedCount = discarded,
+                    usedOfflineFallback = true,
+                    statusNote = "Se descartaron $discarded preguntas sin respaldo; usando preguntas verificadas locales."
+                )
+            } else {
+                InfiniteExamBatchResult(
+                    questions = kept,
+                    discardedUnsupportedCount = discarded,
+                    usedOfflineFallback = false,
+                    statusNote = if (discarded > 0) {
+                        "${kept.size} preguntas verificadas ($discarded descartadas por no aparecer en el PDF)."
+                    } else {
+                        "${kept.size} preguntas verificadas en tu PDF."
+                    }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppDiagnosticLogger.error(TAG, "Examen Infinito IA falló; usando respaldo local", e)
+            val local = buildLocalInfiniteExamQuestions(topicId, chunks, normalizedExisting, desiredCount)
+            InfiniteExamBatchResult(
+                questions = local,
+                discardedUnsupportedCount = 0,
+                usedOfflineFallback = true,
+                statusNote = "Usando lote local desde tus PDFs (cuota o red no disponible)."
+            )
+        }
+    }
+
+    /**
+     * Generates concise NotebookLM-style flashcards (short front question, 1-2 line back answer,
+     * exact sourcePage) in AT MOST ONE Gemini call via [GeminiRateLimiterQueue]. Discards every card
+     * whose fact does not appear in [chunks].
+     */
+    suspend fun generateNotebookFlashcardsBatch(
+        topicId: Long,
+        topicName: String,
+        chunks: List<PdfChunkEntity>,
+        existingFronts: List<String>,
+        isOnline: Boolean
+    ): NotebookFlashcardBatchResult {
+        if (chunks.isEmpty()) {
+            return NotebookFlashcardBatchResult(emptyList(), usedOfflineFallback = true, statusNote = "Sin texto PDF en este tema.")
+        }
+
+        val normalizedFronts = existingFronts
+            .map { PdfGroundingValidator.normalize(it) }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+
+        if (!isOnline || isQuotaCurrentlyBlocked()) {
+            val local = buildLocalNotebookFlashcards(topicId, chunks, normalizedFronts, 18)
+            return NotebookFlashcardBatchResult(
+                cards = local,
+                discardedUnsupportedCount = 0,
+                usedOfflineFallback = true,
+                statusNote = "Tarjetas generadas localmente desde tu PDF (sin cuota)."
+            )
+        }
+
+        val combinedContext = buildString {
+            for (c in chunks.take(24)) {
+                val body = c.contentText.ifBlank { c.aiSummary }.take(1300)
+                if (body.length < 30) continue
+                append("[Págs. ${c.startPage}-${c.endPage} | ${c.chapterTitle}]\n")
+                append(body).append("\n\n")
+                if (length >= 22_000) break
+            }
+        }
+        val avoidList = existingFronts.takeLast(30).joinToString("\n") { "- ${it.take(90)}" }
+
+        val prompt = """
+            Genera entre 16 y 20 tarjetas de estudio estilo NotebookLM sobre "$topicName" usando EXCLUSIVAMENTE el texto real del PDF.
+            - frontQuestion: pregunta corta y directa (máximo 12 palabras).
+            - backAnswer: respuesta de 1 a 2 líneas máximo (máximo 165 caracteres), con dato literal exacto del PDF.
+            - keyConcept: concepto corto (2-4 palabras).
+            - sourcePage: página 1-based exacta del bloque [Págs. X-Y].
+            NO inventes ni extrapoles nada fuera del PDF.
+            NO repitas estas tarjetas ya existentes:
+            ${avoidList.ifBlank { "(Ninguna)" }}
+
+            TEXTO REAL DEL PDF:
+            $combinedContext
+        """.trimIndent()
+
+        return try {
+            val rawJson = runSingleCall(
+                model = primaryFlashcardsModel,
+                operationName = "Tarjetas NotebookLM ($topicName)",
+                timeoutMs = 55_000L
+            ) { model ->
+                model.generateContent(prompt).text.orEmpty()
+            }
+            val repaired = TruncatedJsonRepair.repairAndParseObject(rawJson)
+                ?: throw org.json.JSONException("JSON inválido en Tarjetas NotebookLM")
+            val arr = repaired.optJSONArray("cards") ?: JSONArray()
+
+            val kept = mutableListOf<NotebookFlashcardEntity>()
+            var discarded = 0
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val front = obj.optString("frontQuestion", "").trim()
+                val back = obj.optString("backAnswer", "").trim().take(200)
+                val keyConcept = obj.optString("keyConcept", topicName).trim().ifBlank { topicName }
+                val sourcePage = obj.optInt("sourcePage", -1).takeIf { it > 0 }
+
+                if (front.length < 8 || back.length < 8) {
+                    discarded++
+                    continue
+                }
+                val normFront = PdfGroundingValidator.normalize(front)
+                if (normFront in normalizedFronts) continue
+
+                val check = PdfGroundingValidator.verifyAgainstChunks(
+                    factText = back,
+                    keyConcept = keyConcept,
+                    preferredPage = sourcePage,
+                    chunks = chunks
+                )
+                if (!check.isGrounded) {
+                    discarded++
+                    continue
+                }
+
+                normalizedFronts.add(normFront)
+                val finalPage = check.resolvedPage ?: sourcePage
+                kept.add(
+                    NotebookFlashcardEntity(
+                        topicId = topicId,
+                        pdfId = check.resolvedPdfId,
+                        chunkId = check.resolvedChunkId,
+                        frontQuestion = front,
+                        backAnswer = back,
+                        keyConcept = keyConcept,
+                        sourcePage = finalPage,
+                        sourceHint = if (finalPage != null) "Pág. $finalPage" else topicName
+                    )
+                )
+            }
+
+            if (kept.isEmpty()) {
+                val local = buildLocalNotebookFlashcards(topicId, chunks, normalizedFronts, 18)
+                NotebookFlashcardBatchResult(
+                    cards = local,
+                    discardedUnsupportedCount = discarded,
+                    usedOfflineFallback = true,
+                    statusNote = "Se descartaron $discarded tarjetas sin respaldo; mostrando tarjetas locales verificadas."
+                )
+            } else {
+                NotebookFlashcardBatchResult(
+                    cards = kept,
+                    discardedUnsupportedCount = discarded,
+                    usedOfflineFallback = false,
+                    statusNote = if (discarded > 0) {
+                        "${kept.size} tarjetas verificadas ($discarded descartadas por no aparecer en el PDF)."
+                    } else {
+                        "${kept.size} tarjetas verificadas en tu PDF."
+                    }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppDiagnosticLogger.error(TAG, "Tarjetas NotebookLM IA falló; usando respaldo local", e)
+            val local = buildLocalNotebookFlashcards(topicId, chunks, normalizedFronts, 18)
+            NotebookFlashcardBatchResult(
+                cards = local,
+                discardedUnsupportedCount = 0,
+                usedOfflineFallback = true,
+                statusNote = "Tarjetas creadas localmente desde tu PDF (cuota o red no disponible)."
+            )
+        }
+    }
+
+    private fun buildLocalInfiniteExamQuestions(
+        topicId: Long,
+        chunks: List<PdfChunkEntity>,
+        alreadyNormalized: MutableSet<String>,
+        maxCount: Int
+    ): List<StudyQuestionEntity> {
+        data class SentenceFact(val chunk: PdfChunkEntity, val sentence: String, val keyword: String)
+
+        val facts = mutableListOf<SentenceFact>()
+        for (chunk in chunks) {
+            val cleaned = (chunk.contentText.ifBlank { chunk.aiSummary })
+                .replace(Regex("\\[/?OCR Pág\\.[^\\]]*]"), " ")
+                .replace("\r", " ")
+                .replace("\n", " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val sentences = cleaned.split(Regex("(?<=[.!?])\\s+"))
+                .map { it.trim() }
+                .filter { it.length in 45..220 && "[ilegible]" !in it.lowercase() }
+            for (s in sentences) {
+                val kw = PdfGroundingValidator.extractTokens(s)
+                    .maxByOrNull { it.length } ?: continue
+                facts.add(SentenceFact(chunk, s, kw))
+                if (facts.size >= maxCount * 2) break
+            }
+            if (facts.size >= maxCount * 2) break
+        }
+
+        val out = mutableListOf<StudyQuestionEntity>()
+        val allKeywords = facts.map { it.keyword.replaceFirstChar(Char::uppercase) }.distinct()
+
+        for ((idx, fact) in facts.withIndex()) {
+            if (out.size >= maxCount) break
+            val displayKw = fact.keyword.replaceFirstChar(Char::uppercase)
+            val page = fact.chunk.startPage.coerceAtLeast(1)
+            val hint = "Pág. $page"
+
+            val qEntity = when (idx % 3) {
+                0 -> {
+                    val blanked = fact.sentence.replaceFirst(
+                        Regex(Regex.escape(fact.keyword), RegexOption.IGNORE_CASE),
+                        "_____"
+                    )
+                    if (blanked == fact.sentence) continue
+                    val qText = "Completa según tu PDF ($hint): $blanked"
+                    val norm = PdfGroundingValidator.normalize(qText)
+                    if (!alreadyNormalized.add(norm)) continue
+                    StudyQuestionEntity(
+                        topicId = topicId,
+                        pdfId = fact.chunk.pdfId,
+                        chunkId = fact.chunk.id,
+                        questionText = qText,
+                        questionType = "FILL_BLANK",
+                        optionsJson = "[]",
+                        correctAnswer = displayKw,
+                        keyConcept = displayKw,
+                        sourceHint = hint,
+                        explanation = fact.sentence,
+                        sourcePage = page,
+                        miniChallengePrompt = "Recuerda la palabra clave: $blanked",
+                        miniChallengeAnswer = displayKw
+                    )
+                }
+                1 -> {
+                    val distractors = allKeywords.filterNot { it.equals(displayKw, ignoreCase = true) }.shuffled().take(3)
+                    val opts = (listOf(displayKw) + distractors).distinct().shuffled()
+                    if (opts.size < 2) continue
+                    val blanked = fact.sentence.replaceFirst(
+                        Regex(Regex.escape(fact.keyword), RegexOption.IGNORE_CASE),
+                        "_____"
+                    )
+                    val qText = "Según $hint, ¿qué término completa correctamente: \"$blanked\"?"
+                    val norm = PdfGroundingValidator.normalize(qText)
+                    if (!alreadyNormalized.add(norm)) continue
+                    StudyQuestionEntity(
+                        topicId = topicId,
+                        pdfId = fact.chunk.pdfId,
+                        chunkId = fact.chunk.id,
+                        questionText = qText,
+                        questionType = "MULTIPLE_CHOICE",
+                        optionsJson = JSONArray(opts).toString(),
+                        correctAnswer = displayKw,
+                        keyConcept = displayKw,
+                        sourceHint = hint,
+                        explanation = fact.sentence,
+                        sourcePage = page,
+                        miniChallengePrompt = "Completa: $blanked",
+                        miniChallengeAnswer = displayKw
+                    )
+                }
+                else -> {
+                    val qText = "Verdadero o Falso ($hint): ${fact.sentence}"
+                    val norm = PdfGroundingValidator.normalize(qText)
+                    if (!alreadyNormalized.add(norm)) continue
+                    StudyQuestionEntity(
+                        topicId = topicId,
+                        pdfId = fact.chunk.pdfId,
+                        chunkId = fact.chunk.id,
+                        questionText = qText,
+                        questionType = "TRUE_FALSE",
+                        optionsJson = JSONArray(listOf("Verdadero", "Falso")).toString(),
+                        correctAnswer = "Verdadero",
+                        keyConcept = displayKw,
+                        sourceHint = hint,
+                        explanation = "Confirmado literalmente en $hint: ${fact.sentence}",
+                        sourcePage = page,
+                        miniChallengePrompt = "Escribe el término clave de esta afirmación: _____",
+                        miniChallengeAnswer = displayKw
+                    )
+                }
+            }
+            out.add(qEntity)
+        }
+        return out
+    }
+
+    private fun buildLocalNotebookFlashcards(
+        topicId: Long,
+        chunks: List<PdfChunkEntity>,
+        alreadyNormalized: MutableSet<String>,
+        maxCount: Int
+    ): List<NotebookFlashcardEntity> {
+        val out = mutableListOf<NotebookFlashcardEntity>()
+        for (chunk in chunks) {
+            if (out.size >= maxCount) break
+            val cleaned = (chunk.contentText.ifBlank { chunk.aiSummary })
+                .replace(Regex("\\[/?OCR Pág\\.[^\\]]*]"), " ")
+                .replace("\r", " ")
+                .replace("\n", " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val sentences = cleaned.split(Regex("(?<=[.!?])\\s+"))
+                .map { it.trim() }
+                .filter { it.length in 35..175 && "[ilegible]" !in it.lowercase() }
+            for (s in sentences) {
+                if (out.size >= maxCount) break
+                val kw = PdfGroundingValidator.extractTokens(s)
+                    .maxByOrNull { it.length }
+                    ?.replaceFirstChar(Char::uppercase) ?: continue
+                val front = "¿Qué indica tu PDF sobre \"$kw\"?"
+                val norm = PdfGroundingValidator.normalize(front)
+                if (!alreadyNormalized.add(norm)) continue
+                val page = chunk.startPage.coerceAtLeast(1)
+                out.add(
+                    NotebookFlashcardEntity(
+                        topicId = topicId,
+                        pdfId = chunk.pdfId,
+                        chunkId = chunk.id,
+                        frontQuestion = front,
+                        backAnswer = s.take(180),
+                        keyConcept = kw,
+                        sourcePage = page,
+                        sourceHint = "Pág. $page"
+                    )
+                )
+            }
+        }
+        return out
     }
 }

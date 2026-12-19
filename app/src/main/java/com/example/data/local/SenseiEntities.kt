@@ -16,7 +16,8 @@ data class TopicEntity(
     val colorHex: Long = 0xFF38BDF8,
     val createdAt: Long = System.currentTimeMillis(),
     val totalAttempts: Int = 0,
-    val errorCount: Int = 0
+    val errorCount: Int = 0,
+    val examDateMillis: Long? = null
 )
 
 @Entity(tableName = "pdf_documents")
@@ -114,11 +115,15 @@ data class StudyQuestionEntity(
     val pdfId: Long?,
     val chunkId: Long?,
     val questionText: String,
-    val questionType: String = "OPEN", // OPEN or MULTIPLE_CHOICE
+    val questionType: String = "OPEN", // OPEN, MULTIPLE_CHOICE, TRUE_FALSE, FILL_BLANK, CLINICAL_CASE
     val optionsJson: String = "[]",
     val correctAnswer: String,
     val keyConcept: String,
     val sourceHint: String = "",
+    val explanation: String = "",
+    val sourcePage: Int? = null,
+    val miniChallengePrompt: String = "",
+    val miniChallengeAnswer: String = "",
     val attemptCount: Int = 0,
     val errorCount: Int = 0,
     val easeFactor: Float = 2.5f,
@@ -227,6 +232,7 @@ enum class ConceptMasteryState(val id: String, val label: String) {
         Index("pdfId"),
         Index("masteryState"),
         Index("startPage"),
+        Index("nextReviewAt"),
         Index(value = ["pdfId", "conceptKey"], unique = true)
     ],
     foreignKeys = [
@@ -254,6 +260,8 @@ data class ConceptEntity(
     val masteryState: String = ConceptMasteryState.UNSEEN.id,
     val reviewCount: Int = 0,
     val lastReviewedAt: Long = 0L,
+    val nextReviewAt: Long = 0L,
+    val intervalDays: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -378,3 +386,27 @@ data class AiResponseCacheEntity(
     val responseJson: String,
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(
+    tableName = "notebook_flashcards",
+    indices = [Index("topicId"), Index("pdfId"), Index("chunkId")]
+)
+data class NotebookFlashcardEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val topicId: Long,
+    val pdfId: Long? = null,
+    val chunkId: Long? = null,
+    val frontQuestion: String,
+    val backAnswer: String,
+    val keyConcept: String = "",
+    val sourcePage: Int? = null,
+    val sourceHint: String = "",
+    val attemptCount: Int = 0,
+    val errorCount: Int = 0,
+    val easeFactor: Float = 2.5f,
+    val intervalHours: Int = 0,
+    val nextReviewAt: Long = 0L,
+    val lastResult: String = "UNSEEN", // UNSEEN, CORRECT, PARTIAL, WRONG
+    val createdAt: Long = System.currentTimeMillis()
+)
+

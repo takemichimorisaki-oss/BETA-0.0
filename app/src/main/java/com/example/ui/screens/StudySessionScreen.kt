@@ -36,9 +36,11 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -81,8 +83,11 @@ import com.example.model.AiPersonality
 import com.example.model.FlashcardRating
 import com.example.model.InteractiveVisualGuide
 import com.example.model.PenguinReactionMood
+import com.example.model.SmartReviewReminderSettings
 import com.example.model.SpacedRepetitionPlanner
 import com.example.model.StudyMode
+import com.example.model.TopicSmartReviewSummary
+import com.example.model.TutorExplanationTemplates
 import com.example.model.TtsVoiceProfile
 import com.example.ui.StudySessionUiState
 import com.example.ui.components.CharacterAvatarBadge
@@ -111,8 +116,13 @@ fun StudySessionScreen(
     onEvaluateAnswer: () -> Unit,
     onUpdateFollowUp: (String) -> Unit,
     onSubmitFollowUp: () -> Unit,
+    onSkipMiniChallenge: () -> Unit = {},
     onFlipFlashcard: () -> Unit,
     onRateFlashcard: (FlashcardRating) -> Unit,
+    onRateNotebookFlashcard: (FlashcardRating) -> Unit = {},
+    onGenerateMoreFlashcards: () -> Unit = {},
+    onOpenPdfAtPage: (Long?, Int?, Long?) -> Unit = { _, _, _ -> },
+    onFinishSessionEarly: () -> Unit = {},
     onNextQuestion: () -> Unit,
     onToggleMultimedia: () -> Unit,
     onRequestAiDiagramImage: () -> Unit,
@@ -136,10 +146,23 @@ fun StudySessionScreen(
     onOpenConnectivityDialog: () -> Unit,
     onRetryFailedTopics: (Set<Long>) -> Unit,
     onExitSession: () -> Unit,
+    smartReviewSummaries: List<TopicSmartReviewSummary> = emptyList(),
+    smartReviewReminderSettings: SmartReviewReminderSettings = SmartReviewReminderSettings(),
+    onStartSmartReviewAll: () -> Unit = {},
+    onStartSmartReviewTopic: (Long) -> Unit = {},
+    onReturnToSmartReviewHub: () -> Unit = {},
+    onSetTopicExamDate: (Long, Long?) -> Unit = { _, _ -> },
+    onUpdateSmartReviewReminder: (SmartReviewReminderSettings) -> Unit = {},
+    onGradeSmartReviewOpenItem: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val isSmartReviewSession = studyState.mode == StudyMode.SMART_REVIEW && studyState.questions.isNotEmpty()
     BackHandler(enabled = studyState.isActive) {
-        onExitSession()
+        if (isSmartReviewSession) {
+            onReturnToSmartReviewHub()
+        } else {
+            onExitSession()
+        }
     }
 
     if (!studyState.isActive) {
@@ -168,6 +191,38 @@ fun StudySessionScreen(
         return
     }
 
+    if (studyState.mode == StudyMode.SMART_REVIEW && studyState.questions.isEmpty()) {
+        SmartReviewScreen(
+            summaries = smartReviewSummaries,
+            reminderSettings = smartReviewReminderSettings,
+            onStartAllUrgentSession = onStartSmartReviewAll,
+            onStartTopicSession = onStartSmartReviewTopic,
+            onSetTopicExamDate = onSetTopicExamDate,
+            onUpdateReminderSettings = onUpdateSmartReviewReminder,
+            onBack = onExitSession,
+            modifier = modifier
+        )
+        return
+    }
+
+    if (studyState.mode == StudyMode.FLASHCARDS) {
+        NotebookFlashcardSessionView(
+            studyState = studyState,
+            topics = topics,
+            isOnline = isOnline,
+            ttsActiveMessageId = ttsActiveMessageId,
+            onFlip = onFlipFlashcard,
+            onRate = onRateNotebookFlashcard,
+            onOpenInPdf = onOpenPdfAtPage,
+            onGenerateMore = onGenerateMoreFlashcards,
+            onToggleSpeak = onToggleSpeak,
+            onOpenConnectivityDialog = onOpenConnectivityDialog,
+            onExitSession = onExitSession,
+            modifier = modifier
+        )
+        return
+    }
+
     if (studyState.mode == StudyMode.TUTOR_CHAT) {
         TutorChatPanel(
             studyState = studyState,
@@ -179,6 +234,7 @@ fun StudySessionScreen(
             onSendChatMessage = onSendChatMessage,
             onClearChat = onClearTutorChat,
             onToggleSpeak = onToggleSpeak,
+            onOpenPdfAtPage = onOpenPdfAtPage,
             onOpenPersonalitySheet = onOpenPersonalitySheet,
             onOpenConnectivityDialog = onOpenConnectivityDialog,
             onExitSession = onExitSession,
@@ -208,7 +264,39 @@ fun StudySessionScreen(
         return
     }
 
-    val question = studyState.questions.getOrNull(studyState.currentIndex) ?: return
+    if (studyState.mode == StudyMode.INFINITE_EXAM && studyState.isGeneratingBatch) {
+        Box(
+            modifier = modifier.fillMaxSize().padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(28.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "Preparando Lote ${studyState.batchNumber + if (studyState.questions.isEmpty()) 0 else 1} del Examen Infinito",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = studyState.batchStatusNotice.ifBlank { "Generando 25+ preguntas variadas verificadas en tu PDF..." },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val question = studyState.questions.getOrNull(studyState.currentIndex) ?: run {
+        if (studyState.mode == StudyMode.INFINITE_EXAM) {
+            EmptyStudyLaunchState(topics = topics, onBackToDojo = onExitSession, modifier = modifier)
+        }
+        return
+    }
     val options = remember(question.id, question.optionsJson) { parseOptionsJson(question.optionsJson) }
     val topicName = topics.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
 
@@ -225,10 +313,10 @@ fun StudySessionScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(onClick = onExitSession) {
+                    OutlinedButton(onClick = { if (isSmartReviewSession) onReturnToSmartReviewHub() else onExitSession() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir", modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Salir")
+                        Text(if (isSmartReviewSession) "Repasos" else "Salir")
                     }
                     ConnectivityStatusPill(isOnline = isOnline, onClick = onOpenConnectivityDialog)
                     OutlinedButton(onClick = onOpenPersonalitySheet) {
@@ -243,9 +331,15 @@ fun StudySessionScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "${studyState.mode.title} • $topicName",
+                        text = when (studyState.mode) {
+                            StudyMode.INFINITE_EXAM -> "Examen Infinito • Lote ${studyState.batchNumber} • $topicName"
+                            StudyMode.SMART_REVIEW -> "Repaso Inteligente • 100% local • $topicName"
+                            else -> "${studyState.mode.title} • $topicName"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Row(
@@ -263,6 +357,25 @@ fun StudySessionScreen(
                     progress = { ((studyState.currentIndex + 1).toFloat() / studyState.questions.size.coerceAtLeast(1)) },
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (studyState.mode == StudyMode.INFINITE_EXAM) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = studyState.batchStatusNotice.ifBlank { "Repite más las preguntas que fallas." },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = onFinishSessionEarly) {
+                            Text("Terminar", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
             }
         }
 
@@ -278,15 +391,34 @@ fun StudySessionScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = MaterialTheme.shapes.extraSmall
-                        ) {
-                            Text(
-                                text = question.sourceHint.ifBlank { question.keyConcept },
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = TutorExplanationTemplates.questionTypeLabel(question.questionType),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                val srcLabel = if (question.sourcePage != null && question.sourcePage > 0) {
+                                    "Pág. ${question.sourcePage}"
+                                } else {
+                                    question.sourceHint.ifBlank { question.keyConcept }
+                                }
+                                Text(
+                                    text = srcLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                         if (question.errorCount > 0) {
                             Surface(
@@ -372,8 +504,11 @@ fun StudySessionScreen(
             item {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (question.questionType == "MULTIPLE_CHOICE" && options.isNotEmpty()) {
-                            Text("Selecciona la respuesta correcta:", style = MaterialTheme.typography.titleMedium)
+                        if ((question.questionType == "MULTIPLE_CHOICE" || question.questionType == "CLINICAL_CASE") && options.isNotEmpty()) {
+                            Text(
+                                if (question.questionType == "CLINICAL_CASE") "Analiza el caso y elige la opción correcta:" else "Selecciona la respuesta correcta:",
+                                style = MaterialTheme.typography.titleMedium
+                            )
                             options.forEachIndexed { idx, opt ->
                                 val selected = studyState.selectedOptionIndex == idx
                                 Surface(
@@ -402,6 +537,120 @@ fun StudySessionScreen(
                                     }
                                 }
                             }
+                        } else if (question.questionType == "TRUE_FALSE") {
+                            Text("Elige si la afirmación es verdadera o falsa:", style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                listOf("Verdadero", "Falso").forEachIndexed { idx, label ->
+                                    val selected = studyState.selectedOptionIndex == idx
+                                    Surface(
+                                        onClick = {
+                                            if (studyState.feedback == null && !studyState.isEvaluating) {
+                                                onSelectMcOption(idx, label)
+                                            }
+                                        },
+                                        shape = MaterialTheme.shapes.medium,
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.weight(1f).testTag("tf_option_$label")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (question.questionType == "FILL_BLANK") {
+                            OutlinedTextField(
+                                value = studyState.userAnswer,
+                                onValueChange = onUpdateAnswer,
+                                label = { Text("Completa el espacio en blanco") },
+                                placeholder = { Text("Escribe la palabra o frase exacta...") },
+                                singleLine = true,
+                                enabled = studyState.feedback == null && !studyState.isEvaluating,
+                                modifier = Modifier.fillMaxWidth().testTag("fill_blank_input")
+                            )
+                        } else if (studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN") {
+                            if (!studyState.flashcardFlipped) {
+                                Text(
+                                    text = "Recuerda la respuesta mentalmente y luego verifícala (100% local).",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = onFlipFlashcard,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("smart_review_reveal_answer_button")
+                                ) {
+                                    Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Ver respuesta")
+                                }
+                            } else {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Respuesta esperada:",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                        )
+                                        Text(
+                                            text = question.correctAnswer,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        if (question.sourcePage != null && question.sourcePage > 0) {
+                                            OutlinedButton(
+                                                onClick = { onOpenPdfAtPage(question.pdfId, question.sourcePage, question.topicId) }
+                                            ) {
+                                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Ver en PDF (pág. ${question.sourcePage})")
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onGradeSmartReviewOpenItem(false) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("smart_review_grade_wrong_button")
+                                    ) {
+                                        Text("Fallé (1d)")
+                                    }
+                                    Button(
+                                        onClick = { onGradeSmartReviewOpenItem(true) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("smart_review_grade_correct_button")
+                                    ) {
+                                        Text("La acerté")
+                                    }
+                                }
+                            }
                         } else {
                             OutlinedTextField(
                                 value = studyState.userAnswer,
@@ -415,7 +664,7 @@ fun StudySessionScreen(
                             )
                         }
 
-                        if (studyState.feedback == null) {
+                        if (studyState.feedback == null && !(studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN")) {
                             Button(
                                 onClick = onEvaluateAnswer,
                                 enabled = !studyState.isEvaluating,
@@ -474,12 +723,18 @@ fun StudySessionScreen(
                         questionId = question.id,
                         followUpAnswer = studyState.followUpAnswer,
                         followUpCheckedMessage = studyState.followUpCheckedMessage,
+                        miniChallengeSkipped = studyState.miniChallengeSkipped,
+                        showSkipMiniChallenge = studyState.mode == StudyMode.INFINITE_EXAM,
+                        isInfiniteExam = studyState.mode == StudyMode.INFINITE_EXAM,
+                        sourcePage = question.sourcePage,
+                        onOpenInPdf = { onOpenPdfAtPage(question.pdfId, question.sourcePage, question.topicId) },
                         ttsActiveMessageId = ttsActiveMessageId,
                         onUpdateFollowUp = onUpdateFollowUp,
                         onSubmitFollowUp = onSubmitFollowUp,
+                        onSkipMiniChallenge = onSkipMiniChallenge,
                         onNextQuestion = onNextQuestion,
                         onAskInChat = onAskTutorAboutCurrentQuestion,
-                        isLastQuestion = studyState.currentIndex >= studyState.questions.size - 1,
+                        isLastQuestion = studyState.mode != StudyMode.INFINITE_EXAM && studyState.currentIndex >= studyState.questions.size - 1,
                         onSpeakFeedback = {
                             val txt = if (fb.isCorrect) {
                                 "${fb.senseiComment}. ${fb.whyIsWrong}. ${fb.followUpQuestion}"
@@ -706,9 +961,15 @@ private fun StructuredFeedbackCard(
     questionId: Long,
     followUpAnswer: String,
     followUpCheckedMessage: String?,
+    miniChallengeSkipped: Boolean = false,
+    showSkipMiniChallenge: Boolean = false,
+    isInfiniteExam: Boolean = false,
+    sourcePage: Int? = null,
+    onOpenInPdf: (() -> Unit)? = null,
     ttsActiveMessageId: String?,
     onUpdateFollowUp: (String) -> Unit,
     onSubmitFollowUp: () -> Unit,
+    onSkipMiniChallenge: () -> Unit = {},
     onNextQuestion: () -> Unit,
     onAskInChat: () -> Unit,
     isLastQuestion: Boolean,
@@ -803,36 +1064,72 @@ private fun StructuredFeedbackCard(
             Text("(c) Formulación correcta:", style = MaterialTheme.typography.labelLarge, color = semantics.success)
             Text(feedback.howToFix, style = MaterialTheme.typography.bodyLarge)
 
+            if (onOpenInPdf != null) {
+                OutlinedButton(
+                    onClick = onOpenInPdf,
+                    modifier = Modifier.fillMaxWidth().testTag("feedback_view_pdf_button")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (sourcePage != null && sourcePage > 0) "Ver en el PDF (Pág. $sourcePage)" else "Ver en el PDF")
+                }
+            }
+
             HorizontalDivider()
 
-            // Follow-up verification challenge
-            Text("Mini-reto de verificación:", style = MaterialTheme.typography.titleMedium)
+            // Follow-up verification challenge (skippable in Infinite Exam)
+            Text(if (isInfiniteExam) "Mini-desafío de completar:" else "Mini-reto de verificación:", style = MaterialTheme.typography.titleMedium)
             Text(feedback.followUpQuestion, style = MaterialTheme.typography.bodyMedium)
-            OutlinedTextField(
-                value = followUpAnswer,
-                onValueChange = onUpdateFollowUp,
-                label = { Text("Responde al seguimiento") },
-                minLines = 2,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!miniChallengeSkipped) {
+                OutlinedTextField(
+                    value = followUpAnswer,
+                    onValueChange = onUpdateFollowUp,
+                    label = { Text(if (isInfiniteExam) "Palabra o frase que falta" else "Responde al seguimiento") },
+                    singleLine = isInfiniteExam,
+                    minLines = if (isInfiniteExam) 1 else 2,
+                    modifier = Modifier.fillMaxWidth().testTag("mini_challenge_input")
+                )
+            }
             if (followUpCheckedMessage != null) {
-                Text(followUpCheckedMessage, style = MaterialTheme.typography.bodyMedium, color = semantics.success)
+                Text(
+                    followUpCheckedMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (miniChallengeSkipped) MaterialTheme.colorScheme.onSurfaceVariant else semantics.success
+                )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = onSubmitFollowUp,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Verificar reto")
+                if (!miniChallengeSkipped) {
+                    OutlinedButton(
+                        onClick = onSubmitFollowUp,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isInfiniteExam) "Comprobar" else "Verificar reto")
+                    }
                 }
-                Button(
-                    onClick = onNextQuestion,
-                    modifier = Modifier.weight(1f).testTag("next_question_button")
-                ) {
-                    Text(if (isLastQuestion) "Finalizar" else "Siguiente")
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                if (showSkipMiniChallenge && !miniChallengeSkipped) {
+                    OutlinedButton(
+                        onClick = onSkipMiniChallenge,
+                        modifier = Modifier.weight(1f).testTag("skip_mini_challenge_button")
+                    ) {
+                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Saltar")
+                    }
                 }
+            }
+            Button(
+                onClick = onNextQuestion,
+                modifier = Modifier.fillMaxWidth().testTag("next_question_button")
+            ) {
+                Text(
+                    when {
+                        isInfiniteExam -> "Siguiente"
+                        isLastQuestion -> "Finalizar"
+                        else -> "Siguiente"
+                    }
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
             }
             OutlinedButton(
                 onClick = onAskInChat,
@@ -1286,6 +1583,7 @@ private fun TutorChatPanel(
     onSendChatMessage: (String?) -> Unit,
     onClearChat: () -> Unit,
     onToggleSpeak: (String, String) -> Unit,
+    onOpenPdfAtPage: (Long?, Int?, Long?) -> Unit = { _, _, _ -> },
     onOpenPersonalitySheet: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onExitSession: () -> Unit,
@@ -1488,10 +1786,20 @@ private fun TutorChatPanel(
                                     )
                                 } else if (msg.usedOfflineFallback) {
                                     Text(
-                                        text = "Respuesta local basada en fragmentos guardados (sin conexión).",
+                                        text = "Búsqueda local en tus PDFs con cita de página (sin cuota API).",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = semantics.gold
                                     )
+                                }
+                                if (msg.citedPage != null && msg.citedPage > 0) {
+                                    OutlinedButton(
+                                        onClick = { onOpenPdfAtPage(msg.citedPdfId, msg.citedPage, studyState.selectedTopicIds.firstOrNull()) },
+                                        modifier = Modifier.testTag("chat_view_pdf_page_button")
+                                    ) {
+                                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Ver en el PDF (Pág. ${msg.citedPage})")
+                                    }
                                 }
                             }
                         }

@@ -135,6 +135,7 @@ fun DojoHomeScreen(
     onOpenGuidedClass: (Long, AiPersonality) -> Unit = { _, _ -> },
     activeTopicsCoverage: ConceptCoverageSummary = ConceptCoverageSummary(),
     topicCoverageSummaries: Map<Long, ConceptCoverageSummary> = emptyMap(),
+    smartReviewDueCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -1089,12 +1090,22 @@ fun DojoHomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StudyModeLaunchCard(
+                    title = StudyMode.SMART_REVIEW.title,
+                    description = StudyMode.SMART_REVIEW.description,
+                    badge = if (smartReviewDueCount > 0) "$smartReviewDueCount pendientes hoy • Local" else "100% local • Sin IA",
+                    badgeColor = MaterialTheme.colorScheme.secondaryContainer,
+                    icon = Icons.Default.Replay,
+                    primary = smartReviewDueCount > 0,
+                    testTag = "launch_smart_review",
+                    onClick = { onStartStudyMode(StudyMode.SMART_REVIEW) }
+                )
+                StudyModeLaunchCard(
                     title = StudyMode.LIVE_ORAL_EXAM.title,
                     description = StudyMode.LIVE_ORAL_EXAM.description,
                     badge = if (isOnline) "En vivo • PCM baja latencia" else "Requiere red",
                     badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
                     icon = Icons.Default.RecordVoiceOver,
-                    primary = true,
+                    primary = smartReviewDueCount == 0,
                     testTag = "launch_live_oral_exam",
                     onClick = { onStartStudyMode(StudyMode.LIVE_ORAL_EXAM) }
                 )
@@ -1127,6 +1138,16 @@ fun DojoHomeScreen(
                     primary = false,
                     testTag = "launch_flashcards",
                     onClick = { onStartStudyMode(StudyMode.FLASHCARDS) }
+                )
+                StudyModeLaunchCard(
+                    title = StudyMode.INFINITE_EXAM.title,
+                    description = StudyMode.INFINITE_EXAM.description,
+                    badge = "25+ variadas • Sin repetir",
+                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                    icon = Icons.Default.Quiz,
+                    primary = false,
+                    testTag = "launch_infinite_exam",
+                    onClick = { onStartStudyMode(StudyMode.INFINITE_EXAM) }
                 )
                 StudyModeLaunchCard(
                     title = StudyMode.EXAM_SIMULATION.title,
