@@ -62,6 +62,14 @@ jobs:
           fi
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
+      - name: Descargar sherpa-onnx AAR
+        run: |
+          mkdir -p app/libs
+          curl -L -f -o app/libs/sherpa-onnx-1.12.15.aar \
+            https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-1.12.15.aar
+          ls -lh app/libs
+          test -s app/libs/sherpa-onnx-1.12.15.aar
+
       - name: Compilar Debug APK
         run: |
           if [ -f ./gradlew ]; then
