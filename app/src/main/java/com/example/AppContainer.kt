@@ -14,11 +14,28 @@ import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfPageOcrProcessor
 import com.example.data.pdf.PdfPageOcrStore
 import com.example.data.pdf.PdfVaultManager
-import com.example.data.tts.SenseiTtsManager
 import com.example.data.util.NetworkMonitor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.File
 
 class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
+
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        cleanupScope.launch {
+            runCatching {
+                val legacyVoicesDir = File(appContext.filesDir, "tts_voices")
+                if (legacyVoicesDir.exists()) {
+                    legacyVoicesDir.deleteRecursively()
+                }
+            }
+        }
+    }
 
     val database: SenseiDatabase by lazy { SenseiDatabase.getInstance(appContext) }
     val dao: SenseiDao by lazy { database.senseiDao() }
@@ -32,10 +49,6 @@ class AppContainer(context: Context) {
     val conceptMapGenerator: ConceptMapGenerator by lazy { ConceptMapGenerator(appContext, dao, aiService, pageOcrStore) }
     val pageOcrProcessor: PdfPageOcrProcessor by lazy { PdfPageOcrProcessor(appContext, dao, aiService, pdfVault, pageOcrStore) }
     val contextRetriever: PdfContextRetriever by lazy { PdfContextRetriever(dao) }
-    val neuralVoiceDownloader: com.example.data.tts.NeuralVoiceDownloader by lazy {
-        com.example.data.tts.NeuralVoiceDownloader(appContext)
-    }
-    val ttsManager: SenseiTtsManager by lazy { SenseiTtsManager(appContext, neuralVoiceDownloader) }
     val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager(appContext) }
     val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }
 

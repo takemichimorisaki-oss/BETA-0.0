@@ -90,7 +90,6 @@ import com.example.ui.components.PaperLanternMotifIcon
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.SakuraBlossomMotifIcon
 import com.example.ui.components.SeigaihaWaveDivider
-import com.example.ui.components.SpeakMessageButton
 import com.example.ui.components.ToriiGateMotifIcon
 import com.example.ui.components.WhiteboardSeigaihaWatermark
 import com.example.ui.theme.LocalSenseiSemanticColors
@@ -114,8 +113,6 @@ fun LiveOralExamPanel(
     onFinishOralExam: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onExitSession: () -> Unit,
-    ttsActiveMessageId: String? = null,
-    onToggleSpeak: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -456,8 +453,6 @@ fun LiveOralExamPanel(
                         whiteboard = liveState.whiteboard,
                         characterName = preferences.voiceProfile.characterName,
                         isModelSpeaking = liveState.isModelSpeaking,
-                        ttsActiveMessageId = ttsActiveMessageId,
-                        onToggleSpeak = onToggleSpeak,
                         modifier = Modifier
                             .weight(1.18f)
                             .fillMaxHeight()
@@ -508,8 +503,6 @@ fun LiveOralExamPanel(
                             whiteboard = liveState.whiteboard,
                             characterName = preferences.voiceProfile.characterName,
                             isModelSpeaking = liveState.isModelSpeaking,
-                            ttsActiveMessageId = ttsActiveMessageId,
-                            onToggleSpeak = onToggleSpeak,
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth()
@@ -565,8 +558,6 @@ private fun OralWhiteboardCard(
     whiteboard: OralWhiteboardState,
     characterName: String,
     isModelSpeaking: Boolean,
-    ttsActiveMessageId: String? = null,
-    onToggleSpeak: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
@@ -655,43 +646,6 @@ private fun OralWhiteboardCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (hasBoardContent && !whiteboard.isWritingLive && !isModelSpeaking) {
-                            val whiteboardSpeech = buildString {
-                                if (whiteboard.topicTitle.isNotBlank()) {
-                                    append(whiteboard.topicTitle).append(". ")
-                                }
-                                if (whiteboard.hasError) {
-                                    if (whiteboard.studentErrorText.isNotBlank()) {
-                                        append("Tu error: ").append(whiteboard.studentErrorText).append(". ")
-                                    }
-                                    if (whiteboard.correctAnswerText.isNotBlank()) {
-                                        append("Respuesta correcta: ").append(whiteboard.correctAnswerText).append(". ")
-                                    }
-                                    if (whiteboard.whyExplanation.isNotBlank()) {
-                                        append("Por qué: ").append(whiteboard.whyExplanation).append(". ")
-                                    }
-                                }
-                                if (whiteboard.steps.isNotEmpty()) {
-                                    whiteboard.steps.forEachIndexed { idx, step ->
-                                        append("Paso ").append(idx + 1).append(": ").append(step).append(". ")
-                                    }
-                                }
-                                if (whiteboard.reasoningQuestion.isNotBlank()) {
-                                    append("Pregunta de razonamiento: ").append(whiteboard.reasoningQuestion)
-                                }
-                            }.trim()
-                            if (whiteboardSpeech.isNotBlank()) {
-                                SpeakMessageButton(
-                                    messageId = "whiteboard_${whiteboard.turnId}",
-                                    activeMessageId = ttsActiveMessageId,
-                                    label = "Voz",
-                                    onToggleSpeak = {
-                                        onToggleSpeak("whiteboard_${whiteboard.turnId}", whiteboardSpeech)
-                                    }
-                                )
-                            }
-                        }
-
                         // Sync status pill
                         Surface(
                             color = when {

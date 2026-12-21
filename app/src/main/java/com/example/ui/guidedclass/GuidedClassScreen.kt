@@ -143,7 +143,6 @@ fun GuidedClassHost(
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     val topics by vm.availableTopics.collectAsStateWithLifecycle()
-    val ttsActiveMessageId by vm.ttsActiveMessageId.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
 
     BackHandler {
@@ -184,7 +183,6 @@ fun GuidedClassHost(
             voiceState = voiceState,
             topics = topics,
             isOnline = isOnline,
-            ttsActiveMessageId = ttsActiveMessageId,
             onSelectTopic = vm::openTopic,
             onSelectPdf = { topic, pdfId ->
                 vm.startClassForPdf(topic, pdfId, resumeSaved = true)
@@ -261,7 +259,6 @@ private fun GuidedClassContent(
     voiceState: GuidedClassVoiceState,
     topics: List<GuidedClassTopicItem>,
     isOnline: Boolean,
-    ttsActiveMessageId: String?,
     onSelectTopic: (GuidedClassTopicItem) -> Unit,
     onSelectPdf: (GuidedClassTopicItem, Long) -> Unit,
     onRestartPdfFromStart: (GuidedClassTopicItem, Long) -> Unit,
@@ -394,7 +391,7 @@ private fun GuidedClassContent(
                     stepIndex = uiState.currentStepIndex,
                     revealedUnits = uiState.revealedBoardUnits,
                     isPaused = uiState.isPaused,
-                    isTutorSpeaking = ttsActiveMessageId?.startsWith("guided_class_") == true,
+                    isTutorSpeaking = false,
                     voiceMuted = uiState.voiceMutedInClass,
                     hasMultiplePdfsInTopic = (uiState.selectedTopic?.pdfs?.size ?: 0) > 1,
                     pageBitmap = uiState.currentPageBitmap,
@@ -1238,20 +1235,6 @@ private fun GuidedClassLectureView(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onToggleVoiceMuted,
-                    modifier = Modifier.minimumInteractiveComponentSize().testTag("guided_class_mute_voice_btn")
-                ) {
-                    Icon(
-                        imageVector = if (voiceMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = if (voiceMuted) {
-                            "Activar voz de ${activeTutor.characterName}"
-                        } else {
-                            "Silenciar voz de ${activeTutor.characterName}"
-                        },
-                        tint = if (voiceMuted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
-                    )
-                }
                 if (hasMultiplePdfsInTopic) {
                     IconButton(
                         onClick = onOpenPdfPicker,
@@ -2376,8 +2359,6 @@ private fun LecturerPanel(
                         )
                         val statusText = when {
                             isPaused -> "Clase en pausa"
-                            voiceMuted -> "Voz silenciada (solo texto)"
-                            isSpeaking -> "Explicando con voz..."
                             else -> "Explicación guiada"
                         }
                         Text(

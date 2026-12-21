@@ -95,7 +95,6 @@ class GuidedClassViewModel(
     private val appContext = applicationContext.applicationContext
     private val dao = container.dao
     private val pdfVault = container.pdfVault
-    private val tts = container.ttsManager
     private val network = container.networkMonitor
     private val progressStore = GuidedClassProgressStore(appContext)
 
@@ -118,7 +117,6 @@ class GuidedClassViewModel(
     val uiState: StateFlow<GuidedClassUiState> = _uiState.asStateFlow()
 
     val voiceState: StateFlow<GuidedClassVoiceState> = voiceInput.state
-    val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
     val isOnline: StateFlow<Boolean> = network.isOnline
 
     val availableTopics: StateFlow<List<GuidedClassTopicItem>> = combine(
@@ -501,7 +499,6 @@ class GuidedClassViewModel(
         val idx = st.currentStepIndex
         prefetchJob?.cancel()
         sectionLoadJob?.cancel()
-        tts.stop()
 
         _uiState.update {
             it.copy(
@@ -635,11 +632,9 @@ class GuidedClassViewModel(
         if (st.isPaused) {
             _uiState.update { it.copy(isPaused = false) }
             startBoardRevealFrom(step, st.revealedBoardUnits)
-            speakStepIfEnabled(step)
         } else {
             revealJob?.cancel()
             checkpointWaitJob?.cancel()
-            tts.stop()
             _uiState.update { it.copy(isPaused = true) }
         }
     }
@@ -660,17 +655,11 @@ class GuidedClassViewModel(
             )
         }
         startBoardRevealFrom(step, 0)
-        speakStepIfEnabled(step, forceSpeakEvenIfMutedInUi = false)
     }
 
     fun toggleVoiceMutedInClass() {
         val nextMuted = !_uiState.value.voiceMutedInClass
         _uiState.update { it.copy(voiceMutedInClass = nextMuted) }
-        if (nextMuted) {
-            tts.stop()
-        } else if (!_uiState.value.isPaused && _uiState.value.interactionMode == ClassInteractionMode.NONE) {
-            _uiState.value.currentStep?.let { speakStepIfEnabled(it) }
-        }
     }
 
     fun restartFromBeginning() {
@@ -702,7 +691,6 @@ class GuidedClassViewModel(
 
         revealJob?.cancel()
         checkpointWaitJob?.cancel()
-        tts.stop()
         voiceInput.stopAll()
         voiceInput.clearTranscript()
         val totalUnits = totalBoardUnitsFor(step)
@@ -719,10 +707,6 @@ class GuidedClassViewModel(
                 boardOverlay = null
             )
         }
-        speakTextIfEnabled(
-            messageId = "guided_class_checkpoint_${step.index}_$chosenIdx",
-            text = "Pregunta ${chosenIdx + 1} de ${list.size}: ${chosen.question}"
-        )
     }
 
     fun openStudentQuestionPrompt(startVoiceImmediately: Boolean = false) {
@@ -730,7 +714,6 @@ class GuidedClassViewModel(
         if (st.currentStep == null) return
         revealJob?.cancel()
         checkpointWaitJob?.cancel()
-        tts.stop()
         voiceInput.stopAll()
         voiceInput.clearTranscript()
         _uiState.update {
@@ -754,7 +737,6 @@ class GuidedClassViewModel(
     }
 
     fun startVoiceListening() {
-        tts.stop()
         voiceInput.startLiveListening(isOnline = isOnline.value)
     }
 
@@ -763,7 +745,6 @@ class GuidedClassViewModel(
     }
 
     fun repeatVoiceListening() {
-        tts.stop()
         voiceInput.clearTranscript()
         voiceInput.startLiveListening(isOnline = isOnline.value)
     }
@@ -802,7 +783,6 @@ class GuidedClassViewModel(
         val clean = rawText.trim()
         if (clean.isEmpty() || st.isEvaluatingInteraction) return
 
-        tts.stop()
         voiceInput.stopAll()
         _uiState.update {
             it.copy(
@@ -901,14 +881,6 @@ class GuidedClassViewModel(
                         )
                     }
                     persistCurrentProgress(step.index, completed = false, coveredConceptIds = _uiState.value.coveredConceptIds)
-
-                    val spoken = buildString {
-                        append(eval.spokenFeedback)
-                        if (!isCorrect && eval.remedialExample.isNotBlank()) {
-                            append(" Ejemplo del material: ").append(eval.remedialExample)
-                        }
-                    }
-                    speakTextIfEnabled("guided_class_feedback_${step.index}_$qIdx", spoken)
                 }
 
                 ClassInteractionMode.STUDENT_QUESTION -> {
@@ -941,8 +913,6 @@ class GuidedClassViewModel(
                             boardOverlay = overlay
                         )
                     }
-
-                    speakTextIfEnabled("guided_class_student_reply", reply.answerText)
                 }
 
                 ClassInteractionMode.NONE -> {
@@ -953,7 +923,6 @@ class GuidedClassViewModel(
     }
 
     fun retryCheckpointAnswer() {
-        tts.stop()
         voiceInput.stopAll()
         voiceInput.clearTranscript()
         _uiState.update {
@@ -969,7 +938,6 @@ class GuidedClassViewModel(
         val st = _uiState.value
         val plan = st.activePlan ?: return
         val step = st.currentStep ?: return
-        tts.stop()
         voiceInput.stopAll()
         voiceInput.clearTranscript()
 
@@ -1009,7 +977,6 @@ class GuidedClassViewModel(
     fun resumeClassAfterStudentQuestion() {
         val st = _uiState.value
         val step = st.currentStep ?: return
-        tts.stop()
         voiceInput.stopAll()
         voiceInput.clearTranscript()
         _uiState.update {
@@ -1067,7 +1034,6 @@ class GuidedClassViewModel(
         pageRenderJob?.cancel()
         checkpointWaitJob?.cancel()
         voiceInput.stopAll()
-        tts.stop()
 
         _uiState.update {
             it.copy(
@@ -1180,7 +1146,6 @@ class GuidedClassViewModel(
         checkpointWaitJob?.cancel()
         voiceInput.stopAll()
         voiceInput.clearTranscript()
-        tts.stop()
 
         val newlyExplained = if (step.isSectionLoaded) {
             val bp = plan.blueprints.getOrNull(clamped)
@@ -1212,9 +1177,6 @@ class GuidedClassViewModel(
         persistCurrentProgress(clamped, completed = false, coveredConceptIds = mergedCovered)
         loadPageBitmapForStep(plan.pdfId, step)
         startBoardRevealFrom(step, 0)
-        if (autoSpeak) {
-            speakStepIfEnabled(step)
-        }
     }
 
     private fun persistCurrentProgress(
@@ -1334,13 +1296,7 @@ class GuidedClassViewModel(
         }
         checkpointWaitJob?.cancel()
         checkpointWaitJob = viewModelScope.launch {
-            val stepSpeechId = "guided_class_step_${step.index}"
-            var waitedMs = 0L
-            while (isActive && ttsActiveMessageId.value == stepSpeechId && waitedMs < 45_000L) {
-                delay(250L)
-                waitedMs += 250L
-            }
-            delay(850L)
+            delay(1800L)
             val current = _uiState.value
             val pendingIdx = current.currentStepPendingCheckpointIndex
             if (!current.isPaused &&
@@ -1354,40 +1310,6 @@ class GuidedClassViewModel(
         }
     }
 
-    private fun speakStepIfEnabled(step: GuidedClassStep, forceSpeakEvenIfMutedInUi: Boolean = false) {
-        val spokenText = buildString {
-            append(step.title).append(". ")
-            if (step.sectionObjective.isNotBlank()) {
-                append(step.sectionObjective).append(". ")
-            }
-            append(step.toshiroExplanation)
-        }
-        speakTextIfEnabled(
-            messageId = "guided_class_step_${step.index}",
-            text = spokenText,
-            forceSpeakEvenIfMutedInUi = forceSpeakEvenIfMutedInUi
-        )
-    }
-
-    private fun speakTextIfEnabled(
-        messageId: String,
-        text: String,
-        forceSpeakEvenIfMutedInUi: Boolean = false
-    ) {
-        val p = preferences.value
-        if (!p.ttsEnabled) return
-        if (_uiState.value.voiceMutedInClass && !forceSpeakEvenIfMutedInUi) return
-        container.penguinSoundManager.stop()
-        val activeProfile = _uiState.value.activeTutor.toClassVoiceProfile()
-        tts.speak(
-            messageId = messageId,
-            text = text,
-            voiceProfile = activeProfile,
-            userRate = p.ttsSpeechRate,
-            tutorVoiceSettings = p.voiceSettingsFor(activeProfile)
-        )
-    }
-
     private fun stopPlaybackAndAnimation() {
         revealJob?.cancel()
         pageRenderJob?.cancel()
@@ -1396,7 +1318,6 @@ class GuidedClassViewModel(
         prefetchJob?.cancel()
         mapWaitJob?.cancel()
         voiceInput.stopAll()
-        tts.stop()
     }
 
     override fun onCleared() {

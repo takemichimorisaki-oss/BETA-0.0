@@ -1825,49 +1825,23 @@ class SenseiAiService(
         endPage: Int,
         rawText: String
     ): List<StudyQuestionEntity> {
-        val sentences = rawText
-            .replace("\r", " ")
-            .replace("\n", " ")
-            .split(Regex("[.!?]+"))
-            .map { it.trim() }
-            .filter { it.length in 45..260 }
-            .distinct()
-            .take(3)
-
-        if (sentences.isEmpty()) {
-            return listOf(
-                StudyQuestionEntity(
-                    topicId = topicId,
-                    pdfId = pdfId,
-                    chunkId = chunkId,
-                    questionText = "Según $pdfTitle (páginas $startPage–$endPage), ¿cuál es la idea principal que recuerda este fragmento?",
-                    questionType = "OPEN",
-                    correctAnswer = rawText.take(240).ifBlank { "Consulta las páginas $startPage–$endPage en el lector PDF local." },
-                    keyConcept = "Comprensión de $pdfTitle (p. $startPage–$endPage)",
-                    sourceHint = "Págs. $startPage–$endPage"
-                )
-            )
-        }
-
-        return sentences.mapIndexed { idx, sentence ->
-            val words = sentence.split(" ").filter { it.length > 4 }
-            val keyword = words.maxByOrNull { it.length } ?: "concepto"
-            StudyQuestionEntity(
-                topicId = topicId,
-                pdfId = pdfId,
-                chunkId = chunkId,
-                questionText = "En relación con \"$keyword\" (en $pdfTitle, págs. $startPage–$endPage), explica qué establece el material sin mirar tus apuntes:",
-                questionType = "OPEN",
-                correctAnswer = sentence,
-                keyConcept = "$keyword (Págs. $startPage–$endPage)",
-                sourceHint = "Págs. $startPage–$endPage • Fragmento ${idx + 1}"
-            )
-        }
+        return DocumentAnchoredQuestionGenerator.generateLocalQuestionsFromRawText(
+            topicId = topicId,
+            pdfId = pdfId,
+            chunkId = chunkId,
+            documentTitle = pdfTitle,
+            originalFileName = "",
+            startPage = startPage,
+            rawText = rawText,
+            isOcrOnly = false,
+            maxQuestions = 3
+        )
     }
 
     /**
      * Genera preguntas locales marcadas explícitamente con origen "OCR" en `sourceHint`,
      * excluyendo páginas marcadas como SOLO IMAGEN para no inventar contenido ni preguntas.
+     * Reutiliza el mismo generador unificado [DocumentAnchoredQuestionGenerator].
      */
     fun buildLocalOcrQuestionsFromChunk(
         topicId: Long,
@@ -1878,35 +1852,17 @@ class SenseiAiService(
         endPage: Int,
         chunkContentText: String
     ): List<StudyQuestionEntity> {
-        val readableOcrOnly = com.example.data.pdf.PdfOcrContentMerger
-            .extractReadableTextFromOcrBlocksOnly(chunkContentText)
-        if (readableOcrOnly.length < 30) return emptyList()
-
-        val sentences = readableOcrOnly
-            .replace("\r", " ")
-            .replace("\n", " ")
-            .split(Regex("[.!?]+"))
-            .map { it.trim() }
-            .filter { it.length in 45..260 && "[ilegible]" !in it.lowercase() }
-            .distinct()
-            .take(3)
-
-        if (sentences.isEmpty()) return emptyList()
-
-        return sentences.mapIndexed { idx, sentence ->
-            val words = sentence.split(" ").filter { it.length > 4 }
-            val keyword = words.maxByOrNull { it.length } ?: "concepto OCR"
-            StudyQuestionEntity(
-                topicId = topicId,
-                pdfId = pdfId,
-                chunkId = chunkId,
-                questionText = "Según el texto leído por OCR sobre \"$keyword\" ($pdfTitle, págs. $startPage–$endPage), explica qué indica:",
-                questionType = "OPEN",
-                correctAnswer = sentence,
-                keyConcept = "$keyword (OCR Págs. $startPage–$endPage)",
-                sourceHint = "OCR • Págs. $startPage–$endPage • Fragmento ${idx + 1}"
-            )
-        }
+        return DocumentAnchoredQuestionGenerator.generateLocalQuestionsFromRawText(
+            topicId = topicId,
+            pdfId = pdfId,
+            chunkId = chunkId,
+            documentTitle = pdfTitle,
+            originalFileName = "",
+            startPage = startPage,
+            rawText = chunkContentText,
+            isOcrOnly = true,
+            maxQuestions = 3
+        )
     }
 
     fun buildLocalEvaluation(

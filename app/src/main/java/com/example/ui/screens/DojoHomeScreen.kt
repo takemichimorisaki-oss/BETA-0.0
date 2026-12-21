@@ -653,11 +653,7 @@ fun DojoHomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (preferences.ttsEnabled) {
-                                "${preferences.voiceProfile.title} • ${String.format("%.2fx", preferences.ttsSpeechRate)}"
-                            } else {
-                                "Voz silenciada • Toca para cambiar personaje o voz"
-                            },
+                            text = "${preferences.personality.shortRole} • Toca para cambiar tutor",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

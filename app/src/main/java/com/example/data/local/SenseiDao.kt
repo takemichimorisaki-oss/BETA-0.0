@@ -132,6 +132,7 @@ interface SenseiDao {
     @Query("""
         SELECT * FROM study_questions
         WHERE topicId IN (:topicIds)
+          AND isReportedBad = 0
         ORDER BY
             (CASE WHEN lastResult = 'WRONG' THEN 3 WHEN lastResult = 'PARTIAL' THEN 2 WHEN lastResult = 'UNSEEN' THEN 1 ELSE 0 END) DESC,
             (errorCount * 10 - attemptCount) DESC,
@@ -142,6 +143,7 @@ interface SenseiDao {
     @Query("""
         SELECT * FROM study_questions
         WHERE topicId IN (:topicIds)
+          AND isReportedBad = 0
         ORDER BY
             (CASE
                 WHEN lastResult = 'WRONG' THEN 5
@@ -163,6 +165,9 @@ interface SenseiDao {
 
     @Update
     suspend fun updateQuestion(question: StudyQuestionEntity)
+
+    @Query("UPDATE study_questions SET isReportedBad = 1 WHERE id = :questionId")
+    suspend fun reportQuestionBad(questionId: Long)
 
     @Query("DELETE FROM study_questions WHERE chunkId = :chunkId")
     suspend fun deleteQuestionsForChunk(chunkId: Long)

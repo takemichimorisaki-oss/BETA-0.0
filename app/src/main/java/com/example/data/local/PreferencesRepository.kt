@@ -28,7 +28,6 @@ import com.example.model.PenguinScarf
 import com.example.model.PenguinSoundSettings
 import com.example.model.SmartReviewReminderSettings
 import com.example.model.SpacedRepetitionPlanner
-import com.example.data.tts.NeuralVoiceCatalog
 import com.example.model.TtsVoiceProfile
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -36,23 +35,11 @@ import kotlinx.coroutines.flow.map
 
 private val Context.senseiDataStore: DataStore<Preferences> by preferencesDataStore(name = "sensei_prefs")
 
-data class TutorVoiceSettings(
-    val neuralVoiceId: String = "",
-    val pitch: Float = 1.0f,
-    val speechRate: Float = 1.0f
-)
-
 data class UserStudyPreferences(
     val personality: AiPersonality = AiPersonality.STRICT_DRILL,
     val profanityIntensity: Int = 3, // Default 3: Toshiro más duro sin filtros, configurable 1..3
     val voiceProfile: TtsVoiceProfile = TtsVoiceProfile.STRICT_TUTOR,
-    val ttsEnabled: Boolean = true,
-    val ttsSpeechRate: Float = 1.0f,
-    val autoReadFeedback: Boolean = false,
     val syncVoiceWithPersonality: Boolean = true,
-    val tutorVoiceSettings: Map<TtsVoiceProfile, TutorVoiceSettings> = TtsVoiceProfile.entries.associateWith {
-        TutorVoiceSettings(neuralVoiceId = "", pitch = it.pitch, speechRate = it.rateMultiplier)
-    },
     val lastBackupTimestamp: Long = 0L,
     val colorPalette: AppColorPalette = AppColorPalette.KYOTO_NIGHT,
     val examDateMillis: Long? = null,
@@ -62,21 +49,7 @@ data class UserStudyPreferences(
     val geminiRpmLimit: Int = GeminiRateLimiterQueue.DEFAULT_RPM,
     val dailyQuotaResetAtMs: Long = 0L,
     val dailyQuotaResetLabel: String = ""
-) {
-    fun voiceSettingsFor(profile: TtsVoiceProfile): TutorVoiceSettings {
-        val raw = tutorVoiceSettings[profile] ?: TutorVoiceSettings(
-            neuralVoiceId = "",
-            pitch = profile.pitch,
-            speechRate = profile.rateMultiplier
-        )
-        val safeVoiceId = if (NeuralVoiceCatalog.isAllowedForTutor(profile, raw.neuralVoiceId)) {
-            raw.neuralVoiceId
-        } else {
-            ""
-        }
-        return raw.copy(neuralVoiceId = safeVoiceId)
-    }
-}
+)
 
 class PreferencesRepository(private val context: Context) {
 
@@ -85,9 +58,6 @@ class PreferencesRepository(private val context: Context) {
         val PROFANITY_INTENSITY = intPreferencesKey("profanity_intensity")
         val PROFANITY_SCALE_V3 = booleanPreferencesKey("profanity_scale_v3")
         val VOICE_PROFILE = stringPreferencesKey("voice_profile")
-        val TTS_ENABLED = booleanPreferencesKey("tts_enabled")
-        val TTS_SPEECH_RATE = floatPreferencesKey("tts_speech_rate")
-        val AUTO_READ_FEEDBACK = booleanPreferencesKey("auto_read_feedback")
         val SYNC_VOICE = booleanPreferencesKey("sync_voice")
         val LAST_BACKUP = longPreferencesKey("last_backup")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
@@ -149,14 +119,6 @@ class PreferencesRepository(private val context: Context) {
         val GEMINI_RPM_LIMIT = intPreferencesKey("gemini_rpm_limit")
         val DAILY_QUOTA_RESET_AT_MS = longPreferencesKey("daily_quota_reset_at_ms")
         val DAILY_QUOTA_RESET_LABEL = stringPreferencesKey("daily_quota_reset_label")
-
-        // Per-tutor local neural TTS settings
-        fun tutorNeuralVoiceId(profile: TtsVoiceProfile) =
-            stringPreferencesKey("tutor_neural_voice_${profile.id}")
-        fun tutorPitch(profile: TtsVoiceProfile) =
-            floatPreferencesKey("tutor_pitch_${profile.id}")
-        fun tutorRate(profile: TtsVoiceProfile) =
-            floatPreferencesKey("tutor_rate_${profile.id}")
     }
 
     val preferencesFlow: Flow<UserStudyPreferences> = context.senseiDataStore.data.map { prefs ->
@@ -171,23 +133,7 @@ class PreferencesRepository(private val context: Context) {
                 }
             },
             voiceProfile = TtsVoiceProfile.fromId(prefs[Keys.VOICE_PROFILE] ?: TtsVoiceProfile.STRICT_TUTOR.id),
-            ttsEnabled = prefs[Keys.TTS_ENABLED] ?: true,
-            ttsSpeechRate = (prefs[Keys.TTS_SPEECH_RATE] ?: 1.0f).coerceIn(0.7f, 1.6f),
-            autoReadFeedback = prefs[Keys.AUTO_READ_FEEDBACK] ?: false,
             syncVoiceWithPersonality = prefs[Keys.SYNC_VOICE] ?: true,
-            tutorVoiceSettings = TtsVoiceProfile.entries.associateWith { profile ->
-                val savedVoiceId = prefs[Keys.tutorNeuralVoiceId(profile)].orEmpty()
-                val safeVoiceId = if (NeuralVoiceCatalog.isAllowedForTutor(profile, savedVoiceId)) {
-                    savedVoiceId
-                } else {
-                    ""
-                }
-                TutorVoiceSettings(
-                    neuralVoiceId = safeVoiceId,
-                    pitch = (prefs[Keys.tutorPitch(profile)] ?: profile.pitch).coerceIn(0.70f, 1.30f),
-                    speechRate = (prefs[Keys.tutorRate(profile)] ?: profile.rateMultiplier).coerceIn(0.70f, 1.60f)
-                )
-            },
             lastBackupTimestamp = prefs[Keys.LAST_BACKUP] ?: 0L,
             colorPalette = AppColorPalette.fromId(prefs[Keys.COLOR_PALETTE] ?: AppColorPalette.KYOTO_NIGHT.id),
             examDateMillis = prefs[Keys.EXAM_DATE_MILLIS]?.takeIf { it > 0L },
@@ -315,64 +261,20 @@ class PreferencesRepository(private val context: Context) {
         context.senseiDataStore.edit { it[Keys.VOICE_PROFILE] = profile.id }
     }
 
-    suspend fun setTtsEnabled(enabled: Boolean) {
-        context.senseiDataStore.edit { it[Keys.TTS_ENABLED] = enabled }
-    }
-
-    suspend fun setTtsSpeechRate(rate: Float) {
-        context.senseiDataStore.edit { it[Keys.TTS_SPEECH_RATE] = rate.coerceIn(0.7f, 1.6f) }
-    }
-
-    suspend fun setAutoReadFeedback(enabled: Boolean) {
-        context.senseiDataStore.edit { it[Keys.AUTO_READ_FEEDBACK] = enabled }
-    }
-
     suspend fun setSyncVoiceWithPersonality(sync: Boolean) {
         context.senseiDataStore.edit { it[Keys.SYNC_VOICE] = sync }
     }
 
-    /**
-     * Hard gender wall on persistence: refuses to save any neural voice whose gender
-     * does not match the tutor's fixed gender (Toshiro/Marco = MALE, Sofi = FEMALE).
-     */
-    suspend fun setTutorNeuralVoice(profile: TtsVoiceProfile, voiceId: String): Result<Unit> {
-        val cleanId = voiceId.trim()
-        val validation = NeuralVoiceCatalog.validateAssignment(profile, cleanId)
-        if (validation.isFailure) {
-            return Result.failure(validation.exceptionOrNull() ?: IllegalArgumentException("Género de voz no compatible."))
-        }
+    suspend fun clearLegacyTtsPreferences() {
         context.senseiDataStore.edit { prefs ->
-            if (cleanId.isEmpty()) {
-                prefs.remove(Keys.tutorNeuralVoiceId(profile))
-            } else {
-                prefs[Keys.tutorNeuralVoiceId(profile)] = cleanId
-            }
-        }
-        return Result.success(Unit)
-    }
-
-    suspend fun clearNeuralVoiceFromAllTutors(voiceIds: Collection<String>) {
-        if (voiceIds.isEmpty()) return
-        val idSet = voiceIds.toSet()
-        context.senseiDataStore.edit { prefs ->
+            prefs.remove(booleanPreferencesKey("tts_enabled"))
+            prefs.remove(floatPreferencesKey("tts_speech_rate"))
+            prefs.remove(booleanPreferencesKey("auto_read_feedback"))
             TtsVoiceProfile.entries.forEach { profile ->
-                val current = prefs[Keys.tutorNeuralVoiceId(profile)].orEmpty()
-                if (current in idSet) {
-                    prefs.remove(Keys.tutorNeuralVoiceId(profile))
-                }
+                prefs.remove(stringPreferencesKey("tutor_neural_voice_${profile.id}"))
+                prefs.remove(floatPreferencesKey("tutor_pitch_${profile.id}"))
+                prefs.remove(floatPreferencesKey("tutor_rate_${profile.id}"))
             }
-        }
-    }
-
-    suspend fun setTutorPitch(profile: TtsVoiceProfile, pitch: Float) {
-        context.senseiDataStore.edit {
-            it[Keys.tutorPitch(profile)] = pitch.coerceIn(0.70f, 1.30f)
-        }
-    }
-
-    suspend fun setTutorSpeechRate(profile: TtsVoiceProfile, rate: Float) {
-        context.senseiDataStore.edit {
-            it[Keys.tutorRate(profile)] = rate.coerceIn(0.70f, 1.60f)
         }
     }
 

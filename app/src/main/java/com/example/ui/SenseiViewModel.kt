@@ -184,15 +184,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val pageOcrStore = container.pageOcrStore
     private val ocrProcessor = container.pageOcrProcessor
     private val contextRetriever = container.contextRetriever
-    private val tts = container.ttsManager
-    private val neuralVoiceDownloader = container.neuralVoiceDownloader
     private val penguinSound = container.penguinSoundManager
     private val backup = container.backupManager
     private val network = container.networkMonitor
     private val scannedOcrSignatureByPdf = ConcurrentHashMap<Long, String>()
-
-    val neuralVoiceStates: StateFlow<Map<String, com.example.data.tts.VoiceDownloadState>> =
-        neuralVoiceDownloader.states
 
     val soundSettings: StateFlow<PenguinSoundSettings> = prefs.soundSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, PenguinSoundSettings())
@@ -391,10 +386,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     val activeOcrProgress: StateFlow<Map<Long, PdfOcrRunProgress>> =
         ocrProcessor.activeProgress
     val isOnline: StateFlow<Boolean> = network.isOnline
-    val ttsActiveMessageId: StateFlow<String?> = tts.activeMessageId
-    val ttsReady: StateFlow<Boolean> = tts.isReady
-    val ttsError: StateFlow<String?> = tts.ttsError
-    val ttsActiveVoiceLabel: StateFlow<String> = tts.activeVoiceLabel
     val diagnosticLogs: StateFlow<List<DiagnosticLogEntry>> = AppDiagnosticLogger.logs
 
     fun clearDiagnosticLogs() = AppDiagnosticLogger.clear()
@@ -485,12 +476,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
         }
-        // Nunca reproducir sonidos de la mascota mientras habla un tutor (TTS o Examen Oral en vivo)
+        // Limpieza única de preferencias heredadas del antiguo sistema de voces descargables
         viewModelScope.launch {
-            combine(tts.activeMessageId, liveOral.uiState) { ttsId, oral ->
-                ttsId != null || oral.isModelSpeaking
-            }.collect { tutorSpeaking ->
-                if (tutorSpeaking) {
+            runCatching { prefs.clearLegacyTtsPreferences() }
+        }
+        // Nunca reproducir sonidos de la mascota mientras habla el tutor en el Examen Oral en vivo
+        viewModelScope.launch {
+            liveOral.uiState.collect { oral ->
+                if (oral.isModelSpeaking) {
                     penguinSound.stop()
                 }
             }
@@ -1421,18 +1414,26 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 startNotebookFlashcardsInternal(chosenIds)
                 return@launch
             }
-            val prioritized = if (chosenIds.isNotEmpty()) {
-                dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
+            val isAnchoredMode = mode == StudyMode.ACTIVE_STUDY || mode == StudyMode.EXAM_SIMULATION
+            val sessionQuestions = if (isAnchoredMode) {
+                val targetCount = if (mode == StudyMode.EXAM_SIMULATION) 12 else 15
+                prepareAnchoredSessionQuestions(chosenIds, targetCount)
             } else {
-                emptyList()
+                val prioritized = if (chosenIds.isNotEmpty()) {
+                    dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
+                } else {
+                    emptyList()
+                }
+                if (prioritized.isEmpty() && !allowsEmptyBank) {
+                    showBanner("Aún no hay tarjetas o preguntas en los temas seleccionados. Importa un PDF o crea una tarjeta manual.")
+                    return@launch
+                }
+                prioritized.take(15)
             }
-            if (prioritized.isEmpty() && !allowsEmptyBank) {
-                showBanner("Aún no hay tarjetas o preguntas en los temas seleccionados. Importa un PDF o crea una tarjeta manual.")
+
+            if (isAnchoredMode && sessionQuestions.isEmpty()) {
+                showBanner("No hay fragmentos válidos en los PDFs seleccionados (se descartaron índices, portadas, bibliografía o textos muy cortos). Añade un PDF con texto o una tarjeta propia.")
                 return@launch
-            }
-            val sessionQuestions = when (mode) {
-                StudyMode.EXAM_SIMULATION -> prioritized.take(12)
-                else -> prioritized.take(15)
             }
 
             if (mode == StudyMode.TUTOR_CHAT) {
@@ -1470,16 +1471,107 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 currentIndex = 0,
                 activePdfContextSummary = sessionContextSummary
             )
-            if (mode != StudyMode.LIVE_ORAL_EXAM && sessionQuestions.isNotEmpty()) {
-                val firstQ = sessionQuestions.first()
-                val p = preferences.value
-                if (p.ttsEnabled && p.autoReadFeedback && mode == StudyMode.ACTIVE_STUDY) {
-                    tts.speak(
-                        messageId = "question_${firstQ.id}",
-                        text = firstQ.questionText,
-                        voiceProfile = p.voiceProfile,
-                        userRate = p.ttsSpeechRate,
-                        tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
+        }
+    }
+
+    /**
+     * Single unified preparation path shared by "Recuerdo Activo" (ACTIVE_STUDY)
+     * and "Simulacro de Examen" (EXAM_SIMULATION).
+     * Reuses already-anchored non-reported questions + manual cards, and generates any missing
+     * questions strictly from ONE eligible PDF fragment at a time via DocumentAnchoredQuestionGenerator.
+     */
+    private suspend fun prepareAnchoredSessionQuestions(
+        topicIds: Set<Long>,
+        targetCount: Int
+    ): List<StudyQuestionEntity> {
+        val topicIdList = topicIds.toList()
+        if (topicIdList.isEmpty()) return emptyList()
+
+        val savedQuestions = dao.getPrioritizedQuestionsForTopics(topicIdList)
+        val validExisting = savedQuestions.filter { q ->
+            !q.isReportedBad && (q.sourceExcerpt.isNotBlank() || q.sourceHint == "Tarjeta propia")
+        }.toMutableList()
+
+        if (validExisting.size >= targetCount) {
+            return validExisting.take(targetCount)
+        }
+
+        val chunks = dao.getChunksForTopics(topicIdList)
+        if (chunks.isNotEmpty()) {
+            val pdfsWithTopics = dao.getPdfsWithTopicsOnce()
+            val titlesById = pdfsWithTopics.associate { it.pdf.id to it.pdf.title }
+            val fileNamesById = pdfsWithTopics.associate { it.pdf.id to it.pdf.originalFileName }
+            val topicIdByPdfId = pdfsWithTopics.associate { pwt ->
+                val matchedTopic = pwt.topics.firstOrNull { it.id in topicIds }?.id ?: topicIdList.first()
+                pwt.pdf.id to matchedTopic
+            }
+            val eligibleFragments = com.example.data.ai.DocumentAnchoredQuestionGenerator.filterEligibleFragments(
+                chunks = chunks,
+                pdfTitlesById = titlesById,
+                pdfFileNamesById = fileNamesById,
+                topicIdByPdfId = topicIdByPdfId,
+                defaultTopicId = topicIdList.first()
+            )
+            if (eligibleFragments.isNotEmpty()) {
+                val missing = targetCount - validExisting.size
+                val existingTexts = savedQuestions.map { it.questionText }.toSet()
+                val batch = com.example.data.ai.DocumentAnchoredQuestionGenerator.generateAnchoredQuestions(
+                    aiService = ai,
+                    fragments = eligibleFragments,
+                    existingQuestionTexts = existingTexts,
+                    desiredCount = missing,
+                    isOnline = isOnline.value
+                )
+                if (batch.questions.isNotEmpty()) {
+                    dao.insertQuestions(batch.questions)
+                    if (batch.statusNote.isNotBlank()) {
+                        showBanner(batch.statusNote)
+                    }
+                    val refreshed = dao.getPrioritizedQuestionsForTopics(topicIdList)
+                    return refreshed.filter { q ->
+                        !q.isReportedBad && (q.sourceExcerpt.isNotBlank() || q.sourceHint == "Tarjeta propia")
+                    }.take(targetCount)
+                }
+            }
+        }
+        return validExisting.take(targetCount)
+    }
+
+    fun reportCurrentQuestionBad() {
+        val st = _studyState.value
+        val question = st.questions.getOrNull(st.currentIndex) ?: return
+        viewModelScope.launch {
+            if (question.id > 0L) {
+                dao.reportQuestionBad(question.id)
+            }
+            val remaining = st.questions.toMutableList().also { list ->
+                if (st.currentIndex in list.indices) list.removeAt(st.currentIndex)
+            }
+            showBanner("Pregunta reportada y ocultada. No volverá a aparecer.")
+            if (remaining.isEmpty()) {
+                _studyState.update {
+                    it.copy(
+                        questions = emptyList(),
+                        feedback = null,
+                        userAnswer = "",
+                        selectedOptionIndex = null,
+                        followUpAnswer = "",
+                        followUpCheckedMessage = null
+                    )
+                }
+                finishSession()
+            } else {
+                val nextIdx = st.currentIndex.coerceAtMost(remaining.lastIndex)
+                _studyState.update {
+                    it.copy(
+                        questions = remaining,
+                        currentIndex = nextIdx,
+                        feedback = null,
+                        userAnswer = "",
+                        selectedOptionIndex = null,
+                        followUpAnswer = "",
+                        followUpCheckedMessage = null,
+                        miniChallengeSkipped = false
                     )
                 }
             }
@@ -1631,15 +1723,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
                     )
                 }
-                if (p.ttsEnabled && p.autoReadFeedback) {
-                    tts.speak(
-                        messageId = botEntry.id,
-                        text = botEntry.text,
-                        voiceProfile = p.voiceProfile,
-                        userRate = p.ttsSpeechRate,
-                        tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
-                    )
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1650,7 +1733,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun clearTutorChat() {
-        tts.stop()
         viewModelScope.launch {
             val st = _studyState.value
             val p = preferences.value
@@ -1874,9 +1956,17 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }.take(9000)
 
                 val p = preferences.value
+                val isAnchoredMode = st.mode == StudyMode.ACTIVE_STUDY || st.mode == StudyMode.EXAM_SIMULATION
                 val feedback = if (st.mode == StudyMode.INFINITE_EXAM || st.mode == StudyMode.SMART_REVIEW) {
                     // Zero extra Gemini calls: local explanation templates in the tutor's style
                     TutorExplanationTemplates.evaluateExamAnswerLocally(
+                        question = question,
+                        userAnswer = answer,
+                        personality = p.personality,
+                        profanityIntensity = p.profanityIntensity
+                    )
+                } else if (isAnchoredMode && question.sourceExcerpt.isNotBlank() && !isOnline.value) {
+                    com.example.data.ai.DocumentAnchoredQuestionGenerator.buildAnchoredLocalEvaluation(
                         question = question,
                         userAnswer = answer,
                         personality = p.personality,
@@ -1943,7 +2033,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         usedOfflineFallback = true
                     )
                 } else {
-                    ai.evaluateAnswer(
+                    val rawEval = ai.evaluateAnswer(
                         question = question,
                         userAnswer = answer,
                         chunkContext = chunkContext,
@@ -1951,6 +2041,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         profanityIntensity = p.profanityIntensity,
                         isOnline = isOnline.value
                     )
+                    if (isAnchoredMode && question.sourceExcerpt.isNotBlank() && "Cita del fragmento:" !in rawEval.whyIsWrong) {
+                        rawEval.copy(
+                            whyIsWrong = "${rawEval.whyIsWrong}\nCita del fragmento: «${question.sourceExcerpt}»"
+                        )
+                    } else {
+                        rawEval
+                    }
                 }
 
                 // Update spaced repetition priority
@@ -2068,27 +2165,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         failedTopicIdsInSession = updatedFailedTopics,
                         rewardedQuestionIds = if (earnedFish > 0) it.rewardedQuestionIds + question.id else it.rewardedQuestionIds,
                         retryErrorEntryId = if (feedback.isCorrect) null else it.retryErrorEntryId
-                    )
-                }
-
-                if (p.ttsEnabled && p.autoReadFeedback) {
-                    val spokenText = buildString {
-                        append(feedback.senseiComment).append(". ")
-                        if (!feedback.isCorrect) {
-                            append("Qué falló: ").append(feedback.whatIsWrong).append(". ")
-                            append("Por qué: ").append(feedback.whyIsWrong).append(". ")
-                            append("Corrección: ").append(feedback.howToFix).append(". ")
-                        } else {
-                            append(feedback.whyIsWrong).append(". ")
-                        }
-                        append(feedback.followUpQuestion)
-                    }
-                    tts.speak(
-                        messageId = "feedback_${question.id}",
-                        text = spokenText,
-                        voiceProfile = p.voiceProfile,
-                        userRate = p.ttsSpeechRate,
-                        tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
                     )
                 }
             } catch (e: CancellationException) {
@@ -2311,7 +2387,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun nextQuestion() {
-        tts.stop()
         val st = _studyState.value
         if (st.mode == StudyMode.FLASHCARDS && st.notebookFlashcards.isNotEmpty()) {
             val nextIdx = st.notebookFlashcardIndex + 1
@@ -2714,7 +2789,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun exitStudySession() {
-        tts.stop()
         liveOral.stopLiveExam()
         _studyState.value = StudySessionUiState()
     }
@@ -2773,7 +2847,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun returnToSmartReviewHub() {
-        tts.stop()
         _studyState.update {
             StudySessionUiState(
                 isActive = true,
@@ -2977,21 +3050,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun toggleInteractiveVideoPlay() {
         val st = _studyState.value
         val guide = st.visualGuide ?: return
-        val step = guide.videoSteps.getOrNull(st.currentVideoStepIdx) ?: return
-        val nextPlaying = !st.isVideoPlaying
-        _studyState.update { it.copy(isVideoPlaying = nextPlaying) }
-        val p = preferences.value
-        if (nextPlaying && p.ttsEnabled) {
-            tts.speak(
-                messageId = "video_step_${step.stepNumber}",
-                text = "${step.title}. ${step.narration}",
-                voiceProfile = p.voiceProfile,
-                userRate = p.ttsSpeechRate,
-                tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
-            )
-        } else {
-            tts.stop()
-        }
+        if (guide.videoSteps.isEmpty()) return
+        _studyState.update { it.copy(isVideoPlaying = !st.isVideoPlaying) }
     }
 
     fun answerVideoCheckpoint(optionIdx: Int) {
@@ -3023,7 +3083,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun selectVideoStep(index: Int) {
         val steps = _studyState.value.visualGuide?.videoSteps ?: return
         if (index !in steps.indices) return
-        tts.stop()
         _studyState.update {
             it.copy(
                 currentVideoStepIdx = index,
@@ -3034,16 +3093,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    // --- Personalities & TTS Controls ---
+    // --- Personalities & Oral Exam Voice Profile Controls ---
     fun setPersonality(personality: AiPersonality) {
-        if (preferences.value.syncVoiceWithPersonality) {
-            val mappedVoice = when (personality) {
-                AiPersonality.STRICT_DRILL -> TtsVoiceProfile.STRICT_TUTOR
-                AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
-                AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
-            }
-            tts.updateActiveVoiceLabelForProfile(mappedVoice, preferences.value.voiceSettingsFor(mappedVoice))
-        }
         viewModelScope.launch {
             prefs.setPersonality(personality)
         }
@@ -3055,8 +3106,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
             AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
         }
-        tts.stop()
-        tts.updateActiveVoiceLabelForProfile(mappedVoice, preferences.value.voiceSettingsFor(mappedVoice))
         viewModelScope.launch {
             prefs.setPersonality(personality)
             prefs.setVoiceProfile(mappedVoice)
@@ -3069,8 +3118,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             TtsVoiceProfile.ANALYTIC_REVIEWER -> AiPersonality.CALM_MENTOR
             TtsVoiceProfile.RAPID_COACH -> AiPersonality.OPTIMISTIC_COACH
         }
-        tts.stop()
-        tts.updateActiveVoiceLabelForProfile(profile, preferences.value.voiceSettingsFor(profile))
         viewModelScope.launch {
             prefs.setPersonality(mappedPersonality)
             prefs.setVoiceProfile(profile)
@@ -3082,115 +3129,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun setVoiceProfile(profile: TtsVoiceProfile) {
-        tts.updateActiveVoiceLabelForProfile(profile, preferences.value.voiceSettingsFor(profile))
         viewModelScope.launch {
             prefs.setVoiceProfile(profile)
         }
     }
 
-    fun setTtsEnabled(enabled: Boolean) {
-        if (!enabled) tts.stop()
-        viewModelScope.launch { prefs.setTtsEnabled(enabled) }
-    }
-
-    fun setTtsSpeechRate(rate: Float) {
-        viewModelScope.launch { prefs.setTtsSpeechRate(rate) }
-    }
-
-    fun setTutorPitch(profile: TtsVoiceProfile, pitch: Float) {
-        viewModelScope.launch { prefs.setTutorPitch(profile, pitch) }
-    }
-
-    fun setTutorSpeechRate(profile: TtsVoiceProfile, rate: Float) {
-        viewModelScope.launch { prefs.setTutorSpeechRate(profile, rate) }
-    }
-
-    fun selectTutorNeuralVoice(profile: TtsVoiceProfile, voiceId: String) {
-        viewModelScope.launch {
-            val result = prefs.setTutorNeuralVoice(profile, voiceId)
-            if (result.isFailure) {
-                showBanner(result.exceptionOrNull()?.message ?: "No se pudo asignar esta voz al tutor por incompatibilidad de género.")
-                return@launch
-            }
-            val updatedSettings = preferences.value.voiceSettingsFor(profile).copy(neuralVoiceId = voiceId.trim())
-            if (preferences.value.voiceProfile == profile) {
-                tts.updateActiveVoiceLabelForProfile(profile, updatedSettings)
-            }
-            val label = if (voiceId.isBlank()) {
-                "Voz del sistema (Android TTS)"
-            } else {
-                com.example.data.tts.NeuralVoiceCatalog.findById(voiceId)?.displayName ?: voiceId
-            }
-            showBanner("${profile.characterName} ahora usa: $label")
-        }
-    }
-
-    fun downloadNeuralVoice(voice: com.example.data.tts.NeuralVoiceCatalogItem) {
-        neuralVoiceDownloader.downloadVoice(voice) { result ->
-            viewModelScope.launch {
-                result.onSuccess {
-                    showBanner("Voz neural '${voice.displayName}' descargada y lista para usar sin cuota.")
-                }.onFailure { err ->
-                    showBanner("Error descargando '${voice.displayName}': ${err.message ?: "fallo de red"}")
-                }
-            }
-        }
-    }
-
-    fun cancelNeuralVoiceDownload(voiceId: String) {
-        neuralVoiceDownloader.cancelDownload(voiceId)
-    }
-
-    fun deleteNeuralVoice(voice: com.example.data.tts.NeuralVoiceCatalogItem) {
-        viewModelScope.launch {
-            tts.stop()
-            tts.evictLoadedArchive(voice.archiveId)
-            val removedIds = neuralVoiceDownloader.deleteVoiceArchive(voice)
-            prefs.clearNeuralVoiceFromAllTutors(removedIds)
-            val activeProfile = preferences.value.voiceProfile
-            tts.updateActiveVoiceLabelForProfile(activeProfile, preferences.value.voiceSettingsFor(activeProfile))
-            showBanner("Voz '${voice.displayName}' borrada. Se usará Android TTS si no hay otra asignada.")
-        }
-    }
-
-    fun previewTutorVoice(profile: TtsVoiceProfile, sampleText: String) {
-        val p = preferences.value
-        if (!p.ttsEnabled) {
-            showBanner("Activa el audio en voz alta para probar la voz.")
-            return
-        }
-        penguinSound.stop()
-        tts.speak(
-            messageId = "voice_preview_${profile.id}",
-            text = sampleText,
-            voiceProfile = profile,
-            userRate = p.ttsSpeechRate,
-            tutorVoiceSettings = p.voiceSettingsFor(profile)
-        )
-    }
-
-    fun setAutoReadFeedback(enabled: Boolean) {
-        viewModelScope.launch { prefs.setAutoReadFeedback(enabled) }
-    }
-
     fun setSyncVoiceWithPersonality(sync: Boolean) {
         viewModelScope.launch { prefs.setSyncVoiceWithPersonality(sync) }
-    }
-
-    fun toggleSpeakMessage(messageId: String, text: String) {
-        val p = preferences.value
-        if (!p.ttsEnabled) {
-            showBanner("Activa el audio TTS en el panel de voces para escuchar en voz alta.")
-            return
-        }
-        penguinSound.stop()
-        tts.speak(
-            messageId = messageId,
-            text = text,
-            voiceProfile = p.voiceProfile,
-            userRate = p.ttsSpeechRate,
-            tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
-        )
     }
 
     fun markErrorResolved(errorId: Long) {
@@ -3228,16 +3173,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 currentIndex = 0,
                 retryErrorEntryId = entry.id
             )
-            val p = preferences.value
-            if (p.ttsEnabled && p.autoReadFeedback) {
-                tts.speak(
-                    messageId = "question_${targetQuestion.id}",
-                    text = targetQuestion.questionText,
-                    voiceProfile = p.voiceProfile,
-                    userRate = p.ttsSpeechRate,
-                    tutorVoiceSettings = p.voiceSettingsFor(p.voiceProfile)
-                )
-            }
         }
     }
 
@@ -3257,7 +3192,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     // --- Independent Penguin Mascot, Sound, Feeding & Care Actions ---
     private fun isTutorSpeakingNow(): Boolean =
-        tts.activeMessageId.value != null || liveOral.uiState.value.isModelSpeaking
+        liveOral.uiState.value.isModelSpeaking
 
     private fun playMascotSound(effect: PenguinSoundEffect) {
         val s = soundSettings.value
@@ -3723,7 +3658,6 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     override fun onCleared() {
         super.onCleared()
         liveOral.release()
-        tts.release()
         penguinSound.release()
     }
 

@@ -24,7 +24,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AiResponseCacheEntity::class,
         NotebookFlashcardEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class SenseiDatabase : RoomDatabase() {
@@ -209,6 +209,14 @@ abstract class SenseiDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8: Migration = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `sourceExcerpt` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `sourceDocumentTitle` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `study_questions` ADD COLUMN `isReportedBad` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): SenseiDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -216,7 +224,15 @@ abstract class SenseiDatabase : RoomDatabase() {
                     SenseiDatabase::class.java,
                     "sensei_pingui_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
+                    )
                     .build()
                     .also { INSTANCE = it }
             }

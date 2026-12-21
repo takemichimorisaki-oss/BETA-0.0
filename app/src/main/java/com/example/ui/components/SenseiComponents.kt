@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
@@ -32,7 +31,6 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -207,33 +205,6 @@ fun ConnectivityStatusPill(
     }
 }
 
-@Composable
-fun SpeakMessageButton(
-    messageId: String,
-    activeMessageId: String?,
-    label: String = "Escuchar",
-    onToggleSpeak: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isSpeaking = activeMessageId == messageId
-    AssistChip(
-        onClick = onToggleSpeak,
-        label = { Text(if (isSpeaking) "Detener voz" else label, style = MaterialTheme.typography.labelSmall) },
-        leadingIcon = {
-            Icon(
-                imageVector = if (isSpeaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = if (isSpeaking) "Detener lectura en voz alta" else "Leer en voz alta",
-                modifier = Modifier.size(16.dp)
-            )
-        },
-        colors = AssistChipDefaults.assistChipColors(
-            containerColor = if (isSpeaking) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceVariant
-        ),
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .testTag("tts_button_$messageId")
-    )
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -355,22 +326,9 @@ fun MultiTopicSelectorRow(
 @Composable
 fun PersonalityAndVoiceSheet(
     preferences: UserStudyPreferences,
-    ttsReady: Boolean,
-    ttsError: String?,
-    activeVoiceLabel: String,
-    neuralVoiceStates: Map<String, com.example.data.tts.VoiceDownloadState>,
     onSelectPersonality: (AiPersonality) -> Unit,
     onSetProfanityIntensity: (Int) -> Unit,
-    onSetTtsEnabled: (Boolean) -> Unit,
-    onSetAutoRead: (Boolean) -> Unit,
     onSetSyncVoice: (Boolean) -> Unit,
-    onSelectTutorNeuralVoice: (TtsVoiceProfile, String) -> Unit,
-    onDownloadNeuralVoice: (com.example.data.tts.NeuralVoiceCatalogItem) -> Unit,
-    onCancelNeuralVoiceDownload: (String) -> Unit,
-    onDeleteNeuralVoice: (com.example.data.tts.NeuralVoiceCatalogItem) -> Unit,
-    onSetTutorPitch: (TtsVoiceProfile, Float) -> Unit,
-    onSetTutorRate: (TtsVoiceProfile, Float) -> Unit,
-    onPreviewTutorVoice: (TtsVoiceProfile) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -386,7 +344,7 @@ fun PersonalityAndVoiceSheet(
                 Text("Tutores y Personalidades", style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                text = "Elige entre Toshiro (Voz Masculina 1), Sofi (Voz Femenina) y Marco (Voz Masculina 2). Cada tutor conserva su propia voz neural local (o Android TTS como respaldo), tono y velocidad.",
+                text = "Elige entre Toshiro, Sofi y Marco. La voz en tiempo real se usa exclusivamente en el Examen Oral en Vivo (Gemini Live).",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -482,64 +440,14 @@ fun PersonalityAndVoiceSheet(
 
             SeigaihaWaveDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-            if (!ttsReady && ttsError != null) {
-                Text(
-                    text = ttsError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            } else if (ttsError != null) {
-                Text(
-                    text = ttsError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            Text(
-                text = "Motor activo: $activeVoiceLabel",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Audio en voz alta activo", style = MaterialTheme.typography.titleMedium)
-                Switch(checked = preferences.ttsEnabled, onCheckedChange = onSetTtsEnabled)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Leer correcciones automáticamente", style = MaterialTheme.typography.bodyLarge)
-                Switch(checked = preferences.autoReadFeedback, onCheckedChange = onSetAutoRead)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Vincular voz al personaje elegido", style = MaterialTheme.typography.bodyLarge)
+                Text("Vincular voz de Examen Oral al tutor", style = MaterialTheme.typography.bodyLarge)
                 Switch(checked = preferences.syncVoiceWithPersonality, onCheckedChange = onSetSyncVoice)
             }
-
-            NeuralVoiceCatalogSection(
-                preferences = preferences,
-                neuralVoiceStates = neuralVoiceStates,
-                onSelectTutorVoice = onSelectTutorNeuralVoice,
-                onDownloadVoice = onDownloadNeuralVoice,
-                onCancelDownload = onCancelNeuralVoiceDownload,
-                onDeleteVoice = onDeleteNeuralVoice,
-                onSetTutorPitch = onSetTutorPitch,
-                onSetTutorRate = onSetTutorRate,
-                onPreviewTutorVoice = onPreviewTutorVoice
-            )
 
             TextButton(
                 onClick = onDismiss,

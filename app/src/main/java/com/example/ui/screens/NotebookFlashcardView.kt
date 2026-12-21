@@ -55,7 +55,6 @@ import com.example.ui.components.ConnectivityStatusPill
 import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.PenguinCompanionReactionBanner
 import com.example.ui.components.PenguinFishPill
-import com.example.ui.components.SpeakMessageButton
 import com.example.ui.theme.LocalSenseiSemanticColors
 
 @Composable
@@ -63,12 +62,10 @@ internal fun NotebookFlashcardSessionView(
     studyState: StudySessionUiState,
     topics: List<TopicEntity>,
     isOnline: Boolean,
-    ttsActiveMessageId: String?,
     onFlip: () -> Unit,
     onRate: (FlashcardRating) -> Unit,
     onOpenInPdf: (Long?, Int?, Long?) -> Unit,
     onGenerateMore: () -> Unit,
-    onToggleSpeak: (String, String) -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
@@ -195,10 +192,8 @@ internal fun NotebookFlashcardSessionView(
                     topicName = topicName,
                     retryCount = studyState.notebookFlashcardRetryCounts[currentCard.id] ?: 0,
                     flipped = studyState.flashcardFlipped,
-                    ttsActiveMessageId = ttsActiveMessageId,
                     onFlip = onFlip,
-                    onOpenInPdf = { onOpenInPdf(currentCard.pdfId, currentCard.sourcePage, currentCard.topicId) },
-                    onSpeakAnswer = { onToggleSpeak("nb_flash_${currentCard.id}", currentCard.backAnswer) }
+                    onOpenInPdf = { onOpenInPdf(currentCard.pdfId, currentCard.sourcePage, currentCard.topicId) }
                 )
             }
 
@@ -300,10 +295,8 @@ private fun BigNotebookFlipCard(
     topicName: String,
     retryCount: Int,
     flipped: Boolean,
-    ttsActiveMessageId: String?,
     onFlip: () -> Unit,
-    onOpenInPdf: () -> Unit,
-    onSpeakAnswer: () -> Unit
+    onOpenInPdf: () -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val animationsEnabled = LocalPenguinMascotState.current.animationsEnabled
@@ -447,12 +440,6 @@ private fun BigNotebookFlipCard(
                         Spacer(Modifier.width(6.dp))
                         Text("Ver en el PDF")
                     }
-                    SpeakMessageButton(
-                        messageId = "nb_flash_${card.id}",
-                        activeMessageId = ttsActiveMessageId,
-                        label = "Escuchar",
-                        onToggleSpeak = onSpeakAnswer
-                    )
                 }
             }
         }

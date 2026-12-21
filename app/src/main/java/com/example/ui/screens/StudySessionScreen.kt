@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
@@ -98,7 +99,6 @@ import com.example.ui.components.PenguinCompanionReactionBanner
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SeigaihaWaveDivider
-import com.example.ui.components.SpeakMessageButton
 import com.example.ui.parseOptionsJson
 import com.example.ui.theme.LocalSenseiSemanticColors
 import kotlin.math.roundToInt
@@ -110,7 +110,6 @@ fun StudySessionScreen(
     preferences: UserStudyPreferences,
     topics: List<TopicEntity>,
     isOnline: Boolean,
-    ttsActiveMessageId: String?,
     onUpdateAnswer: (String) -> Unit,
     onSelectMcOption: (Int, String) -> Unit,
     onEvaluateAnswer: () -> Unit,
@@ -129,7 +128,6 @@ fun StudySessionScreen(
     onToggleVideoPlay: () -> Unit,
     onAnswerVideoCheckpoint: (Int) -> Unit,
     onSelectVideoStep: (Int) -> Unit,
-    onToggleSpeak: (String, String) -> Unit,
     onSelectVoiceProfile: (TtsVoiceProfile) -> Unit,
     onStartLiveOral: () -> Unit,
     onStopLiveOral: () -> Unit,
@@ -154,6 +152,7 @@ fun StudySessionScreen(
     onSetTopicExamDate: (Long, Long?) -> Unit = { _, _ -> },
     onUpdateSmartReviewReminder: (SmartReviewReminderSettings) -> Unit = {},
     onGradeSmartReviewOpenItem: (Boolean) -> Unit = {},
+    onReportBadQuestion: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isSmartReviewSession = studyState.mode == StudyMode.SMART_REVIEW && studyState.questions.isNotEmpty()
@@ -210,12 +209,10 @@ fun StudySessionScreen(
             studyState = studyState,
             topics = topics,
             isOnline = isOnline,
-            ttsActiveMessageId = ttsActiveMessageId,
             onFlip = onFlipFlashcard,
             onRate = onRateNotebookFlashcard,
             onOpenInPdf = onOpenPdfAtPage,
             onGenerateMore = onGenerateMoreFlashcards,
-            onToggleSpeak = onToggleSpeak,
             onOpenConnectivityDialog = onOpenConnectivityDialog,
             onExitSession = onExitSession,
             modifier = modifier
@@ -228,12 +225,10 @@ fun StudySessionScreen(
             studyState = studyState,
             preferences = preferences,
             isOnline = isOnline,
-            ttsActiveMessageId = ttsActiveMessageId,
             onSelectTutor = onSelectTutorPersonality,
             onUpdateChatInput = onUpdateChatInput,
             onSendChatMessage = onSendChatMessage,
             onClearChat = onClearTutorChat,
-            onToggleSpeak = onToggleSpeak,
             onOpenPdfAtPage = onOpenPdfAtPage,
             onOpenPersonalitySheet = onOpenPersonalitySheet,
             onOpenConnectivityDialog = onOpenConnectivityDialog,
@@ -257,8 +252,6 @@ fun StudySessionScreen(
             onFinishOralExam = onFinishLiveOralExam,
             onOpenConnectivityDialog = onOpenConnectivityDialog,
             onExitSession = onExitSession,
-            ttsActiveMessageId = ttsActiveMessageId,
-            onToggleSpeak = onToggleSpeak,
             modifier = modifier
         )
         return
@@ -406,16 +399,26 @@ fun StudySessionScreen(
                             }
                             Surface(
                                 color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = MaterialTheme.shapes.extraSmall
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier.weight(1f, fill = false)
                             ) {
-                                val srcLabel = if (question.sourcePage != null && question.sourcePage > 0) {
-                                    "Pág. ${question.sourcePage}"
-                                } else {
-                                    question.sourceHint.ifBlank { question.keyConcept }
+                                val srcLabel = buildString {
+                                    if (question.sourceDocumentTitle.isNotBlank()) {
+                                        append(question.sourceDocumentTitle)
+                                        if (question.sourcePage != null && question.sourcePage > 0) {
+                                            append(" • Pág. ${question.sourcePage}")
+                                        }
+                                    } else if (question.sourcePage != null && question.sourcePage > 0) {
+                                        append("Pág. ${question.sourcePage}")
+                                    } else {
+                                        append(question.sourceHint.ifBlank { question.keyConcept })
+                                    }
                                 }
                                 Text(
                                     text = srcLabel,
                                     style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -441,14 +444,9 @@ fun StudySessionScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SpeakMessageButton(
-                            messageId = "question_${question.id}",
-                            activeMessageId = ttsActiveMessageId,
-                            label = "Escuchar pregunta",
-                            onToggleSpeak = { onToggleSpeak("question_${question.id}", question.questionText) }
-                        )
                         OutlinedButton(
                             onClick = onToggleMultimedia,
                             modifier = Modifier.testTag("toggle_multimedia_button")
@@ -456,6 +454,16 @@ fun StudySessionScreen(
                             Icon(Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(if (studyState.multimediaOpen) "Ocultar visual" else "Esquema / Video")
+                        }
+                        if (studyState.mode == StudyMode.ACTIVE_STUDY || studyState.mode == StudyMode.EXAM_SIMULATION) {
+                            OutlinedButton(
+                                onClick = onReportBadQuestion,
+                                modifier = Modifier.testTag("report_bad_question_button")
+                            ) {
+                                Icon(Icons.Default.Flag, contentDescription = "Reportar pregunta mala", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Reportar pregunta mala", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -467,12 +475,10 @@ fun StudySessionScreen(
             AnimatedVisibility(visible = studyState.multimediaOpen) {
                 MultimediaStudioPanel(
                     studyState = studyState,
-                    ttsActiveMessageId = ttsActiveMessageId,
                     onRequestAiDiagramImage = onRequestAiDiagramImage,
                     onToggleVideoPlay = onToggleVideoPlay,
                     onAnswerVideoCheckpoint = onAnswerVideoCheckpoint,
-                    onSelectVideoStep = onSelectVideoStep,
-                    onToggleSpeak = onToggleSpeak
+                    onSelectVideoStep = onSelectVideoStep
                 )
             }
         }
@@ -485,10 +491,8 @@ fun StudySessionScreen(
                     topicName = topicName,
                     retryCountInSession = studyState.flashcardRetryCounts[question.id] ?: 0,
                     flipped = studyState.flashcardFlipped,
-                    ttsActiveMessageId = ttsActiveMessageId,
                     onFlip = onFlipFlashcard,
-                    onRate = onRateFlashcard,
-                    onSpeakAnswer = { onToggleSpeak("flash_${question.id}", question.correctAnswer) }
+                    onRate = onRateFlashcard
                 )
             }
             item {
@@ -726,23 +730,18 @@ fun StudySessionScreen(
                         miniChallengeSkipped = studyState.miniChallengeSkipped,
                         showSkipMiniChallenge = studyState.mode == StudyMode.INFINITE_EXAM,
                         isInfiniteExam = studyState.mode == StudyMode.INFINITE_EXAM,
+                        showAnchoredQuote = (studyState.mode == StudyMode.ACTIVE_STUDY || studyState.mode == StudyMode.EXAM_SIMULATION),
+                        sourceDocumentTitle = question.sourceDocumentTitle,
+                        sourceExcerpt = question.sourceExcerpt,
                         sourcePage = question.sourcePage,
                         onOpenInPdf = { onOpenPdfAtPage(question.pdfId, question.sourcePage, question.topicId) },
-                        ttsActiveMessageId = ttsActiveMessageId,
+                        onReportBadQuestion = onReportBadQuestion,
                         onUpdateFollowUp = onUpdateFollowUp,
                         onSubmitFollowUp = onSubmitFollowUp,
                         onSkipMiniChallenge = onSkipMiniChallenge,
                         onNextQuestion = onNextQuestion,
                         onAskInChat = onAskTutorAboutCurrentQuestion,
-                        isLastQuestion = studyState.mode != StudyMode.INFINITE_EXAM && studyState.currentIndex >= studyState.questions.size - 1,
-                        onSpeakFeedback = {
-                            val txt = if (fb.isCorrect) {
-                                "${fb.senseiComment}. ${fb.whyIsWrong}. ${fb.followUpQuestion}"
-                            } else {
-                                "${fb.senseiComment}. Qué falló: ${fb.whatIsWrong}. Por qué: ${fb.whyIsWrong}. Corrección: ${fb.howToFix}. ${fb.followUpQuestion}"
-                            }
-                            onToggleSpeak("feedback_${question.id}", txt)
-                        }
+                        isLastQuestion = studyState.mode != StudyMode.INFINITE_EXAM && studyState.currentIndex >= studyState.questions.size - 1
                     )
                 }
             }
@@ -758,10 +757,8 @@ private fun FlashcardInteractionCard(
     topicName: String,
     retryCountInSession: Int,
     flipped: Boolean,
-    ttsActiveMessageId: String?,
     onFlip: () -> Unit,
-    onRate: (FlashcardRating) -> Unit,
-    onSpeakAnswer: () -> Unit
+    onRate: (FlashcardRating) -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val statusBadge = when {
@@ -831,12 +828,6 @@ private fun FlashcardInteractionCard(
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(question.correctAnswer, style = MaterialTheme.typography.bodyLarge)
-                SpeakMessageButton(
-                    messageId = "flash_${question.id}",
-                    activeMessageId = ttsActiveMessageId,
-                    label = "Escuchar respuesta",
-                    onToggleSpeak = onSpeakAnswer
-                )
 
                 HorizontalDivider()
 
@@ -964,16 +955,18 @@ private fun StructuredFeedbackCard(
     miniChallengeSkipped: Boolean = false,
     showSkipMiniChallenge: Boolean = false,
     isInfiniteExam: Boolean = false,
+    showAnchoredQuote: Boolean = false,
+    sourceDocumentTitle: String = "",
+    sourceExcerpt: String = "",
     sourcePage: Int? = null,
     onOpenInPdf: (() -> Unit)? = null,
-    ttsActiveMessageId: String?,
+    onReportBadQuestion: (() -> Unit)? = null,
     onUpdateFollowUp: (String) -> Unit,
     onSubmitFollowUp: () -> Unit,
     onSkipMiniChallenge: () -> Unit = {},
     onNextQuestion: () -> Unit,
     onAskInChat: () -> Unit,
-    isLastQuestion: Boolean,
-    onSpeakFeedback: () -> Unit
+    isLastQuestion: Boolean
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val headerColor = when {
@@ -1011,12 +1004,6 @@ private fun StructuredFeedbackCard(
                         )
                     }
                 }
-                SpeakMessageButton(
-                    messageId = "feedback_$questionId",
-                    activeMessageId = ttsActiveMessageId,
-                    label = "Voz",
-                    onToggleSpeak = onSpeakFeedback
-                )
             }
 
             if (feedback.senseiComment.isNotBlank()) {
@@ -1064,6 +1051,35 @@ private fun StructuredFeedbackCard(
             Text("(c) Formulación correcta:", style = MaterialTheme.typography.labelLarge, color = semantics.success)
             Text(feedback.howToFix, style = MaterialTheme.typography.bodyLarge)
 
+            if (showAnchoredQuote && sourceExcerpt.isNotBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val header = buildString {
+                            append("Cita del fragmento")
+                            if (sourceDocumentTitle.isNotBlank()) append(" • $sourceDocumentTitle")
+                            if (sourcePage != null && sourcePage > 0) append(" • Pág. $sourcePage")
+                        }
+                        Text(
+                            text = header,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "«$sourceExcerpt»",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+
             if (onOpenInPdf != null) {
                 OutlinedButton(
                     onClick = onOpenInPdf,
@@ -1072,6 +1088,17 @@ private fun StructuredFeedbackCard(
                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (sourcePage != null && sourcePage > 0) "Ver en el PDF (Pág. $sourcePage)" else "Ver en el PDF")
+                }
+            }
+
+            if (showAnchoredQuote && onReportBadQuestion != null) {
+                OutlinedButton(
+                    onClick = onReportBadQuestion,
+                    modifier = Modifier.fillMaxWidth().testTag("feedback_report_bad_question_button")
+                ) {
+                    Icon(Icons.Default.Flag, contentDescription = "Reportar pregunta mala", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Reportar pregunta mala")
                 }
             }
 
@@ -1146,12 +1173,10 @@ private fun StructuredFeedbackCard(
 @Composable
 private fun MultimediaStudioPanel(
     studyState: StudySessionUiState,
-    ttsActiveMessageId: String?,
     onRequestAiDiagramImage: () -> Unit,
     onToggleVideoPlay: () -> Unit,
     onAnswerVideoCheckpoint: (Int) -> Unit,
-    onSelectVideoStep: (Int) -> Unit,
-    onToggleSpeak: (String, String) -> Unit
+    onSelectVideoStep: (Int) -> Unit
 ) {
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Esquema/Diagrama, 1 = Video Interactivo
 
@@ -1195,11 +1220,9 @@ private fun MultimediaStudioPanel(
                         InteractiveVideoPlayerTab(
                             guide = guide,
                             studyState = studyState,
-                            ttsActiveMessageId = ttsActiveMessageId,
                             onToggleVideoPlay = onToggleVideoPlay,
                             onAnswerVideoCheckpoint = onAnswerVideoCheckpoint,
-                            onSelectVideoStep = onSelectVideoStep,
-                            onToggleSpeak = onToggleSpeak
+                            onSelectVideoStep = onSelectVideoStep
                         )
                     }
                 }
@@ -1305,11 +1328,9 @@ private fun DiagramAndSchemaTab(
 private fun InteractiveVideoPlayerTab(
     guide: InteractiveVisualGuide,
     studyState: StudySessionUiState,
-    ttsActiveMessageId: String?,
     onToggleVideoPlay: () -> Unit,
     onAnswerVideoCheckpoint: (Int) -> Unit,
-    onSelectVideoStep: (Int) -> Unit,
-    onToggleSpeak: (String, String) -> Unit
+    onSelectVideoStep: (Int) -> Unit
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val steps = guide.videoSteps
@@ -1359,12 +1380,6 @@ private fun InteractiveVideoPlayerTab(
                 }
                 Text(step.visualHighlight, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
                 Text(step.narration, style = MaterialTheme.typography.bodyMedium)
-                SpeakMessageButton(
-                    messageId = "video_step_${step.stepNumber}",
-                    activeMessageId = ttsActiveMessageId,
-                    label = "Narrar paso",
-                    onToggleSpeak = { onToggleSpeak("video_step_${step.stepNumber}", "${step.title}. ${step.narration}") }
-                )
             }
         }
 
@@ -1577,12 +1592,10 @@ private fun TutorChatPanel(
     studyState: StudySessionUiState,
     preferences: UserStudyPreferences,
     isOnline: Boolean,
-    ttsActiveMessageId: String?,
     onSelectTutor: (AiPersonality) -> Unit,
     onUpdateChatInput: (String) -> Unit,
     onSendChatMessage: (String?) -> Unit,
     onClearChat: () -> Unit,
-    onToggleSpeak: (String, String) -> Unit,
     onOpenPdfAtPage: (Long?, Int?, Long?) -> Unit = { _, _, _ -> },
     onOpenPersonalitySheet: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
@@ -1770,12 +1783,6 @@ private fun TutorChatPanel(
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                     }
-                                    SpeakMessageButton(
-                                        messageId = msg.id,
-                                        activeMessageId = ttsActiveMessageId,
-                                        label = "Escuchar",
-                                        onToggleSpeak = { onToggleSpeak(msg.id, msg.text) }
-                                    )
                                 }
                                 Text(msg.text, style = MaterialTheme.typography.bodyLarge)
                                 if (msg.missingMaterialInfo) {

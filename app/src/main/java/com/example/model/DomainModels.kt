@@ -1,10 +1,5 @@
 package com.example.model
 
-enum class TtsGender(val label: String) {
-    MALE("Masculina"),
-    FEMALE("Femenina")
-}
-
 enum class AiPersonality(
     val id: String,
     val characterName: String,
@@ -50,41 +45,29 @@ enum class AiPersonality(
 enum class TtsVoiceProfile(
     val id: String,
     val characterName: String,
-    val gender: TtsGender,
     val title: String,
     val subtitle: String,
-    val pitch: Float,
-    val rateMultiplier: Float,
     val liveVoiceName: String
 ) {
     STRICT_TUTOR(
         id = "STRICT_TUTOR",
         characterName = "Toshiro",
-        gender = TtsGender.MALE,
         title = "Toshiro • Voz Masculina 1 (Firme)",
         subtitle = "Timbre masculino profesional, firme y seguro de sí mismo",
-        pitch = 0.87f,
-        rateMultiplier = 1.00f,
         liveVoiceName = "Orus"
     ),
     ANALYTIC_REVIEWER(
         id = "ANALYTIC_REVIEWER",
         characterName = "Sofi",
-        gender = TtsGender.FEMALE,
         title = "Sofi • Voz Femenina (Paciente)",
         subtitle = "Timbre femenino cálido, paciente y didáctico paso a paso",
-        pitch = 1.07f,
-        rateMultiplier = 0.94f,
         liveVoiceName = "Sulafat"
     ),
     RAPID_COACH(
         id = "RAPID_COACH",
         characterName = "Marco",
-        gender = TtsGender.MALE,
         title = "Marco • Voz Masculina 2 (Calmado)",
         subtitle = "Segundo timbre masculino, calmado, motivador y sin prisa",
-        pitch = 0.96f,
-        rateMultiplier = 0.96f,
         liveVoiceName = "Puck"
     );
 
