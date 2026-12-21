@@ -92,6 +92,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.model.CountryTheme
@@ -148,17 +149,17 @@ fun PenguinFishPill(
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.Center
         ) {
-            Icon(
-                imageVector = Icons.Default.SetMeal,
-                contentDescription = "Peces de ${mascot.petName}",
-                modifier = Modifier.size(16.dp)
-            )
             Text(
-                text = "${mascot.fishCount} peces",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold
+                text = "${mascot.fishCount} 🐟",
+                fontFamily = com.example.ui.theme.PlusJakartaFontFamily,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

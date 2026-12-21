@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
@@ -69,6 +71,7 @@ import com.example.ui.guidedclass.GuidedClassHost
 import com.example.ui.screens.BackupAndSettingsScreen
 import com.example.ui.screens.DojoHomeScreen
 import com.example.ui.screens.PdfVaultScreen
+import com.example.ui.screens.StatisticsScreen
 import com.example.ui.screens.StudyPlanScreen
 import com.example.ui.screens.StudySessionScreen
 import com.example.ui.theme.PlusJakartaFontFamily
@@ -133,10 +136,12 @@ private fun SenseiPinguiApp(
     var showNewTopicDialog by remember { mutableStateOf(false) }
     var showConnectivityDialog by remember { mutableStateOf(false) }
     var showDiagnosticLogsDialog by remember { mutableStateOf(false) }
+    var showStatisticsScreen by remember { mutableStateOf(false) }
 
     val topics by viewModel.topics.collectAsStateWithLifecycle()
     val selectedTopicIds by viewModel.selectedTopicIds.collectAsStateWithLifecycle()
     val pdfsWithTopics by viewModel.pdfsWithTopics.collectAsStateWithLifecycle()
+    val allQuestions by viewModel.allQuestions.collectAsStateWithLifecycle()
     val errorHistory by viewModel.errorHistory.collectAsStateWithLifecycle()
     val recentSessions by viewModel.recentSessions.collectAsStateWithLifecycle()
     val studyPlanOverview by viewModel.studyPlanOverview.collectAsStateWithLifecycle()
@@ -271,14 +276,19 @@ private fun SenseiPinguiApp(
                 }
             }
 
+            val isFullScreenChat = currentTab == AppTab.STUDY &&
+                studyState.isActive &&
+                studyState.mode == StudyMode.TUTOR_CHAT &&
+                !showStatisticsScreen
+
             JapaneseDojoBackdrop(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     containerColor = Color.Transparent,
-                    contentWindowInsets = WindowInsets.safeDrawing,
+                    contentWindowInsets = if (isFullScreenChat) WindowInsets.statusBars else WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        if (!useNavigationRail) {
+                        if (!useNavigationRail && !isFullScreenChat && !showStatisticsScreen) {
                             FloatingSenseiBottomBar(
                                 items = navItems,
                                 selectedTab = currentTab,
@@ -353,6 +363,7 @@ private fun SenseiPinguiApp(
                                 onOpenGuidedClass = { topicId, tutor ->
                                     guidedClassLaunchArgs = topicId to tutor
                                 },
+                                onOpenStatistics = { showStatisticsScreen = true },
                                 activeTopicsCoverage = activeTopicsCoverage,
                                 topicCoverageSummaries = topicCoverageSummaries,
                                 smartReviewDueCount = smartReviewSummaries.sumOf { it.dueCount },
@@ -461,7 +472,10 @@ private fun SenseiPinguiApp(
                                 onFinishLiveOralExam = viewModel::finishLiveOralExamSession,
                                 onSelectTutorPersonality = viewModel::selectTutorComplete,
                                 onUpdateChatInput = viewModel::updateChatInput,
-                                onSendChatMessage = viewModel::sendTutorChatMessage,
+                                onSendChatMessage = { prompt -> viewModel.sendTutorChatMessage(overridePrompt = prompt) },
+                                onRetryChatMessage = { errId, prompt ->
+                                    viewModel.sendTutorChatMessage(overridePrompt = prompt, retryErrorMessageId = errId)
+                                },
                                 onClearTutorChat = viewModel::clearTutorChat,
                                 onAskTutorAboutCurrentQuestion = viewModel::askTutorChatAboutCurrentQuestion,
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
@@ -508,6 +522,29 @@ private fun SenseiPinguiApp(
                     }
                 }
             }
+            }
+
+            if (showStatisticsScreen) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    StatisticsScreen(
+                        topics = topics,
+                        pdfsWithTopics = pdfsWithTopics,
+                        questions = allQuestions,
+                        studyPlanOverview = studyPlanOverview,
+                        onBack = { showStatisticsScreen = false },
+                        onReviewWeakestTopics = { weakestIds ->
+                            showStatisticsScreen = false
+                            viewModel.startSmartReviewQuickSession(weakestIds)
+                            currentTab = AppTab.STUDY
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
             }
 
             guidedClassLaunchArgs?.let { (targetTopicId, initialTutor) ->

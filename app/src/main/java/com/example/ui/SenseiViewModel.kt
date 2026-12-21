@@ -130,6 +130,7 @@ data class StudySessionUiState(
     val chatInput: String = "",
     val isChatReplying: Boolean = false,
     val activePdfContextSummary: String = "",
+    val activePdfContextShortSummary: String = "",
     val retryErrorEntryId: Long? = null,
     // Infinite Exam & NotebookLM Flashcards state
     val isGeneratingBatch: Boolean = false,
@@ -1443,6 +1444,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val topicMap = topics.value.associateBy { it.id }
                 val topicNames = chosenIds.mapNotNull { topicMap[it]?.name }
                 val summaryLabel = formatRetrievedContextSummary(retrieved, topicNames)
+                val shortSummaryLabel = formatRetrievedContextShortSummary(retrieved)
                 val welcomeMsg = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
                 _studyState.value = StudySessionUiState(
                     isActive = true,
@@ -1451,7 +1453,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     selectedTopicIds = chosenIds,
                     questions = sessionQuestions,
                     chatMessages = listOf(welcomeMsg),
-                    activePdfContextSummary = summaryLabel
+                    activePdfContextSummary = summaryLabel,
+                    activePdfContextShortSummary = shortSummaryLabel
                 )
                 return@launch
             }
@@ -1606,6 +1609,17 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         return "${retrieved.excerpts.size} fragmentos activos$spanNote$conceptsNote • ${topicNames.joinToString(", ").ifBlank { "tus PDFs" }}"
     }
 
+    private fun formatRetrievedContextShortSummary(retrieved: RetrievedPdfContext): String {
+        if (retrieved.excerpts.isEmpty()) return "Sin fragmentos cargados"
+        val fragLabel = "${retrieved.excerpts.size} ${if (retrieved.excerpts.size == 1) "fragmento" else "fragmentos"}"
+        val conceptCount = retrieved.targetConcepts.size
+        return if (conceptCount > 0) {
+            "$fragLabel · $conceptCount ${if (conceptCount == 1) "concepto" else "conceptos"}"
+        } else {
+            fragLabel
+        }
+    }
+
     private fun buildTutorWelcomeMessage(
         personality: AiPersonality,
         profanityIntensity: Int,
@@ -1648,26 +1662,32 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         _studyState.update { it.copy(chatInput = text) }
     }
 
-    fun sendTutorChatMessage(overridePrompt: String? = null) {
+    fun sendTutorChatMessage(overridePrompt: String? = null, retryErrorMessageId: String? = null) {
         val st = _studyState.value
         val promptText = (overridePrompt ?: st.chatInput).trim()
         if (promptText.isBlank() || st.isChatReplying) return
 
         network.refresh()
         val p = preferences.value
+        val cleanedHistory = if (retryErrorMessageId != null) {
+            st.chatMessages.filterNot { it.id == retryErrorMessageId }
+        } else {
+            st.chatMessages
+        }
+        val shouldAppendUser = retryErrorMessageId == null
         val userEntry = TutorChatMessage(
-            id = "u_${System.currentTimeMillis()}_${st.chatMessages.size}",
+            id = "u_${System.currentTimeMillis()}_${cleanedHistory.size}",
             isUser = true,
             speakerName = "Tú",
             personality = p.personality,
             text = promptText
         )
-        val priorHistory = st.chatMessages.map { it.isUser to it.text }
+        val priorHistory = cleanedHistory.filterNot { it.isError }.map { it.isUser to it.text }
 
         _studyState.update {
             it.copy(
-                chatMessages = it.chatMessages + userEntry,
-                chatInput = if (overridePrompt == null) "" else it.chatInput,
+                chatMessages = if (shouldAppendUser) cleanedHistory + userEntry else cleanedHistory,
+                chatInput = if (overridePrompt == null && retryErrorMessageId == null) "" else it.chatInput,
                 isChatReplying = true
             )
         }
@@ -1720,14 +1740,29 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     it.copy(
                         chatMessages = it.chatMessages + botEntry,
                         isChatReplying = false,
-                        activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
+                        activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames),
+                        activePdfContextShortSummary = formatRetrievedContextShortSummary(retrieved)
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _studyState.update { it.copy(isChatReplying = false) }
-                showBanner(ai.toFriendlySpanishError(e))
+                val friendlyErr = ai.toFriendlySpanishError(e)
+                val errorEntry = TutorChatMessage(
+                    id = "err_${System.currentTimeMillis()}",
+                    isUser = false,
+                    speakerName = p.personality.characterName,
+                    personality = p.personality,
+                    text = friendlyErr.ifBlank { "No se pudo obtener respuesta. Revisa tu conexión e inténtalo de nuevo." },
+                    isError = true,
+                    retryPrompt = promptText
+                )
+                _studyState.update {
+                    it.copy(
+                        chatMessages = it.chatMessages + errorEntry,
+                        isChatReplying = false
+                    )
+                }
             }
         }
     }
@@ -1745,7 +1780,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     chatMessages = listOf(welcome),
                     chatInput = "",
                     isChatReplying = false,
-                    activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
+                    activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames),
+                    activePdfContextShortSummary = formatRetrievedContextShortSummary(retrieved)
                 )
             }
         }
@@ -1775,7 +1811,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     mode = StudyMode.TUTOR_CHAT,
                     chatMessages = if (it.chatMessages.isEmpty()) listOf(welcome) else it.chatMessages,
                     chatInput = prefill,
-                    activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames)
+                    activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames),
+                    activePdfContextShortSummary = formatRetrievedContextShortSummary(retrieved)
                 )
             }
         }

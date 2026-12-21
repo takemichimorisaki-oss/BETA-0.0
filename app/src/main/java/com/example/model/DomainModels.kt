@@ -706,6 +706,8 @@ data class TutorChatMessage(
     val text: String,
     val missingMaterialInfo: Boolean = false,
     val usedOfflineFallback: Boolean = false,
+    val isError: Boolean = false,
+    val retryPrompt: String? = null,
     val citedPdfId: Long? = null,
     val citedPage: Int? = null,
     val timestamp: Long = System.currentTimeMillis()

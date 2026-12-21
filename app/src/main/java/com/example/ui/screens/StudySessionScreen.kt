@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -35,6 +38,8 @@ import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -43,10 +48,14 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,15 +67,18 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +88,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.ai.LiveOralExamUiState
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.TopicEntity
@@ -101,6 +114,7 @@ import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.parseOptionsJson
 import com.example.ui.theme.LocalSenseiSemanticColors
+import com.example.ui.theme.PlusJakartaFontFamily
 import kotlin.math.roundToInt
 
 @Composable
@@ -153,6 +167,7 @@ fun StudySessionScreen(
     onUpdateSmartReviewReminder: (SmartReviewReminderSettings) -> Unit = {},
     onGradeSmartReviewOpenItem: (Boolean) -> Unit = {},
     onReportBadQuestion: () -> Unit = {},
+    onRetryChatMessage: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val isSmartReviewSession = studyState.mode == StudyMode.SMART_REVIEW && studyState.questions.isNotEmpty()
@@ -228,6 +243,7 @@ fun StudySessionScreen(
             onSelectTutor = onSelectTutorPersonality,
             onUpdateChatInput = onUpdateChatInput,
             onSendChatMessage = onSendChatMessage,
+            onRetryChatMessage = onRetryChatMessage,
             onClearChat = onClearTutorChat,
             onOpenPdfAtPage = onOpenPdfAtPage,
             onOpenPersonalitySheet = onOpenPersonalitySheet,
@@ -1595,6 +1611,7 @@ private fun TutorChatPanel(
     onSelectTutor: (AiPersonality) -> Unit,
     onUpdateChatInput: (String) -> Unit,
     onSendChatMessage: (String?) -> Unit,
+    onRetryChatMessage: (String, String) -> Unit,
     onClearChat: () -> Unit,
     onOpenPdfAtPage: (Long?, Int?, Long?) -> Unit = { _, _, _ -> },
     onOpenPersonalitySheet: () -> Unit,
@@ -1604,254 +1621,472 @@ private fun TutorChatPanel(
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val listState = rememberLazyListState()
-    LaunchedEffect(studyState.chatMessages.size, studyState.isChatReplying) {
-        if (studyState.chatMessages.isNotEmpty()) {
-            listState.animateScrollToItem(studyState.chatMessages.lastIndex)
+    var showContextDetails by remember { mutableStateOf(false) }
+    var showOptionsMenu by remember { mutableStateOf(false) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+
+    val totalScrollItems = studyState.chatMessages.size + if (studyState.isChatReplying) 1 else 0
+    LaunchedEffect(totalScrollItems) {
+        if (totalScrollItems > 0) {
+            listState.animateScrollToItem(totalScrollItems - 1)
         }
+    }
+
+    if (showClearConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirmDialog = false },
+            title = {
+                Text(
+                    "¿Borrar conversación?",
+                    fontFamily = PlusJakartaFontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "Se eliminarán todos los mensajes actuales del chat con ${preferences.personality.characterName}. Tus PDFs y progreso no se afectarán.",
+                    fontFamily = PlusJakartaFontFamily
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirmDialog = false
+                        onClearChat()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_chat_button")
+                ) {
+                    Text("Borrar", fontFamily = PlusJakartaFontFamily)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirmDialog = false }) {
+                    Text("Cancelar", fontFamily = PlusJakartaFontFamily)
+                }
+            }
+        )
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Header row
+        // Minimal top navigation row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(onClick = onExitSession) {
+            OutlinedButton(
+                onClick = onExitSession,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("chat_exit_button")
+            ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir", modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Salir")
+                Text("Salir", fontFamily = PlusJakartaFontFamily, maxLines = 1, softWrap = false)
             }
             ConnectivityStatusPill(isOnline = isOnline, onClick = onOpenConnectivityDialog)
             PenguinFishPill()
         }
 
-        // Tutor switcher chips (switches both personality + voice cleanly)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            AiPersonality.entries.forEach { persona ->
-                FilterChip(
-                    selected = preferences.personality == persona,
-                    onClick = { onSelectTutor(persona) },
-                    label = { Text(persona.characterName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { CharacterAvatarBadge(personality = persona, size = 20.dp) },
-                    modifier = Modifier.weight(1f).testTag("chat_tutor_${persona.id}")
-                )
-            }
-        }
-
-        // Active tutor + PDF context summary bar
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        // Compact single-row Tutor Card
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = MaterialTheme.shapes.medium,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                CharacterAvatarBadge(personality = preferences.personality, size = 40.dp)
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = preferences.personality.title,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = buildString {
-                            if (preferences.personality == AiPersonality.STRICT_DRILL) {
-                                append("Intensidad nivel ${preferences.profanityIntensity} • ")
-                            }
-                            append(studyState.activePdfContextSummary.ifBlank { "PDFs del temario seleccionado" })
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                if (preferences.personality == AiPersonality.STRICT_DRILL) {
-                    OutlinedButton(onClick = onOpenPersonalitySheet) {
-                        Text("Nivel ${preferences.profanityIntensity}", style = MaterialTheme.typography.labelSmall)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CharacterAvatarBadge(personality = preferences.personality, size = 34.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "${preferences.personality.characterName} · ${preferences.personality.shortRole}",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = studyState.activePdfContextShortSummary.ifBlank { "Sin fragmentos cargados" },
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Spacer(Modifier.width(4.dp))
+                    if (preferences.personality == AiPersonality.STRICT_DRILL) {
+                        Spacer(Modifier.width(4.dp))
+                        Surface(
+                            onClick = onOpenPersonalitySheet,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.testTag("chat_level_chip")
+                        ) {
+                            Text(
+                                text = "Nivel ${preferences.profanityIntensity}",
+                                fontFamily = PlusJakartaFontFamily,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = { showContextDetails = !showContextDetails },
+                        modifier = Modifier.testTag("chat_info_toggle_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Ver detalle de documentos y conceptos",
+                            tint = if (showContextDetails) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { showOptionsMenu = true },
+                            modifier = Modifier.testTag("chat_options_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Más opciones del chat",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOptionsMenu,
+                            onDismissRequest = { showOptionsMenu = false }
+                        ) {
+                            AiPersonality.entries.forEach { persona ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (preferences.personality == persona) "✓ ${persona.characterName}" else "Cambiar a ${persona.characterName}",
+                                            fontFamily = PlusJakartaFontFamily
+                                        )
+                                    },
+                                    leadingIcon = { CharacterAvatarBadge(personality = persona, size = 22.dp) },
+                                    onClick = {
+                                        showOptionsMenu = false
+                                        onSelectTutor(persona)
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Ajustar tutor y nivel",
+                                        fontFamily = PlusJakartaFontFamily
+                                    )
+                                },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    onOpenPersonalitySheet()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        "Borrar conversación",
+                                        fontFamily = PlusJakartaFontFamily,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showOptionsMenu = false
+                                    showClearConfirmDialog = true
+                                },
+                                modifier = Modifier.testTag("chat_menu_clear_item")
+                            )
+                        }
+                    }
                 }
-                IconButton(onClick = onClearChat) {
-                    Icon(Icons.Default.DeleteOutline, contentDescription = "Reiniciar conversación")
+
+                AnimatedVisibility(visible = showContextDetails) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = studyState.activePdfContextSummary.ifBlank { "No hay fragmentos de PDF indexados en los temas seleccionados." },
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
 
-        SeigaihaWaveDivider(tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
-
-        // Quick study prompt chips
-        val quickPrompts = remember(preferences.personality) {
-            when (preferences.personality) {
-                AiPersonality.STRICT_DRILL -> listOf(
-                    "Ponme a prueba con una pregunta difícil de mis PDFs",
-                    "Resume lo esencial sin rodeos",
-                    "¿Qué parte suele fallarse más en mis PDFs?"
-                )
-                AiPersonality.CALM_MENTOR -> listOf(
-                    "Explícamelo paso a paso con un ejemplo",
-                    "Compruebo si lo entendí: hazme una pregunta",
-                    "Resume las ideas clave de mis PDFs"
-                )
-                AiPersonality.OPTIMISTIC_COACH -> listOf(
-                    "Explícamelo de otra forma más sencilla",
-                    "Dame una analogía basada en mis PDFs",
-                    "Repasemos los puntos clave sin prisa"
-                )
-            }
-        }
-        Row(
+        // Scrollable messages area taking ALL remaining space
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                .testTag("tutor_chat_messages")
         ) {
-            quickPrompts.forEach { suggestion ->
-                FilterChip(
-                    selected = false,
-                    onClick = { onSendChatMessage(suggestion) },
-                    enabled = !studyState.isChatReplying,
-                    label = { Text(suggestion, style = MaterialTheme.typography.labelMedium) }
-                )
-            }
-        }
-
-        // Messages list
-        Card(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize().testTag("tutor_chat_messages")
-            ) {
-                items(studyState.chatMessages, key = { it.id }) { msg ->
-                    if (msg.isUser) {
+            items(studyState.chatMessages, key = { it.id }) { msg ->
+                when {
+                    msg.isUser -> {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier.fillMaxWidth(0.86f)
+                                shape = RoundedCornerShape(
+                                    topStart = 16.dp,
+                                    topEnd = 4.dp,
+                                    bottomStart = 16.dp,
+                                    bottomEnd = 16.dp
+                                ),
+                                modifier = Modifier.widthIn(max = 300.dp)
                             ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(
-                                        text = "Tú",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Text(msg.text, style = MaterialTheme.typography.bodyLarge)
-                                }
+                                Text(
+                                    text = msg.text,
+                                    fontFamily = PlusJakartaFontFamily,
+                                    fontSize = 15.sp,
+                                    lineHeight = 21.sp,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                )
                             }
                         }
-                    } else {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                            modifier = Modifier.fillMaxWidth()
+                    }
+
+                    msg.isError -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(
+                                    topStart = 4.dp,
+                                    topEnd = 16.dp,
+                                    bottomStart = 16.dp,
+                                    bottomEnd = 16.dp
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                modifier = Modifier.widthIn(max = 320.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        CharacterAvatarBadge(personality = msg.personality, size = 30.dp)
+                                        Icon(
+                                            Icons.Default.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "No se pudo responder",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    Text(
+                                        text = msg.text,
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    val retryPrompt = msg.retryPrompt
+                                    if (!retryPrompt.isNullOrBlank()) {
+                                        OutlinedButton(
+                                            onClick = { onRetryChatMessage(msg.id, retryPrompt) },
+                                            enabled = !studyState.isChatReplying,
+                                            modifier = Modifier.testTag("chat_retry_button")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Reintentar", fontFamily = PlusJakartaFontFamily)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Start
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(
+                                    topStart = 4.dp,
+                                    topEnd = 16.dp,
+                                    bottomStart = 16.dp,
+                                    bottomEnd = 16.dp
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier.widthIn(max = 330.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        CharacterAvatarBadge(personality = msg.personality, size = 22.dp)
                                         Text(
                                             text = msg.speakerName,
-                                            style = MaterialTheme.typography.labelLarge,
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                     }
-                                }
-                                Text(msg.text, style = MaterialTheme.typography.bodyLarge)
-                                if (msg.missingMaterialInfo) {
                                     Text(
-                                        text = "Aviso: parte de esta consulta no aparece en tus PDFs actuales.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = semantics.gold
+                                        text = msg.text,
+                                        fontFamily = PlusJakartaFontFamily,
+                                        fontSize = 15.sp,
+                                        lineHeight = 22.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
-                                } else if (msg.usedOfflineFallback) {
-                                    Text(
-                                        text = "Búsqueda local en tus PDFs con cita de página (sin cuota API).",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = semantics.gold
-                                    )
-                                }
-                                if (msg.citedPage != null && msg.citedPage > 0) {
-                                    OutlinedButton(
-                                        onClick = { onOpenPdfAtPage(msg.citedPdfId, msg.citedPage, studyState.selectedTopicIds.firstOrNull()) },
-                                        modifier = Modifier.testTag("chat_view_pdf_page_button")
-                                    ) {
-                                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Ver en el PDF (Pág. ${msg.citedPage})")
+                                    if (msg.missingMaterialInfo) {
+                                        Text(
+                                            text = "Parte de esta consulta no aparece en tus PDFs actuales.",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 12.sp,
+                                            color = semantics.gold
+                                        )
+                                    } else if (msg.usedOfflineFallback) {
+                                        Text(
+                                            text = "Respuesta local con cita de página (sin cuota API).",
+                                            fontFamily = PlusJakartaFontFamily,
+                                            fontSize = 12.sp,
+                                            color = semantics.gold
+                                        )
+                                    }
+                                    if (msg.citedPage != null && msg.citedPage > 0) {
+                                        OutlinedButton(
+                                            onClick = { onOpenPdfAtPage(msg.citedPdfId, msg.citedPage, studyState.selectedTopicIds.firstOrNull()) },
+                                            modifier = Modifier.testTag("chat_view_pdf_page_button")
+                                        ) {
+                                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "Ver en el PDF (Pág. ${msg.citedPage})",
+                                                fontFamily = PlusJakartaFontFamily,
+                                                fontSize = 13.sp
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if (studyState.isChatReplying) {
-                    item {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.padding(4.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            Text(
-                                "${preferences.personality.characterName} está revisando tus PDFs...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+            }
+            if (studyState.isChatReplying) {
+                item(key = "typing_indicator") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "${preferences.personality.characterName} está escribiendo…",
+                            fontFamily = PlusJakartaFontFamily,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
 
-        // Composer bar
+        // Single clean fixed composer bar at the bottom
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedTextField(
                 value = studyState.chatInput,
                 onValueChange = onUpdateChatInput,
-                placeholder = { Text("Pregunta sobre tus PDFs o pon a prueba tu idea...") },
+                placeholder = {
+                    Text(
+                        "Escribe tu pregunta…",
+                        fontFamily = PlusJakartaFontFamily,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 15.sp
+                ),
                 minLines = 1,
                 maxLines = 4,
+                shape = RoundedCornerShape(24.dp),
                 enabled = !studyState.isChatReplying,
-                modifier = Modifier.weight(1f).testTag("tutor_chat_input")
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("tutor_chat_input")
             )
-            Button(
+            FilledIconButton(
                 onClick = { onSendChatMessage(null) },
                 enabled = studyState.chatInput.isNotBlank() && !studyState.isChatReplying,
-                modifier = Modifier.testTag("tutor_chat_send_button")
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("tutor_chat_send_button")
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Enviar mensaje", modifier = Modifier.size(18.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Enviar mensaje",
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
