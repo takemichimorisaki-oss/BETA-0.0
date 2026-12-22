@@ -103,7 +103,12 @@ fun GuidedClassInteractiveQaPanel(
     checkpointTotal: Int = 1,
     currentQuestionText: String = step.checkpointQuestion,
     hasMoreCheckpointsInSection: Boolean = false,
-    onSwitchToChalkboard: (() -> Unit)? = null
+    onSwitchToChalkboard: (() -> Unit)? = null,
+    sourceCitation: String = "",
+    retryAttemptCount: Int = 0,
+    maxRetries: Int = 2,
+    isFinalClosingQuestion: Boolean = false,
+    onSkipBlock: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val semantics = LocalSenseiSemanticColors.current
@@ -154,10 +159,10 @@ fun GuidedClassInteractiveQaPanel(
                 CharacterAvatarBadge(personality = activeTutor, size = 38.dp)
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (mode == ClassInteractionMode.CHECKPOINT_QUESTION) {
-                            "Comprobación en clase • Prof. ${activeTutor.characterName}"
-                        } else {
-                            "Tu pregunta para ${activeTutor.characterName}"
+                        text = when {
+                            mode != ClassInteractionMode.CHECKPOINT_QUESTION -> "Tu pregunta para ${activeTutor.characterName}"
+                            isFinalClosingQuestion -> "Pregunta final • Prof. ${activeTutor.characterName}"
+                            else -> "Pregunta de atención • Prof. ${activeTutor.characterName}"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
@@ -167,12 +172,16 @@ fun GuidedClassInteractiveQaPanel(
                             if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && checkpointTotal > 1) {
                                 append("Pregunta ${checkpointIndex + 1} de $checkpointTotal • ")
                             }
+                            if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && retryAttemptCount > 0 && checkpointEvaluation == null) {
+                                val shownRetry = retryAttemptCount.coerceAtMost(maxRetries)
+                                append("Reintento $shownRetry de $maxRetries • ")
+                            }
                             append(
                                 when {
                                     isEvaluating -> "Revisando tu PDF..."
                                     voiceState.isListening -> "Modo vivo activo: escuchando..."
                                     isTutorSpeaking -> "${activeTutor.characterName} respondiendo con voz..."
-                                    else -> "Clase pausada hasta continuar"
+                                    else -> "Responde para continuar"
                                 }
                             )
                         },
@@ -206,23 +215,41 @@ fun GuidedClassInteractiveQaPanel(
                     shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Psychology,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = currentQuestionText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
+                        if (sourceCitation.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                shape = MaterialTheme.shapes.extraSmall
+                            ) {
+                                Text(
+                                    text = "Fuente: $sourceCitation",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Psychology,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = currentQuestionText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                     }
                 }
             } else if (mode == ClassInteractionMode.STUDENT_QUESTION && studentQuestionReply == null) {
@@ -235,10 +262,16 @@ fun GuidedClassInteractiveQaPanel(
 
             // Evaluation Result (Checkpoint)
             if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && checkpointEvaluation != null) {
-                val (badgeColor, badgeTitle) = when (checkpointEvaluation.verdict) {
-                    ClassAnswerVerdict.CORRECT -> semantics.success to "¡Correcto! Respuesta válida"
-                    ClassAnswerVerdict.PARTIAL -> semantics.gold to "Respuesta parcial — revisa la aclaración"
-                    ClassAnswerVerdict.INCORRECT -> MaterialTheme.colorScheme.error to "Repasemos juntos esta clave"
+                val isCorrect = checkpointEvaluation.verdict == ClassAnswerVerdict.CORRECT
+                val isRevealAfterMaxRetries = checkpointEvaluation.isMaxRetriesReveal
+                val canAdvance = isCorrect || isRevealAfterMaxRetries
+                val (badgeColor, badgeTitle) = when {
+                    isCorrect -> semantics.success to "¡Correcto!"
+                    isRevealAfterMaxRetries -> semantics.gold to "Respuesta correcta tras $maxRetries reintentos"
+                    checkpointEvaluation.verdict == ClassAnswerVerdict.PARTIAL ->
+                        semantics.gold to "Respuesta parcial — intenta de nuevo (${retryAttemptCount.coerceAtMost(maxRetries)}/$maxRetries)"
+                    else ->
+                        MaterialTheme.colorScheme.error to "Incorrecto — revisa otro ejemplo (${retryAttemptCount.coerceAtMost(maxRetries)}/$maxRetries)"
                 }
 
                 checkpointEvaluation.noticeBanner?.let { banner ->
@@ -277,12 +310,24 @@ fun GuidedClassInteractiveQaPanel(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT &&
-                            checkpointEvaluation.boardCorrectionSummary.isNotBlank()
-                        ) {
+                        if (isRevealAfterMaxRetries && checkpointEvaluation.revealedAnswerText.isNotBlank()) {
                             HorizontalDivider()
                             Text(
-                                text = checkpointEvaluation.boardCorrectionTitle.ifBlank { "Aclaración clave" },
+                                text = "Respuesta modelo${if (sourceCitation.isNotBlank()) " ($sourceCitation)" else ""}:",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = checkpointEvaluation.revealedAnswerText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        } else if (!isCorrect && checkpointEvaluation.boardCorrectionSummary.isNotBlank()) {
+                            HorizontalDivider()
+                            Text(
+                                text = checkpointEvaluation.boardCorrectionTitle.ifBlank { "Repaso puntual" },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -293,17 +338,38 @@ fun GuidedClassInteractiveQaPanel(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT &&
-                            checkpointEvaluation.remedialExample.isNotBlank()
-                        ) {
+                        val altExampleText = checkpointEvaluation.alternateExample.ifBlank { checkpointEvaluation.remedialExample }
+                        if (!isCorrect && altExampleText.isNotBlank()) {
                             HorizontalDivider()
-                            Text(
-                                text = "Ejemplo del PDF: ${checkpointEvaluation.remedialExample}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Otro ejemplo distinto: $altExampleText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
                         }
-                        if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT && onSwitchToChalkboard != null) {
+                        if (!isCorrect && !isRevealAfterMaxRetries && checkpointEvaluation.hintText.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Pista: ${checkpointEvaluation.hintText}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                        if (!isCorrect && onSwitchToChalkboard != null) {
                             OutlinedButton(
                                 onClick = onSwitchToChalkboard,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -322,8 +388,8 @@ fun GuidedClassInteractiveQaPanel(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (checkpointEvaluation.verdict != ClassAnswerVerdict.CORRECT) {
-                        OutlinedButton(
+                    if (!canAdvance) {
+                        Button(
                             onClick = onRetryCheckpoint,
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                             modifier = Modifier
@@ -333,24 +399,29 @@ fun GuidedClassInteractiveQaPanel(
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Reintentar", maxLines = 2, textAlign = TextAlign.Center)
+                            Text("Cambiar respuesta y reintentar", maxLines = 2, textAlign = TextAlign.Center)
                         }
-                    }
-                    Button(
-                        onClick = onContinueAfterCheckpoint,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                        modifier = Modifier
-                            .weight(1.2f, fill = true)
-                            .heightIn(min = 48.dp)
-                            .testTag("guided_qa_continue_btn")
-                    ) {
-                        Text(
-                            text = if (hasMoreCheckpointsInSection) "Siguiente pregunta" else "Continuar clase",
-                            maxLines = 2,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                    } else {
+                        Button(
+                            onClick = onContinueAfterCheckpoint,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1.2f, fill = true)
+                                .heightIn(min = 48.dp)
+                                .testTag("guided_qa_continue_btn")
+                        ) {
+                            Text(
+                                text = when {
+                                    hasMoreCheckpointsInSection -> "Siguiente pregunta"
+                                    isFinalClosingQuestion -> "Ver cierre final"
+                                    else -> "Continuar clase"
+                                },
+                                maxLines = 2,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
                 return@Column
@@ -626,28 +697,25 @@ fun GuidedClassInteractiveQaPanel(
                     }
                 }
 
-                // Escape Hatch (Skip / Cancel)
+                // Escape Hatch: only allow explicit "Saltar bloque" (no silently skipping individual questions)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(
-                        onClick = {
-                            if (mode == ClassInteractionMode.CHECKPOINT_QUESTION) {
-                                onContinueAfterCheckpoint()
-                            } else {
-                                onResumeAfterStudentQuestion()
-                            }
-                        },
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Text(
-                            if (mode == ClassInteractionMode.CHECKPOINT_QUESTION) {
-                                "Omitir pregunta y seguir"
-                            } else {
-                                "Volver a la clase"
-                            }
-                        )
+                    if (mode == ClassInteractionMode.CHECKPOINT_QUESTION && onSkipBlock != null) {
+                        TextButton(
+                            onClick = onSkipBlock,
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("guided_qa_skip_block_btn")
+                        ) {
+                            Text(if (isFinalClosingQuestion) "Saltar al resumen final" else "Saltar bloque")
+                        }
+                    } else if (mode == ClassInteractionMode.STUDENT_QUESTION) {
+                        TextButton(
+                            onClick = onResumeAfterStudentQuestion,
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Text("Volver a la clase")
+                        }
                     }
                 }
             }

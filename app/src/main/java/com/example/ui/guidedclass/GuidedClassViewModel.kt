@@ -9,6 +9,7 @@ import com.example.AppContainer
 import com.example.data.ai.GeminiRequestPriority
 import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptMasteryState
+import com.example.data.local.ErrorHistoryEntity
 import com.example.data.local.GuidedClassProgressEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.pdf.ConceptMapProgress
@@ -16,6 +17,7 @@ import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfIndexingWorkScheduler
 import com.example.model.AiPersonality
 import com.example.model.PdfStatus
+import com.example.model.SmartReviewScheduler
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +62,20 @@ data class GuidedClassUiState(
     val completedCheckpointsByStep: Map<Int, Set<Int>> = emptyMap(),
     val rewardedCheckpointSteps: Set<String> = emptySet(),
     val fishRewardNotice: String? = null,
-    val activeTutor: AiPersonality = AiPersonality.STRICT_DRILL
+    val activeTutor: AiPersonality = AiPersonality.STRICT_DRILL,
+    val awaitingPriorKnowledge: Boolean = false,
+    val priorKnowledgeQuestionText: String = "",
+    val priorKnowledgeLevel: PriorKnowledgeLevel? = null,
+    val openingIntroMessage: String = "",
+    val questionRetryCounts: Map<String, Int> = emptyMap(),
+    val isInFinalClosing: Boolean = false,
+    val isLoadingFinalClosing: Boolean = false,
+    val closingIntroMessage: String = "",
+    val closingSummaryPoints: List<String> = emptyList(),
+    val finalQuestions: List<GuidedClassCheckpointItem> = emptyList(),
+    val finalQuestionIndex: Int = 0,
+    val completedFinalQuestions: Set<Int> = emptySet(),
+    val farewellMessage: String = ""
 ) {
     val currentStep: GuidedClassStep?
         get() = activePlan?.steps?.getOrNull(currentStepIndex)
@@ -83,6 +98,22 @@ data class GuidedClassUiState(
             val done = completedCheckpointsByStep[currentStepIndex].orEmpty()
             return list.indices.firstOrNull { it !in done }
         }
+
+    val currentRetryAttemptCount: Int
+        get() {
+            val key = if (isInFinalClosing) {
+                "final_$finalQuestionIndex"
+            } else {
+                "${currentStepIndex}_$activeCheckpointQuestionIndex"
+            }
+            return questionRetryCounts[key] ?: 0
+        }
+
+    val activeFinalQuestion: GuidedClassCheckpointItem?
+        get() = finalQuestions.getOrNull(finalQuestionIndex)
+
+    val hasMoreFinalQuestions: Boolean
+        get() = finalQuestions.indices.any { it != finalQuestionIndex && it !in completedFinalQuestions }
 }
 
 class GuidedClassViewModel(
@@ -97,6 +128,7 @@ class GuidedClassViewModel(
     private val pdfVault = container.pdfVault
     private val network = container.networkMonitor
     private val progressStore = GuidedClassProgressStore(appContext)
+    private val phraseSelector = GuidedClassPhraseSelector()
 
     private val generator = GuidedClassGenerator(
         appContext = appContext,
@@ -104,7 +136,8 @@ class GuidedClassViewModel(
         pdfVault = pdfVault,
         aiService = container.aiService,
         progressStore = progressStore,
-        contextRetriever = container.contextRetriever
+        contextRetriever = container.contextRetriever,
+        phraseSelector = phraseSelector
     )
 
     private val voiceInput = GuidedClassVoiceInput(
@@ -171,6 +204,11 @@ class GuidedClassViewModel(
     private var prefetchJob: Job? = null
     private var mapWaitJob: Job? = null
     private var autoEntryConsumed = false
+    private var pendingLaunchTopic: GuidedClassTopicItem? = null
+    private var pendingLaunchPdfId: Long? = null
+    private var pendingResumeSaved: Boolean = true
+    private var pendingForceRegenerate: Boolean = false
+    private var pendingAllowFallbackWithoutMap: Boolean = false
 
     init {
         viewModelScope.launch {
@@ -247,7 +285,8 @@ class GuidedClassViewModel(
         pdfId: Long,
         resumeSaved: Boolean = true,
         forceRegenerate: Boolean = false,
-        allowFallbackWithoutMap: Boolean = false
+        allowFallbackWithoutMap: Boolean = false,
+        skipPriorKnowledgePrompt: Boolean = false
     ) {
         stopPlaybackAndAnimation()
         network.refresh()
@@ -259,6 +298,7 @@ class GuidedClassViewModel(
                         selectedTopic = topic,
                         showPdfPicker = false,
                         isLoading = false,
+                        awaitingPriorKnowledge = false,
                         missingConceptMapPrompt = null,
                         errorMessage = "No se encontró el archivo PDF seleccionado."
                     )
@@ -278,19 +318,92 @@ class GuidedClassViewModel(
                 _uiState.value.activeTutor
             }
 
+            // Ensure concept-map check happens before prior-knowledge question if needed
+            val existingConcepts = dao.getConceptsForPdfOnce(pdfId)
+            if (existingConcepts.isEmpty() && !allowFallbackWithoutMap) {
+                val pdfItem = topic.pdfs.firstOrNull { it.pdfId == pdfId } ?: GuidedClassPdfItem(
+                    pdfId = pdf.id,
+                    title = pdf.title,
+                    pageCount = pdf.pageCount,
+                    statusLabel = PdfStatus.fromId(pdf.status).label,
+                    isProcessed = true,
+                    savedProgress = savedStore,
+                    conceptMapCount = 0
+                )
+                _uiState.update {
+                    it.copy(
+                        selectedTopic = topic,
+                        showPdfPicker = false,
+                        isLoading = false,
+                        awaitingPriorKnowledge = false,
+                        missingConceptMapPrompt = MissingConceptMapPrompt(topic = topic, pdf = pdfItem),
+                        activeTutor = effectiveTutor
+                    )
+                }
+                return@launch
+            }
+
+            // Pregunta previa obligatoria al iniciar la clase (se guarda solo para esta sesión)
+            val needsPriorQuestion = !skipPriorKnowledgePrompt &&
+                (_uiState.value.priorKnowledgeLevel == null || pendingLaunchPdfId != pdfId)
+            if (needsPriorQuestion) {
+                pendingLaunchTopic = topic
+                pendingLaunchPdfId = pdfId
+                pendingResumeSaved = resumeSaved
+                pendingForceRegenerate = forceRegenerate
+                pendingAllowFallbackWithoutMap = allowFallbackWithoutMap
+                _uiState.update {
+                    it.copy(
+                        selectedTopic = topic,
+                        showPdfPicker = false,
+                        isLoading = false,
+                        isSectionLoading = false,
+                        errorMessage = null,
+                        errorPdf = null,
+                        missingConceptMapPrompt = null,
+                        activePlan = null,
+                        isClassCompleted = false,
+                        isInFinalClosing = false,
+                        isLoadingFinalClosing = false,
+                        coverageReport = null,
+                        interactionMode = ClassInteractionMode.NONE,
+                        checkpointEvaluation = null,
+                        studentQuestionReply = null,
+                        boardOverlay = null,
+                        activeTutor = effectiveTutor,
+                        awaitingPriorKnowledge = true,
+                        priorKnowledgeQuestionText = phraseSelector.preClassQuestion(effectiveTutor),
+                        priorKnowledgeLevel = null,
+                        openingIntroMessage = "",
+                        questionRetryCounts = emptyMap(),
+                        closingSummaryPoints = emptyList(),
+                        finalQuestions = emptyList(),
+                        completedFinalQuestions = emptySet(),
+                        finalQuestionIndex = 0,
+                        farewellMessage = ""
+                    )
+                }
+                return@launch
+            }
+
+            val chosenPriorKnowledge = _uiState.value.priorKnowledgeLevel ?: PriorKnowledgeLevel.SKIMMED
+
             _uiState.update {
                 it.copy(
                     selectedTopic = topic,
                     showPdfPicker = false,
+                    awaitingPriorKnowledge = false,
                     isLoading = true,
                     isSectionLoading = false,
-                    loadingMessage = "${effectiveTutor.characterName} está organizando los conceptos de \"${pdf.title}\"...",
+                    loadingMessage = "${effectiveTutor.characterName} está organizando los bloques de \"${pdf.title}\"...",
                     errorMessage = null,
                     errorPdf = null,
                     missingConceptMapPrompt = null,
                     generatingConceptMapPdfId = null,
                     activePlan = null,
                     isClassCompleted = false,
+                    isInFinalClosing = false,
+                    isLoadingFinalClosing = false,
                     coverageReport = null,
                     interactionMode = ClassInteractionMode.NONE,
                     checkpointEvaluation = null,
@@ -305,7 +418,8 @@ class GuidedClassViewModel(
                 topicName = topic.name,
                 pdf = pdf,
                 tutor = effectiveTutor,
-                allowRetrieverFallbackWithoutMap = allowFallbackWithoutMap
+                allowRetrieverFallbackWithoutMap = allowFallbackWithoutMap,
+                priorKnowledge = chosenPriorKnowledge
             )
 
             if (outlineResult.isFailure) {
@@ -385,6 +499,46 @@ class GuidedClassViewModel(
         }
     }
 
+    /**
+     * Guarda el nivel de conocimiento previo solo para la clase actual y arranca el primer bloque.
+     */
+    fun answerPriorKnowledge(level: PriorKnowledgeLevel) {
+        val topic = pendingLaunchTopic ?: _uiState.value.selectedTopic ?: return
+        val pdfId = pendingLaunchPdfId ?: return
+        val tutor = _uiState.value.activeTutor
+        val intro = phraseSelector.openingMessage(tutor, level)
+        _uiState.update {
+            it.copy(
+                awaitingPriorKnowledge = false,
+                priorKnowledgeLevel = level,
+                openingIntroMessage = intro
+            )
+        }
+        startClassForPdf(
+            topic = topic,
+            pdfId = pdfId,
+            resumeSaved = pendingResumeSaved,
+            forceRegenerate = pendingForceRegenerate,
+            allowFallbackWithoutMap = pendingAllowFallbackWithoutMap,
+            skipPriorKnowledgePrompt = true
+        )
+    }
+
+    fun dismissPriorKnowledgePrompt() {
+        val st = _uiState.value
+        _uiState.update {
+            it.copy(
+                awaitingPriorKnowledge = false,
+                priorKnowledgeLevel = null
+            )
+        }
+        if ((st.selectedTopic?.pdfs?.size ?: 0) > 1) {
+            openPdfPickerForCurrentTopic()
+        } else {
+            backToTopicList()
+        }
+    }
+
     fun generateConceptMapFirstForMissingPrompt() {
         val prompt = _uiState.value.missingConceptMapPrompt ?: return
         val pdfId = prompt.pdf.pdfId
@@ -455,6 +609,7 @@ class GuidedClassViewModel(
             return
         }
 
+        val pk = st.priorKnowledgeLevel ?: plan.priorKnowledgeLevel
         viewModelScope.launch {
             val cached = generator.isSectionCachedForTutor(
                 pdfId = plan.pdfId,
@@ -462,7 +617,8 @@ class GuidedClassViewModel(
                 startPage = bp.startPage,
                 endPage = bp.endPage,
                 tutor = newTutor,
-                fingerprint = plan.contentFingerprint
+                fingerprint = plan.contentFingerprint,
+                priorKnowledge = pk
             )
             if (cached || !isOnline.value) {
                 applyTutorSwitchPreservingProgress(newTutor, forceRegenerateCurrent = false)
@@ -534,8 +690,46 @@ class GuidedClassViewModel(
             openCheckpointQuestionForCurrentStep(questionIndex = pendingQIdx)
             return
         }
+        // Si está en una comprobación sin resolver, NO avanza hasta responder o agotar 2 reintentos
+        if (st.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION &&
+            st.checkpointEvaluation?.verdict != ClassAnswerVerdict.CORRECT &&
+            st.checkpointEvaluation?.isMaxRetriesReveal != true
+        ) {
+            return
+        }
 
-        // Local coverage update for the section just finished (no AI call)
+        advanceFromCurrentBlock(st, plan, step)
+    }
+
+    /**
+     * Control explícito del usuario: permite saltar el bloque actual en cualquier momento.
+     */
+    fun skipCurrentBlock() {
+        val st = _uiState.value
+        val plan = st.activePlan ?: return
+        val step = st.currentStep
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+        revealJob?.cancel()
+        checkpointWaitJob?.cancel()
+        _uiState.update {
+            it.copy(
+                interactionMode = ClassInteractionMode.NONE,
+                isPaused = false,
+                studentInputText = "",
+                checkpointEvaluation = null,
+                studentQuestionReply = null,
+                boardOverlay = null
+            )
+        }
+        advanceFromCurrentBlock(st, plan, step)
+    }
+
+    private fun advanceFromCurrentBlock(
+        st: GuidedClassUiState,
+        plan: GuidedClassPlan,
+        step: GuidedClassStep?
+    ) {
         val bp = plan.blueprints.getOrNull(st.currentStepIndex)
         val sectionCovered = if (step != null && bp != null) {
             GuidedClassGenerator.computeSectionCoveredConceptIds(step, bp.targetConcepts)
@@ -568,7 +762,7 @@ class GuidedClassViewModel(
                     val placeholderGapStep = GuidedClassStep(
                         index = gapIndex,
                         title = gapBlueprint.title,
-                        boardSummaryNote = "Págs. $gapMin–$gapMax",
+                        boardSummaryNote = "Fuente: ${plan.pdfTitle} • Págs. $gapMin–$gapMax",
                         sourcePage1Based = gapMin,
                         startPage1Based = gapMin,
                         endPage1Based = gapMax,
@@ -592,31 +786,89 @@ class GuidedClassViewModel(
                     return@launch
                 }
 
-                // Completed all sections with verified local coverage
-                val finalReport = buildLocalCoverageReport(expandedOrCurrentPlan = plan, allPdfConcepts = allPdfConcepts, coveredIds = updatedCovered)
-                stopPlaybackAndAnimation()
-                persistCurrentProgress(
-                    stepIndex = plan.steps.lastIndex,
-                    completed = true,
-                    coveredConceptIds = updatedCovered
-                )
-                _progressRefreshTick.value++
-                _uiState.update {
-                    it.copy(
-                        coveredConceptIds = updatedCovered,
-                        isClassCompleted = true,
-                        coverageReport = finalReport,
-                        isPaused = false,
-                        interactionMode = ClassInteractionMode.NONE,
-                        boardOverlay = null
-                    )
-                }
+                // Al acabar los bloques, pasamos a la fase de Cierre (4-5 puntos + 3 preguntas finales)
+                enterFinalClosingPhase(plan, updatedCovered)
             }
             return
         }
 
         _uiState.update { it.copy(coveredConceptIds = updatedCovered) }
         ensureSectionLoadedAndEnter(currentIdx + 1, autoSpeak = true)
+    }
+
+    private fun enterFinalClosingPhase(plan: GuidedClassPlan, coveredIds: Set<Long>) {
+        stopPlaybackAndAnimation()
+        val tutor = _uiState.value.activeTutor
+        val pk = _uiState.value.priorKnowledgeLevel ?: plan.priorKnowledgeLevel
+        _uiState.update {
+            it.copy(
+                coveredConceptIds = coveredIds,
+                isInFinalClosing = true,
+                isLoadingFinalClosing = true,
+                closingIntroMessage = phraseSelector.closingQuestionsIntro(tutor),
+                interactionMode = ClassInteractionMode.CHECKPOINT_QUESTION,
+                studentInputText = "",
+                checkpointEvaluation = null,
+                boardOverlay = null,
+                finalQuestionIndex = 0,
+                completedFinalQuestions = emptySet()
+            )
+        }
+        viewModelScope.launch {
+            val closing = generator.generateClosingSummaryAndFinalQuestions(
+                plan = plan,
+                tutor = tutor,
+                profanityIntensity = preferences.value.profanityIntensity,
+                priorKnowledge = pk,
+                isOnline = isOnline.value
+            )
+            _uiState.update {
+                it.copy(
+                    isLoadingFinalClosing = false,
+                    closingSummaryPoints = closing.summaryPoints,
+                    finalQuestions = closing.finalQuestions,
+                    finalQuestionIndex = 0,
+                    completedFinalQuestions = emptySet()
+                )
+            }
+        }
+    }
+
+    fun finishClassFromClosing() {
+        val st = _uiState.value
+        val plan = st.activePlan ?: return
+        stopPlaybackAndAnimation()
+        viewModelScope.launch {
+            val allPdfConcepts = if (plan.usedConceptMap) {
+                dao.getConceptsForPdfOnce(plan.pdfId)
+            } else {
+                emptyList()
+            }
+            val finalReport = buildLocalCoverageReport(
+                expandedOrCurrentPlan = plan,
+                allPdfConcepts = allPdfConcepts,
+                coveredIds = st.coveredConceptIds
+            )
+            persistCurrentProgress(
+                stepIndex = plan.steps.lastIndex,
+                completed = true,
+                coveredConceptIds = st.coveredConceptIds
+            )
+            _progressRefreshTick.value++
+            _uiState.update {
+                it.copy(
+                    isInFinalClosing = false,
+                    isLoadingFinalClosing = false,
+                    isClassCompleted = true,
+                    coverageReport = finalReport,
+                    farewellMessage = phraseSelector.farewell(it.activeTutor),
+                    isPaused = false,
+                    interactionMode = ClassInteractionMode.NONE,
+                    checkpointEvaluation = null,
+                    boardOverlay = null
+                )
+            }
+        }
     }
 
     fun previousStep() {
@@ -664,9 +916,12 @@ class GuidedClassViewModel(
 
     fun restartFromBeginning() {
         val plan = _uiState.value.activePlan ?: return
+        val topic = _uiState.value.selectedTopic ?: return
         _uiState.update {
             it.copy(
                 isClassCompleted = false,
+                isInFinalClosing = false,
+                isLoadingFinalClosing = false,
                 coverageReport = null,
                 coveredConceptIds = emptySet(),
                 isPaused = false,
@@ -674,11 +929,18 @@ class GuidedClassViewModel(
                 checkpointEvaluation = null,
                 studentQuestionReply = null,
                 boardOverlay = null,
-                completedCheckpointsByStep = emptyMap()
+                completedCheckpointsByStep = emptyMap(),
+                questionRetryCounts = emptyMap(),
+                closingSummaryPoints = emptyList(),
+                finalQuestions = emptyList(),
+                finalQuestionIndex = 0,
+                completedFinalQuestions = emptySet(),
+                farewellMessage = "",
+                priorKnowledgeLevel = null
             )
         }
         persistCurrentProgress(0, completed = false, coveredConceptIds = emptySet())
-        ensureSectionLoadedAndEnter(0, autoSpeak = true)
+        startClassForPdf(topic, plan.pdfId, resumeSaved = false, skipPriorKnowledgePrompt = false)
     }
 
     fun openCheckpointQuestionForCurrentStep(questionIndex: Int? = null) {
@@ -796,11 +1058,36 @@ class GuidedClassViewModel(
             val currentTutor = _uiState.value.activeTutor
             when (st.interactionMode) {
                 ClassInteractionMode.CHECKPOINT_QUESTION -> {
-                    val checkpoints = step.effectiveCheckpoints()
-                    val qIdx = st.activeCheckpointQuestionIndex.coerceIn(0, (checkpoints.size - 1).coerceAtLeast(0))
-                    val qItem = checkpoints.getOrNull(qIdx)
-                    val qText = qItem?.question ?: step.checkpointQuestion
-                    val qHint = qItem?.expectedAnswerHint ?: step.expectedAnswerHint
+                    val isFinal = st.isInFinalClosing
+                    val qItem: GuidedClassCheckpointItem?
+                    val qIdx: Int
+                    val qText: String
+                    val qHint: String
+                    val retryKey: String
+                    val sourceCitation: String
+
+                    if (isFinal) {
+                        qIdx = st.finalQuestionIndex.coerceIn(0, (st.finalQuestions.size - 1).coerceAtLeast(0))
+                        qItem = st.finalQuestions.getOrNull(qIdx)
+                        qText = qItem?.question.orEmpty()
+                        qHint = qItem?.expectedAnswerHint.orEmpty()
+                        retryKey = "final_$qIdx"
+                        sourceCitation = qItem?.sourceCitation.orEmpty()
+                            .ifBlank { "${plan.pdfTitle} • Págs. 1–${plan.totalPages}" }
+                    } else {
+                        val checkpoints = step.effectiveCheckpoints()
+                        qIdx = st.activeCheckpointQuestionIndex.coerceIn(0, (checkpoints.size - 1).coerceAtLeast(0))
+                        qItem = checkpoints.getOrNull(qIdx)
+                        qText = qItem?.question ?: step.checkpointQuestion
+                        qHint = qItem?.expectedAnswerHint ?: step.expectedAnswerHint
+                        retryKey = "${step.index}_$qIdx"
+                        sourceCitation = qItem?.sourceCitation.orEmpty()
+                            .ifBlank { step.boardSummaryNote.removePrefix("Fuente:").trim() }
+                            .ifBlank { "${plan.pdfTitle} • Págs. ${step.startPage1Based}–${step.endPage1Based}" }
+                    }
+
+                    val priorFailCount = st.questionRetryCounts[retryKey] ?: 0
+                    val pk = st.priorKnowledgeLevel ?: plan.priorKnowledgeLevel
 
                     val eval = generator.evaluateClassCheckpointAnswer(
                         pdfId = plan.pdfId,
@@ -812,56 +1099,107 @@ class GuidedClassViewModel(
                         studentAnswer = clean,
                         tutor = currentTutor,
                         profanityIntensity = profanity,
-                        isOnline = isOnline.value
+                        isOnline = isOnline.value,
+                        retryAttempt = priorFailCount,
+                        priorKnowledge = pk,
+                        questionAlternateExample = qItem?.alternateExample.orEmpty(),
+                        questionHintText = qItem?.hintText.orEmpty(),
+                        sourceCitation = sourceCitation
                     )
 
                     val isCorrect = eval.verdict == ClassAnswerVerdict.CORRECT
-                    // Update masteryState ONLY on real student answer
-                    val targetMastery = when (eval.verdict) {
-                        ClassAnswerVerdict.CORRECT -> ConceptMasteryState.MASTERED
-                        ClassAnswerVerdict.PARTIAL -> ConceptMasteryState.SEEN
-                        ClassAnswerVerdict.INCORRECT -> ConceptMasteryState.WEAK
-                    }
+                    val isQuestionResolved = isCorrect || eval.isMaxRetriesReveal
+
+                    // Registrar acierto/fallo en el sistema de repaso espaciado existente
                     runCatching {
                         val pdfConcepts = dao.getConceptsForPdfOnce(plan.pdfId)
                         val keyConceptHint = qItem?.conceptNames?.joinToString(" ").orEmpty().ifBlank { step.title }
                         val matchedIds = PdfContextRetriever.findMatchingConceptIds(
                             concepts = pdfConcepts,
                             keyConcept = keyConceptHint,
-                            sourceHint = step.boardSummaryNote,
+                            sourceHint = sourceCitation,
                             questionText = qText,
                             fallbackPage = step.sourcePage1Based
                         )
+                        val conceptsById = pdfConcepts.associateBy { it.id }
                         val nowMs = System.currentTimeMillis()
                         matchedIds.forEach { conceptId ->
-                            dao.updateConceptMastery(conceptId, targetMastery.id, nowMs)
+                            val existing = conceptsById[conceptId]
+                            if (existing != null) {
+                                val schedule = SmartReviewScheduler.computeNextSchedule(
+                                    currentIntervalDays = existing.intervalDays,
+                                    isCorrect = isCorrect,
+                                    nowMillis = nowMs
+                                )
+                                dao.updateConceptSpacedReview(
+                                    conceptId = conceptId,
+                                    masteryState = schedule.nextMasteryState.id,
+                                    intervalDays = schedule.nextIntervalDays,
+                                    nextReviewAt = schedule.nextReviewAtMillis,
+                                    reviewedAt = nowMs
+                                )
+                            } else {
+                                val fallbackMastery = if (isCorrect) ConceptMasteryState.MASTERED else ConceptMasteryState.WEAK
+                                dao.updateConceptMastery(conceptId, fallbackMastery.id, nowMs)
+                            }
+                        }
+                        if (!isCorrect) {
+                            dao.recordTopicAttempt(plan.topicId, 1)
+                            dao.insertErrorHistory(
+                                ErrorHistoryEntity(
+                                    topicId = plan.topicId,
+                                    topicName = plan.topicName,
+                                    pdfId = plan.pdfId,
+                                    questionId = null,
+                                    questionText = "[$sourceCitation] $qText",
+                                    userAnswer = clean,
+                                    whatIsWrong = eval.boardCorrectionTitle.ifBlank { "Fallo en pregunta de clase" },
+                                    whyIsWrong = eval.spokenFeedback,
+                                    howToFix = eval.revealedAnswerText.ifBlank { qHint.ifBlank { eval.alternateExample } },
+                                    followUpQuestion = qText,
+                                    personalityUsed = currentTutor.id
+                                )
+                            )
+                        } else {
+                            dao.recordTopicAttempt(plan.topicId, 0)
                         }
                     }
 
-                    val existingDone = st.completedCheckpointsByStep[step.index].orEmpty()
-                    val nextCompletedMap = if (isCorrect) {
+                    val nextRetryCounts = if (!isCorrect) {
+                        st.questionRetryCounts + (retryKey to (priorFailCount + 1))
+                    } else {
+                        st.questionRetryCounts
+                    }
+
+                    val nextCompletedMap = if (!isFinal && isQuestionResolved) {
+                        val existingDone = st.completedCheckpointsByStep[step.index].orEmpty()
                         st.completedCheckpointsByStep + (step.index to (existingDone + qIdx))
                     } else {
                         st.completedCheckpointsByStep
                     }
+                    val nextCompletedFinal = if (isFinal && isQuestionResolved) {
+                        st.completedFinalQuestions + qIdx
+                    } else {
+                        st.completedFinalQuestions
+                    }
 
-                    val rewardKey = "${step.index}_$qIdx"
                     var rewardNotice: String? = null
                     var nextRewarded = st.rewardedCheckpointSteps
-                    if (isCorrect && rewardKey !in st.rewardedCheckpointSteps) {
+                    if (isCorrect && retryKey !in st.rewardedCheckpointSteps) {
                         val updatedBalance = runCatching { container.preferences.addFish(1) }.getOrNull()
                         if (updatedBalance != null && updatedBalance > 0) {
-                            nextRewarded = st.rewardedCheckpointSteps + rewardKey
+                            nextRewarded = st.rewardedCheckpointSteps + retryKey
                             rewardNotice = "¡Bien contestado! +1 🐟 para Pingüinito (Total: $updatedBalance)"
                         }
                     }
 
-                    val overlay = if (!isCorrect) {
+                    val overlay = if (!isCorrect && !isFinal) {
                         ClassBoardOverlay(
                             isCorrection = true,
-                            title = eval.boardCorrectionTitle.ifBlank { "Aclaración en el pizarrón" },
-                            summaryText = eval.boardCorrectionSummary,
-                            exampleText = eval.remedialExample,
+                            title = eval.boardCorrectionTitle.ifBlank { "Otro ejemplo ($sourceCitation)" },
+                            summaryText = eval.revealedAnswerText.ifBlank { eval.boardCorrectionSummary },
+                            exampleText = eval.alternateExample.ifBlank { eval.remedialExample },
+                            points = if (eval.hintText.isNotBlank()) listOf("Pista: ${eval.hintText}") else emptyList(),
                             diagramType = eval.remedialDiagramType,
                             diagramTitle = eval.remedialDiagramTitle,
                             diagramNodes = eval.remedialDiagramNodes,
@@ -875,12 +1213,16 @@ class GuidedClassViewModel(
                             isEvaluatingInteraction = false,
                             checkpointEvaluation = eval,
                             boardOverlay = overlay,
+                            questionRetryCounts = nextRetryCounts,
                             completedCheckpointsByStep = nextCompletedMap,
+                            completedFinalQuestions = nextCompletedFinal,
                             rewardedCheckpointSteps = nextRewarded,
                             fishRewardNotice = rewardNotice ?: it.fishRewardNotice
                         )
                     }
-                    persistCurrentProgress(step.index, completed = false, coveredConceptIds = _uiState.value.coveredConceptIds)
+                    if (!isFinal) {
+                        persistCurrentProgress(step.index, completed = false, coveredConceptIds = _uiState.value.coveredConceptIds)
+                    }
                 }
 
                 ClassInteractionMode.STUDENT_QUESTION -> {
@@ -922,14 +1264,27 @@ class GuidedClassViewModel(
         }
     }
 
+    /**
+     * Permite cambiar la respuesta y reintentar la misma pregunta (conservando el conteo de reintentos y el ejemplo alterno en pizarrón).
+     */
     fun retryCheckpointAnswer() {
         voiceInput.stopAll()
         voiceInput.clearTranscript()
         _uiState.update {
             it.copy(
-                studentInputText = "",
-                checkpointEvaluation = null,
-                boardOverlay = null
+                checkpointEvaluation = null
+            )
+        }
+    }
+
+    fun dismissCheckpointToChalkboard() {
+        voiceInput.stopAll()
+        voiceInput.clearTranscript()
+        _uiState.update {
+            it.copy(
+                interactionMode = ClassInteractionMode.NONE,
+                isPaused = true,
+                checkpointEvaluation = null
             )
         }
     }
@@ -938,8 +1293,32 @@ class GuidedClassViewModel(
         val st = _uiState.value
         val plan = st.activePlan ?: return
         val step = st.currentStep ?: return
+        val eval = st.checkpointEvaluation
+        // La clase NO avanza hasta responder correctamente o agotar 2 reintentos
+        val canAdvance = eval != null && (eval.verdict == ClassAnswerVerdict.CORRECT || eval.isMaxRetriesReveal)
+        if (!canAdvance) return
+
         voiceInput.stopAll()
         voiceInput.clearTranscript()
+
+        if (st.isInFinalClosing) {
+            val updatedDoneFinal = st.completedFinalQuestions + st.finalQuestionIndex
+            val nextFinalIdx = st.finalQuestions.indices.firstOrNull { it !in updatedDoneFinal }
+            if (nextFinalIdx != null) {
+                _uiState.update {
+                    it.copy(
+                        completedFinalQuestions = updatedDoneFinal,
+                        finalQuestionIndex = nextFinalIdx,
+                        checkpointEvaluation = null,
+                        studentInputText = ""
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(completedFinalQuestions = updatedDoneFinal) }
+                finishClassFromClosing()
+            }
+            return
+        }
 
         val existingDone = st.completedCheckpointsByStep[step.index].orEmpty()
         val updatedDone = existingDone + st.activeCheckpointQuestionIndex
@@ -971,7 +1350,11 @@ class GuidedClassViewModel(
                 completedCheckpointsByStep = updatedMap
             )
         }
-        nextStep()
+        advanceFromCurrentBlock(
+            st.copy(completedCheckpointsByStep = updatedMap, interactionMode = ClassInteractionMode.NONE),
+            plan,
+            step
+        )
     }
 
     fun resumeClassAfterStudentQuestion() {
@@ -1016,10 +1399,12 @@ class GuidedClassViewModel(
         val bp = plan.blueprints.getOrNull(clamped)
         val currentStep = plan.steps[clamped]
         val tutor = overrideTutor ?: st.activeTutor
+        val pk = st.priorKnowledgeLevel ?: plan.priorKnowledgeLevel
+        val expectedLoadedId = "${tutor.id}_pk${pk.id}"
 
         sectionLoadJob?.cancel()
 
-        if (!forceRegenerate && currentStep.isSectionLoaded && currentStep.loadedTutorId == tutor.id) {
+        if (!forceRegenerate && currentStep.isSectionLoaded && currentStep.loadedTutorId == expectedLoadedId) {
             enterStep(clamped, autoSpeak = autoSpeak)
             prefetchNextSections(clamped, tutor)
             return
@@ -1039,7 +1424,7 @@ class GuidedClassViewModel(
             it.copy(
                 currentStepIndex = clamped,
                 isSectionLoading = true,
-                loadingMessage = "Prof. ${tutor.characterName} está preparando la sección ${clamped + 1}/${plan.steps.size} (Págs. ${bp.startPage}–${bp.endPage})...",
+                loadingMessage = "Prof. ${tutor.characterName} está preparando el bloque ${clamped + 1}/${plan.steps.size} (Págs. ${bp.startPage}–${bp.endPage})...",
                 interactionMode = ClassInteractionMode.NONE,
                 checkpointEvaluation = null,
                 studentQuestionReply = null,
@@ -1062,7 +1447,8 @@ class GuidedClassViewModel(
                 isOnline = isOnline.value,
                 priority = GeminiRequestPriority.INTERACTIVE,
                 previousConceptNames = prevConcepts,
-                forceRegenerate = forceRegenerate
+                forceRegenerate = forceRegenerate,
+                priorKnowledge = pk
             )
 
             if (result.isSuccess) {
@@ -1108,7 +1494,9 @@ class GuidedClassViewModel(
                 if (st.activeTutor != tutor) break
                 if (nextIdx !in plan.steps.indices) break
                 val existingStep = plan.steps[nextIdx]
-                if (existingStep.isSectionLoaded && existingStep.loadedTutorId == tutor.id) continue
+                val pk = st.priorKnowledgeLevel ?: plan.priorKnowledgeLevel
+                val expectedLoadedId = "${tutor.id}_pk${pk.id}"
+                if (existingStep.isSectionLoaded && existingStep.loadedTutorId == expectedLoadedId) continue
                 val bp = plan.blueprints.getOrNull(nextIdx) ?: continue
 
                 val prevConcepts = plan.steps.getOrNull(nextIdx - 1)?.conceptExplanations?.map { it.conceptName }.orEmpty()
@@ -1120,7 +1508,8 @@ class GuidedClassViewModel(
                     isOnline = isOnline.value,
                     priority = GeminiRequestPriority.BACKGROUND,
                     previousConceptNames = prevConcepts,
-                    forceRegenerate = false
+                    forceRegenerate = false,
+                    priorKnowledge = pk
                 )
                 if (res.isSuccess) {
                     val loaded = res.getOrThrow()

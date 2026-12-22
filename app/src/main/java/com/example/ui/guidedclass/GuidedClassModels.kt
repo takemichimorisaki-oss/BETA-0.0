@@ -4,9 +4,9 @@ import com.example.data.local.ConceptEntity
 import com.example.model.AiPersonality
 
 fun AiPersonality.guidedClassStylePhrase(): String = when (this) {
-    AiPersonality.STRICT_DRILL -> "Exigente, directo y con rigor paso a paso"
-    AiPersonality.CALM_MENTOR -> "Cercana, paciente y muy clara con ejemplos"
-    AiPersonality.OPTIMISTIC_COACH -> "Calmado, motivador y con analogías distintas"
+    AiPersonality.STRICT_DRILL -> "Catedrático implacable: formal, directo y exigente"
+    AiPersonality.CALM_MENTOR -> "Paciente: analogías cotidianas y pistas para guiarte"
+    AiPersonality.OPTIMISTIC_COACH -> "El de los trucos: mnemotecnias, humor ligero y casos"
 }
 
 enum class GuidedClassDiagramType(val id: String) {
@@ -45,7 +45,16 @@ data class GuidedClassConceptDetail(
 data class GuidedClassCheckpointItem(
     val question: String,
     val expectedAnswerHint: String,
-    val conceptNames: List<String> = emptyList()
+    val conceptNames: List<String> = emptyList(),
+    val sourceCitation: String = "",
+    val alternateExample: String = "",
+    val hintText: String = ""
+)
+
+data class ClosingClassSummary(
+    val summaryPoints: List<String>,
+    val finalQuestions: List<GuidedClassCheckpointItem>,
+    val generatedWithAi: Boolean = false
 )
 
 data class GuidedClassSectionBlueprint(
@@ -109,7 +118,8 @@ data class GuidedClassStep(
             return listOf(
                 GuidedClassCheckpointItem(
                     question = checkpointQuestion,
-                    expectedAnswerHint = expectedAnswerHint
+                    expectedAnswerHint = expectedAnswerHint,
+                    sourceCitation = boardSummaryNote.removePrefix("Fuente:").trim()
                 )
             )
         }
@@ -130,7 +140,8 @@ data class GuidedClassPlan(
     val blueprints: List<GuidedClassSectionBlueprint> = emptyList(),
     val totalConceptCount: Int = 0,
     val usedConceptMap: Boolean = false,
-    val contentFingerprint: String = ""
+    val contentFingerprint: String = "",
+    val priorKnowledgeLevel: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
 )
 
 data class GuidedClassSavedProgress(
@@ -211,7 +222,11 @@ data class GuidedClassAnswerEvaluation(
     val remedialTableHeaders: Pair<String, String> = "Tu respuesta" to "Según el PDF",
     val remedialTableRows: List<GuidedClassTableRow> = emptyList(),
     val usedOfflineFallback: Boolean = false,
-    val noticeBanner: String? = null
+    val noticeBanner: String? = null,
+    val alternateExample: String = "",
+    val hintText: String = "",
+    val revealedAnswerText: String = "",
+    val isMaxRetriesReveal: Boolean = false
 )
 
 data class GuidedClassStudentQuestionReply(

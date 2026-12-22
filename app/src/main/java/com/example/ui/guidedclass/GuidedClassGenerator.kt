@@ -47,8 +47,9 @@ private const val TAG = "GuidedClassGenerator"
 private const val PRIMARY_CLASS_TIMEOUT_MS = 42_000L
 private const val FALLBACK_CLASS_TIMEOUT_MS = 50_000L
 private const val MAX_JSON_RETRIES = 2
-private const val MAX_CONCEPTS_PER_SECTION = 5
-private const val MAX_PAGES_PER_SECTION = 3
+private const val MAX_CONCEPTS_PER_SECTION = 8
+private const val MAX_PAGES_PER_SECTION = 5
+private const val MAX_QUESTION_RETRIES = 2
 
 class GuidedClassGenerator(
     private val appContext: Context,
@@ -56,7 +57,8 @@ class GuidedClassGenerator(
     private val pdfVault: PdfVaultManager,
     private val aiService: SenseiAiService,
     private val progressStore: GuidedClassProgressStore,
-    private val contextRetriever: PdfContextRetriever = PdfContextRetriever(dao)
+    private val contextRetriever: PdfContextRetriever = PdfContextRetriever(dao),
+    private val phraseSelector: GuidedClassPhraseSelector = GuidedClassPhraseSelector()
 ) {
 
     // Compact JSON schema to maximize tokens available for full conceptual explanations
@@ -121,12 +123,38 @@ class GuidedClassGenerator(
                 "qs" to Schema.array(
                     items = Schema.obj(
                         properties = mapOf(
-                            "q" to Schema.string("Pregunta de comprobación exigente basada solo en esta sección"),
+                            "q" to Schema.string("Pregunta corta de atención basada SOLO en lo recién explicado en este bloque"),
                             "ans" to Schema.string("Respuesta modelo exacta según el PDF"),
+                            "cite" to Schema.string("Cita exacta de documento y página, ej. 'Manual • Pág. 12'"),
+                            "altEx" to Schema.string("Segundo ejemplo DISTINTO basado en el PDF para re-explicar si el alumno falla"),
+                            "hint" to Schema.string("Pista breve para guiar sin regalar la respuesta"),
                             "cNames" to Schema.array(Schema.string(), "Conceptos evaluados por esta pregunta")
                         )
                     ),
-                    description = "Entre 2 y 3 preguntas de comprobación al cierre de la sección"
+                    description = "2 o 3 preguntas cortas de atención según el nivel previo del estudiante"
+                )
+            )
+        )
+    }
+
+    private val closingSummarySchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "summaryPoints" to Schema.array(
+                    Schema.string(),
+                    "De 4 a 5 puntos clave que resumen toda la clase, cada uno con cita de documento y página"
+                ),
+                "finalQuestions" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "q" to Schema.string("Pregunta final integradora basada solo en los documentos de la clase"),
+                            "ans" to Schema.string("Respuesta modelo exacta según el PDF"),
+                            "cite" to Schema.string("Documento y página exacta"),
+                            "altEx" to Schema.string("Otro ejemplo distinto para re-explicar si el estudiante falla"),
+                            "hint" to Schema.string("Pista breve sin revelar la respuesta")
+                        )
+                    ),
+                    description = "Exactamente 3 preguntas finales sobre toda la clase"
                 )
             )
         )
@@ -136,10 +164,11 @@ class GuidedClassGenerator(
         Schema.obj(
             properties = mapOf(
                 "verdict" to Schema.enumeration(listOf("CORRECT", "PARTIAL", "INCORRECT")),
-                "spokenFeedback" to Schema.string("Reacción inmediata del docente en español para decir en voz alta y texto: si acierta, felicita con tu estilo; si es parcial o incorrecta, corrige con claridad y rigor"),
+                "spokenFeedback" to Schema.string("Reacción breve del docente en su personalidad (sin humillar jamás)"),
                 "boardCorrectionTitle" to Schema.string("Título corto para el pizarrón si hay que aclarar o corregir (cadena vacía si verdict=CORRECT)"),
-                "boardCorrectionSummary" to Schema.string("Explicación breve y precisa basada en el PDF para mostrar en el pizarrón"),
-                "remedialExample" to Schema.string("Ejemplo o analogía concreta del PDF que aclara la duda o error"),
+                "boardCorrectionSummary" to Schema.string("Explicación breve y precisa basada en el PDF"),
+                "remedialExample" to Schema.string("Ejemplo DISTINTO al de la explicación original para re-explicar si el estudiante falló"),
+                "guidingHint" to Schema.string("Pista breve para orientar al estudiante antes de mostrar la respuesta definitiva (especialmente cálida para Sofi)"),
                 "remedialDiagramType" to Schema.enumeration(listOf("NONE", "FLOW_STEPS", "CONCEPT_CARDS", "COMPARISON_TABLE")),
                 "remedialDiagramTitle" to Schema.string("Título breve del esquema aclaratorio"),
                 "remedialDiagramNodes" to Schema.array(
@@ -198,31 +227,32 @@ class GuidedClassGenerator(
         tutor: AiPersonality,
         profanityIntensity: Int,
         surfaceLabel: String,
-        isLecturePlan: Boolean
+        isLecturePlan: Boolean,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
     ): Content {
         val baseCommonDocentLayer = buildString {
             append(
                 "CAPA 1 — ESTÁNDAR DOCENTE COMÚN (OBLIGATORIO): " +
-                    "Actúas como catedrático universitario de alto nivel con rigor científico absoluto en español. " +
-                    "Fidelidad total al PDF: utiliza ÚNICAMENTE el contenido de los documentos entregados (texto y/o páginas visuales), " +
-                    "citando la página exacta y sin inventar datos, fórmulas, cifras ni definiciones externas; si algo no aparece en el material, dilo explícitamente. " +
-                    "Progresión didáctica obligatoria: explica de forma completa y profunda de lo simple a lo complejo, con definiciones exactas, " +
-                    "por qué importa cada concepto, su relación con lo anterior, cifras literales, error común y ejemplos clínicos del PDF."
+                    "Actúas como catedrático universitario de alto nivel en español. " +
+                    "Fidelidad total al PDF: utiliza ÚNICAMENTE el contenido de los documentos entregados, " +
+                    "citando siempre documento y página exacta; NUNCA inventes datos, fórmulas, cifras ni definiciones externas. " +
+                    "Si algo no aparece en el material, dilo explícitamente. JAMÁS humilles ni insultes al estudiante."
             )
             if (isLecturePlan) {
                 append(
-                    " Estás impartiendo una sección puntual de 1 a 3 páginas para preparación de examen: NO resumas superficialmente ni omitas conceptos asignados; " +
-                        "cubre cada concepto asignado dentro de `concepts` y redacta `lecture` como una clase magistral clara, completa y comprensible."
+                    " Estás impartiendo un bloque de hasta 5 páginas: cubre cada concepto asignado dentro de `concepts`, " +
+                        "redacta `lecture` adaptada al nivel previo del estudiante y genera preguntas cortas de atención " +
+                        "EXCLUSIVAMENTE sobre lo recién explicado en este bloque (no sobre todo el documento)."
                 )
             }
         }
-        val personalityLayer = aiService.buildPersonalityPersonaText(
-            personality = tutor,
-            profanityIntensity = profanityIntensity,
-            surfaceLabel = surfaceLabel
+        val classPersonaLayer = phraseSelector.personaInstructionForClass(
+            tutor = tutor,
+            priorKnowledge = priorKnowledge,
+            profanityIntensity = profanityIntensity
         )
         return content {
-            text("$baseCommonDocentLayer\n\nCAPA 2 — PERSONALIDAD DEL TUTOR:\n$personalityLayer")
+            text("$baseCommonDocentLayer\n\nCAPA 2 — PERSONALIDAD Y NIVEL:\n$classPersonaLayer")
         }
     }
 
@@ -230,14 +260,16 @@ class GuidedClassGenerator(
         modelName: String,
         level: ThinkingLevel,
         tutor: AiPersonality,
-        profanityIntensity: Int
+        profanityIntensity: Int,
+        priorKnowledge: PriorKnowledgeLevel
     ): GenerativeModel {
         ensureFirebaseReady()
         val sysInstruction = buildTwoLayerTutorInstruction(
             tutor = tutor,
             profanityIntensity = profanityIntensity,
             surfaceLabel = "clase guiada en pizarrón con cobertura total",
-            isLecturePlan = true
+            isLecturePlan = true,
+            priorKnowledge = priorKnowledge
         )
         return Firebase.ai.generativeModel(
             modelName = modelName,
@@ -258,14 +290,16 @@ class GuidedClassGenerator(
         level: ThinkingLevel,
         schema: Schema,
         tutor: AiPersonality,
-        profanityIntensity: Int
+        profanityIntensity: Int,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
     ): GenerativeModel {
         ensureFirebaseReady()
         val sysInstruction = buildTwoLayerTutorInstruction(
             tutor = tutor,
             profanityIntensity = profanityIntensity,
             surfaceLabel = "preguntas y respuestas en clase guiada",
-            isLecturePlan = false
+            isLecturePlan = false,
+            priorKnowledge = priorKnowledge
         )
         return Firebase.ai.generativeModel(
             modelName = modelName,
@@ -290,7 +324,8 @@ class GuidedClassGenerator(
         topicName: String,
         pdf: PdfDocumentEntity,
         tutor: AiPersonality,
-        allowRetrieverFallbackWithoutMap: Boolean
+        allowRetrieverFallbackWithoutMap: Boolean,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
     ): Result<GuidedClassPlan> = withContext(Dispatchers.IO) {
         try {
             val dbChunks = dao.getChunksForPdfOnce(pdf.id)
@@ -331,7 +366,8 @@ class GuidedClassGenerator(
             }
 
             val fingerprint = buildContentFingerprint(pdf, workingChunks, pdfConcepts)
-            val cachedByKey = dao.getCachedGuidedClassSectionsForTutor(pdf.id, tutor.id)
+            val cachePrefix = "${tutor.id}_pk${priorKnowledge.id}"
+            val cachedByKey = dao.getCachedGuidedClassSectionsForTutor(pdf.id, cachePrefix)
                 .associateBy { "${it.sectionIndex}_${it.startPage}_${it.endPage}_${it.contentFingerprint}" }
 
             val placeholderOrCachedSteps = blueprints.map { bp ->
@@ -346,7 +382,7 @@ class GuidedClassGenerator(
                         targetConceptIds = bp.targetConcepts.map { it.id },
                         isGapFillSection = bp.isGapFill,
                         isSectionLoaded = true,
-                        loadedTutorId = tutor.id
+                        loadedTutorId = cachePrefix
                     )
                 } else {
                     buildUnloadedPlaceholderStep(bp, pdf, tutor)
@@ -354,7 +390,7 @@ class GuidedClassGenerator(
             }
 
             val warningBanner = if (!usedConceptMap) {
-                "Modo respaldo sin mapa de conceptos: usando ventanas de 1–3 páginas con PdfContextRetriever. Genera el mapa en Biblioteca para cobertura garantizada por concepto."
+                "Modo respaldo sin mapa de conceptos: usando bloques de hasta 5 páginas con PdfContextRetriever. Genera el mapa en Biblioteca para cobertura garantizada por concepto."
             } else {
                 null
             }
@@ -367,13 +403,14 @@ class GuidedClassGenerator(
                     pdfTitle = pdf.title,
                     totalPages = pdf.pageCount.coerceAtLeast(1),
                     steps = placeholderOrCachedSteps,
-                    generatedWithAi = placeholderOrCachedSteps.any { it.isSectionLoaded && it.loadedTutorId == tutor.id },
+                    generatedWithAi = placeholderOrCachedSteps.any { it.isSectionLoaded && it.loadedTutorId == cachePrefix },
                     warningBanner = warningBanner,
                     instructor = tutor,
                     blueprints = blueprints,
                     totalConceptCount = pdfConcepts.size,
                     usedConceptMap = usedConceptMap,
-                    contentFingerprint = fingerprint
+                    contentFingerprint = fingerprint,
+                    priorKnowledgeLevel = priorKnowledge
                 )
             )
         } catch (e: CancellationException) {
@@ -392,13 +429,15 @@ class GuidedClassGenerator(
         startPage: Int,
         endPage: Int,
         tutor: AiPersonality,
-        fingerprint: String
+        fingerprint: String,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
     ): Boolean = withContext(Dispatchers.IO) {
         if (fingerprint.isBlank()) return@withContext false
+        val cacheKey = "${tutor.id}_pk${priorKnowledge.id}"
         dao.getCachedGuidedClassSection(
             pdfId = pdfId,
             sectionIndex = sectionIndex,
-            tutorId = tutor.id,
+            tutorId = cacheKey,
             startPage = startPage,
             endPage = endPage,
             fingerprint = fingerprint
@@ -406,7 +445,7 @@ class GuidedClassGenerator(
     }
 
     /**
-     * Loads a section from cache (0 quota) or generates ONLY this single section via Bloque 0 queue.
+     * Loads a section from cache (0 quota) or generates ONLY this single 5-page block via Bloque 0 queue.
      */
     suspend fun loadOrGenerateSection(
         plan: GuidedClassPlan,
@@ -416,7 +455,8 @@ class GuidedClassGenerator(
         isOnline: Boolean,
         priority: GeminiRequestPriority,
         previousConceptNames: List<String> = emptyList(),
-        forceRegenerate: Boolean = false
+        forceRegenerate: Boolean = false,
+        priorKnowledge: PriorKnowledgeLevel = plan.priorKnowledgeLevel
     ): Result<GuidedClassStep> = withContext(Dispatchers.IO) {
         try {
             val pdf = dao.getPdfById(plan.pdfId)
@@ -433,7 +473,8 @@ class GuidedClassGenerator(
             }
 
             val effectiveLevel = profanityIntensity.coerceIn(1, 3)
-            val cacheTutorKey = if (tutor == AiPersonality.STRICT_DRILL) "${tutor.id}_lvl$effectiveLevel" else tutor.id
+            val baseCacheKey = "${tutor.id}_pk${priorKnowledge.id}"
+            val cacheTutorKey = if (tutor == AiPersonality.STRICT_DRILL) "${baseCacheKey}_lvl$effectiveLevel" else baseCacheKey
 
             if (!forceRegenerate) {
                 val cached = dao.getCachedGuidedClassSection(
@@ -446,7 +487,7 @@ class GuidedClassGenerator(
                 ) ?: dao.getCachedGuidedClassSection(
                     pdfId = pdf.id,
                     sectionIndex = blueprint.sectionIndex,
-                    tutorId = tutor.id,
+                    tutorId = baseCacheKey,
                     startPage = blueprint.startPage,
                     endPage = blueprint.endPage,
                     fingerprint = fingerprint
@@ -462,7 +503,7 @@ class GuidedClassGenerator(
                                 targetConceptIds = blueprint.targetConcepts.map { it.id },
                                 isGapFillSection = blueprint.isGapFill,
                                 isSectionLoaded = true,
-                                loadedTutorId = tutor.id
+                                loadedTutorId = baseCacheKey
                             )
                         )
                     }
@@ -491,7 +532,8 @@ class GuidedClassGenerator(
                         modelName = "gemini-3.5-flash-lite",
                         level = ThinkingLevel.MINIMAL,
                         tutor = tutor,
-                        profanityIntensity = effectiveLevel
+                        profanityIntensity = effectiveLevel,
+                        priorKnowledge = priorKnowledge
                     )
                     val assignedConceptsText = blueprint.targetConcepts.joinToString("\n") { c ->
                         "- ${c.conceptName} (Pág. ${c.pagesCsv}): ${c.sourceExcerpt.take(220)}"
@@ -499,15 +541,26 @@ class GuidedClassGenerator(
                     val prevText = if (previousConceptNames.isNotEmpty()) {
                         "Conceptos previos vistos: ${previousConceptNames.take(6).joinToString(", ")}"
                     } else ""
+                    val qCountRule = when (priorKnowledge) {
+                        PriorKnowledgeLevel.NOT_READ -> "EXACTAMENTE 3 preguntas cortas de atención"
+                        PriorKnowledgeLevel.SKIMMED -> "entre 2 y 3 preguntas cortas de atención"
+                        PriorKnowledgeLevel.ALREADY_STUDIED -> "EXACTAMENTE 2 preguntas de atención más exigentes (razonamiento, aplicación o caso)"
+                    }
                     val prompt = content {
                         text(
                             """
-                            Imparte la sección ${blueprint.sectionIndex + 1} de "${plan.pdfTitle}" (Págs. ${blueprint.startPage}–${blueprint.endPage}) en español.
+                            Imparte el bloque ${blueprint.sectionIndex + 1} de "${plan.pdfTitle}" (Págs. ${blueprint.startPage}–${blueprint.endPage}) en español.
                             Tema: ${plan.topicName}
+                            Nivel previo del estudiante: ${priorKnowledge.label}
                             Título sugerido: ${blueprint.title}
                             $prevText
                             Conceptos asignados a cubrir sin omitir ninguno:
                             $assignedConceptsText
+
+                            Requisitos estrictos:
+                            - Explica citando documento ("${plan.pdfTitle}") y página exacta. NO inventes datos.
+                            - En `qs`, incluye $qCountRule SOLO sobre lo recién explicado en este bloque.
+                            - Cada pregunta en `qs` debe incluir `cite` (ej. "${plan.pdfTitle} • Pág. ${blueprint.startPage}"), `altEx` (un ejemplo DISTINTO basado en el PDF para re-explicar si falla) y `hint` (pista breve sin regalar la respuesta).
 
                             Material EXACTO del PDF:
                             $sourceMaterial
@@ -517,7 +570,7 @@ class GuidedClassGenerator(
                     // Máximo UNA llamada a Gemini (sin cascada fallback ni reintentos automáticos).
                     val rawJson = aiService.runSingleCall(
                         model = model,
-                        operationName = "Clase guiada sec. ${blueprint.sectionIndex + 1}",
+                        operationName = "Clase guiada bloq. ${blueprint.sectionIndex + 1}",
                         priority = priority,
                         timeoutMs = PRIMARY_CLASS_TIMEOUT_MS
                     ) { m ->
@@ -528,7 +581,7 @@ class GuidedClassGenerator(
                         sb.toString()
                     }
                     if (rawJson.isBlank()) throw IllegalStateException("Respuesta vacía de clase guiada.")
-                    parseSectionStepJson(rawJson, pdf, blueprint, tutor)
+                    parseSectionStepJson(rawJson, pdf, blueprint, tutor, priorKnowledge)
                 }.getOrNull()
 
                 if (aiStep != null) {
@@ -547,7 +600,7 @@ class GuidedClassGenerator(
                             generatedWithAi = true
                         )
                     )
-                    return@withContext Result.success(aiStep)
+                    return@withContext Result.success(aiStep.copy(loadedTutorId = baseCacheKey))
                 }
             }
 
@@ -557,8 +610,9 @@ class GuidedClassGenerator(
                 sourceMaterial = sourceMaterial,
                 tutor = tutor,
                 profanityIntensity = effectiveLevel,
+                priorKnowledge = priorKnowledge,
                 isFallbackNotice = isOnline
-            )
+            ).copy(loadedTutorId = baseCacheKey)
 
             val coveredIds = computeSectionCoveredConceptIds(localStep, blueprint.targetConcepts)
             val cacheEntity = GuidedClassSectionCacheEntity(
@@ -590,8 +644,9 @@ class GuidedClassGenerator(
                         sourceMaterial = text,
                         tutor = tutor,
                         profanityIntensity = profanityIntensity.coerceIn(1, 3),
+                        priorKnowledge = priorKnowledge,
                         isFallbackNotice = true
-                    )
+                    ).copy(loadedTutorId = "${tutor.id}_pk${priorKnowledge.id}")
                 )
             } else {
                 Result.failure(e)
@@ -612,8 +667,9 @@ class GuidedClassGenerator(
                     sourceMaterial = text,
                     tutor = tutor,
                     profanityIntensity = profanityIntensity.coerceIn(1, 3),
+                    priorKnowledge = priorKnowledge,
                     isFallbackNotice = true
-                )
+                ).copy(loadedTutorId = "${tutor.id}_pk${priorKnowledge.id}")
                 Result.success(local)
             } else {
                 Result.failure(e)
@@ -625,7 +681,8 @@ class GuidedClassGenerator(
         rawJson: String,
         pdf: PdfDocumentEntity,
         blueprint: GuidedClassSectionBlueprint,
-        tutor: AiPersonality
+        tutor: AiPersonality,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
     ): GuidedClassStep {
         val obj = TruncatedJsonRepair.repairAndParseObject(rawJson = rawJson)
             ?: tryRepairTruncatedJson(rawJson, expectStepsArray = false)
@@ -636,6 +693,12 @@ class GuidedClassGenerator(
         val title = obj.optString("title").trim().ifBlank { blueprint.title }
         val objective = obj.optString("obj").trim()
             .ifBlank { "Comprender y dominar todos los conceptos clave de las páginas ${blueprint.startPage}–${blueprint.endPage}." }
+        val blockPageLabel = if (blueprint.startPage == blueprint.endPage) {
+            "Pág. ${blueprint.startPage}"
+        } else {
+            "Págs. ${blueprint.startPage}–${blueprint.endPage}"
+        }
+        val defaultCitation = "${pdf.title} • $blockPageLabel"
 
         val conceptsArr = obj.optJSONArray("concepts") ?: JSONArray()
         val conceptDetails = buildList {
@@ -654,7 +717,7 @@ class GuidedClassGenerator(
                         relationToPrevious = c.optString("rel").trim(),
                         exactData = c.optString("data").trim(),
                         pageCitation = c.optString("pg").trim().ifBlank {
-                            matchedTarget?.let { "Pág. ${it.pagesCsv}" } ?: "Pág. $clampedPage"
+                            matchedTarget?.let { "${pdf.title} • Pág. ${it.pagesCsv}" } ?: "${pdf.title} • Pág. $clampedPage"
                         }
                     )
                 )
@@ -673,6 +736,8 @@ class GuidedClassGenerator(
         val mustRemember = (0 until remArr.length())
             .mapNotNull { remArr.optString(it).trim().takeIf(String::isNotEmpty) }
 
+        val targetMinQ = priorKnowledge.minQuestionsPerBlock
+        val targetMaxQ = priorKnowledge.maxQuestionsPerBlock
         val qsArr = obj.optJSONArray("qs") ?: JSONArray()
         val parsedCheckpoints = buildList {
             for (i in 0 until qsArr.length()) {
@@ -683,36 +748,72 @@ class GuidedClassGenerator(
                 val cNamesArr = qObj.optJSONArray("cNames") ?: JSONArray()
                 val cNames = (0 until cNamesArr.length())
                     .mapNotNull { cNamesArr.optString(it).trim().takeIf(String::isNotEmpty) }
+                val cite = qObj.optString("cite").trim().ifBlank { defaultCitation }
+                val altEx = qObj.optString("altEx").trim()
+                val hint = qObj.optString("hint").trim()
                 add(
                     GuidedClassCheckpointItem(
                         question = qText,
                         expectedAnswerHint = ansText.ifBlank { mustRemember.firstOrNull().orEmpty() },
-                        conceptNames = cNames
+                        conceptNames = cNames,
+                        sourceCitation = cite,
+                        alternateExample = altEx,
+                        hintText = hint
                     )
                 )
             }
-        }.take(3)
+        }.take(targetMaxQ)
 
-        val finalCheckpoints = if (parsedCheckpoints.size >= 2) {
+        val finalCheckpoints = if (parsedCheckpoints.size >= targetMinQ) {
             parsedCheckpoints
         } else {
-            val synthesized = blueprint.targetConcepts
+            val needed = (targetMinQ - parsedCheckpoints.size).coerceAtLeast(0)
+            val synthesizedFromConcepts = blueprint.targetConcepts
                 .filter { c -> parsedCheckpoints.none { it.conceptNames.any { n -> n.equals(c.conceptName, ignoreCase = true) } } }
-                .take(2 - parsedCheckpoints.size)
+                .take(needed)
                 .map { c ->
+                    val qPrefix = when (priorKnowledge) {
+                        PriorKnowledgeLevel.ALREADY_STUDIED -> "Aplica lo visto: según"
+                        PriorKnowledgeLevel.NOT_READ -> "Para asegurarte de comprender lo básico: según"
+                        PriorKnowledgeLevel.SKIMMED -> "Según"
+                    }
                     GuidedClassCheckpointItem(
-                        question = "Según las págs. ${c.pagesCsv} del PDF, ¿cómo defines \"${c.conceptName}\" y cuál es su importancia clínica?",
+                        question = "$qPrefix ${pdf.title} (Pág. ${c.pagesCsv}), ¿cómo explicas \"${c.conceptName}\" y para qué sirve?",
                         expectedAnswerHint = c.sourceExcerpt,
-                        conceptNames = listOf(c.conceptName)
+                        conceptNames = listOf(c.conceptName),
+                        sourceCitation = "${pdf.title} • Pág. ${c.pagesCsv}",
+                        alternateExample = buildDistinctAlternateExample(c.conceptName, c.sourceExcerpt, pdf.title, c.pagesCsv),
+                        hintText = "Piensa en la función o característica central de \"${c.conceptName}\" mencionada en la pág. ${c.pagesCsv}."
                     )
                 }
-            (parsedCheckpoints + synthesized).ifEmpty {
-                listOf(
-                    GuidedClassCheckpointItem(
-                        question = "Comprobación de la sección: según el PDF (págs. ${blueprint.startPage}–${blueprint.endPage}), ¿cuáles son las ideas y cifras esenciales de \"$title\"?",
-                        expectedAnswerHint = mustRemember.joinToString(" • ").ifBlank { conceptDetails.joinToString("; ") { "${it.conceptName}: ${it.definition}" }.take(280) }
+            val combined = parsedCheckpoints + synthesizedFromConcepts
+            if (combined.size >= targetMinQ) {
+                combined.take(targetMaxQ)
+            } else {
+                val extraFromRemember = mustRemember
+                    .filter { r -> combined.none { it.expectedAnswerHint.take(25).equals(r.take(25), ignoreCase = true) } }
+                    .take(targetMinQ - combined.size)
+                    .mapIndexed { idx, point ->
+                        GuidedClassCheckpointItem(
+                            question = "Con tus palabras y según $defaultCitation, ¿qué idea clave resume el punto ${idx + 1} de \"$title\"?",
+                            expectedAnswerHint = point,
+                            sourceCitation = defaultCitation,
+                            alternateExample = "Revisa cómo se relaciona este punto con: ${mustRemember.getOrNull((idx + 1) % mustRemember.size.coerceAtLeast(1)).orEmpty().take(120)}",
+                            hintText = "Empieza identificando el concepto principal de esta idea: \"${point.split(' ').take(3).joinToString(" ")}...\""
+                        )
+                    }
+                (combined + extraFromRemember).ifEmpty {
+                    listOf(
+                        GuidedClassCheckpointItem(
+                            question = "Según $defaultCitation, ¿cuáles son las ideas esenciales de \"$title\"?",
+                            expectedAnswerHint = mustRemember.joinToString(" • ").ifBlank {
+                                conceptDetails.joinToString("; ") { "${it.conceptName}: ${it.definition}" }.take(280)
+                            },
+                            sourceCitation = defaultCitation,
+                            hintText = "Enfócate en los conceptos presentados en $blockPageLabel."
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -1075,81 +1176,152 @@ class GuidedClassGenerator(
         )
     }
 
+    private fun buildDistinctAlternateExample(
+        conceptName: String,
+        excerpt: String,
+        pdfTitle: String,
+        pagesCsv: String
+    ): String {
+        val cleanExcerpt = excerpt.replace(Regex("\\s+"), " ").trim()
+        val sentences = cleanExcerpt.split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.length >= 24 }
+        return if (sentences.size >= 2) {
+            "Visto desde otra frase del documento ($pdfTitle • Pág. $pagesCsv): \"${sentences[1].take(170)}\""
+        } else if (conceptName.isNotBlank()) {
+            "Piensa en una situación práctica distinta donde apliques \"$conceptName\" basándote únicamente en $pdfTitle (Pág. $pagesCsv): ${cleanExcerpt.take(150)}"
+        } else {
+            "Relaciona esta idea con lo expuesto en $pdfTitle (Pág. $pagesCsv): ${cleanExcerpt.take(150)}"
+        }
+    }
+
     private fun buildLocalSectionStep(
         pdf: PdfDocumentEntity,
         blueprint: GuidedClassSectionBlueprint,
         sourceMaterial: String,
         tutor: AiPersonality,
         profanityIntensity: Int = 3,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED,
         isFallbackNotice: Boolean = false
     ): GuidedClassStep {
-        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
-        val cleanText = sourceMaterial.replace(Regex("\\[PÁGINA \\d+]"), "").replace(Regex("\\s+"), " ").trim()
+        val pageLabel = if (blueprint.startPage == blueprint.endPage) "Pág. ${blueprint.startPage}" else "Págs. ${blueprint.startPage}–${blueprint.endPage}"
+        val fullCitation = "${pdf.title} • $pageLabel"
+        val cleanText = sourceMaterial.replace(Regex("\\[PÁGINA \\d+(?:\\s*\\([^)]*\\))?]"), "").replace(Regex("\\s+"), " ").trim()
         val conceptDetails = blueprint.targetConcepts.map { c ->
             GuidedClassConceptDetail(
                 conceptId = c.id,
                 conceptName = c.conceptName,
                 definition = c.sourceExcerpt.ifBlank { cleanText.take(220) },
-                whyItMatters = "Concepto de importancia ${c.importance.lowercase()} según el mapa del PDF.",
+                whyItMatters = when (priorKnowledge) {
+                    PriorKnowledgeLevel.ALREADY_STUDIED -> "Clave para diferenciar casos y evitar errores sutiles en examen."
+                    PriorKnowledgeLevel.NOT_READ -> "Base fundamental para comprender el resto de este bloque."
+                    PriorKnowledgeLevel.SKIMMED -> "Concepto de importancia ${c.importance.lowercase()} según el mapa del PDF."
+                },
                 relationToPrevious = "",
                 exactData = "",
-                pageCitation = "Pág. ${c.pagesCsv}"
+                pageCitation = "${pdf.title} • Pág. ${c.pagesCsv}"
             )
         }
         val sentences = cleanText.split(Regex("(?<=[.!?])\\s+"))
             .map { it.trim() }
-            .filter { it.length >= 20 }
+            .filter { it.length >= 24 }
 
-        val mustRemember = conceptDetails.take(4).map { "${it.conceptName}: ${it.definition.take(140)}" }
-            .ifEmpty { sentences.take(3).map { it.take(150) } }
+        val mustRemember = conceptDetails.take(4).map { "${it.conceptName} (${it.pageCitation}): ${it.definition.take(130)}" }
+            .ifEmpty { sentences.take(4).map { "$fullCitation: ${it.take(140)}" } }
 
-        val checkpoints = if (blueprint.targetConcepts.isNotEmpty()) {
-            blueprint.targetConcepts.take(2).map { c ->
-                GuidedClassCheckpointItem(
-                    question = "Según la pág. ${c.pagesCsv} del PDF, ¿qué establece \"${c.conceptName}\"?",
-                    expectedAnswerHint = c.sourceExcerpt,
-                    conceptNames = listOf(c.conceptName)
-                )
+        val targetQuestionCount = priorKnowledge.maxQuestionsPerBlock
+        val conceptCheckpoints = blueprint.targetConcepts.take(targetQuestionCount).mapIndexed { idx, c ->
+            val qText = when (priorKnowledge) {
+                PriorKnowledgeLevel.ALREADY_STUDIED ->
+                    "Razonamiento ($fullCitation): si tuvieras que distinguir \"${c.conceptName}\" en un caso práctico, ¿qué característica exacta de la pág. ${c.pagesCsv} usarías?"
+                PriorKnowledgeLevel.NOT_READ ->
+                    "Pregunta ${idx + 1} (${pdf.title} • Pág. ${c.pagesCsv}): con tus palabras, ¿qué es \"${c.conceptName}\" según lo que acabamos de ver?"
+                PriorKnowledgeLevel.SKIMMED ->
+                    "Según ${pdf.title} (Pág. ${c.pagesCsv}), ¿qué establece \"${c.conceptName}\"?"
             }
-        } else {
-            listOf(
-                GuidedClassCheckpointItem(
-                    question = "Según las págs. ${blueprint.startPage}–${blueprint.endPage}, ¿cuál es el punto central de \"${blueprint.title}\"?",
-                    expectedAnswerHint = mustRemember.joinToString(" • ")
-                )
+            GuidedClassCheckpointItem(
+                question = qText,
+                expectedAnswerHint = c.sourceExcerpt,
+                conceptNames = listOf(c.conceptName),
+                sourceCitation = "${pdf.title} • Pág. ${c.pagesCsv}",
+                alternateExample = buildDistinctAlternateExample(c.conceptName, c.sourceExcerpt, pdf.title, c.pagesCsv),
+                hintText = when (tutor) {
+                    AiPersonality.CALM_MENTOR -> "Pista: fíjate en la idea central de \"${c.conceptName}\" en la pág. ${c.pagesCsv}: empieza por \"${c.sourceExcerpt.split(' ').take(4).joinToString(" ")}...\""
+                    AiPersonality.OPTIMISTIC_COACH -> "Truco: asocia \"${c.conceptName}\" con su palabra clave en la pág. ${c.pagesCsv}."
+                    AiPersonality.STRICT_DRILL -> "Concéntrese en el dato o definición precisa que exige la pág. ${c.pagesCsv}."
+                }
             )
         }
 
-        val pageLabel = if (blueprint.startPage == blueprint.endPage) "Pág. ${blueprint.startPage}" else "Págs. ${blueprint.startPage}–${blueprint.endPage}"
-        val modeTag = if (isFallbackNotice) "(Modo local por cuota o conexión) " else "(Modo local sin cuota) "
-        val intro = when (tutor) {
-            AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                3 -> "Toshiro (Nivel 3): Déjate de pendejadas y pon atención, que esto entra sí o sí. Revisamos \"${blueprint.title}\" ($pageLabel): "
-                2 -> "Toshiro (Nivel 2): Sin excusas ni tonterías. Vamos directo al grano con \"${blueprint.title}\" ($pageLabel): "
-                else -> "Toshiro (Nivel 1): Atiende con rigor absoluto. Revisamos \"${blueprint.title}\" ($pageLabel): "
+        val checkpoints = if (conceptCheckpoints.size >= priorKnowledge.minQuestionsPerBlock) {
+            conceptCheckpoints
+        } else {
+            val extraNeeded = (priorKnowledge.minQuestionsPerBlock - conceptCheckpoints.size).coerceAtLeast(0)
+            val fromSentences = sentences
+                .drop(1)
+                .filter { s -> conceptCheckpoints.none { it.expectedAnswerHint.take(25).equals(s.take(25), ignoreCase = true) } }
+                .take(extraNeeded)
+                .mapIndexed { idx, sentence ->
+                    val otherSentence = sentences.getOrNull((idx + 2) % sentences.size.coerceAtLeast(1)).orEmpty()
+                    GuidedClassCheckpointItem(
+                        question = when (priorKnowledge) {
+                            PriorKnowledgeLevel.ALREADY_STUDIED ->
+                                "Aplicación ($fullCitation): ¿qué consecuencia o punto clave plantea esta idea de \"${blueprint.title}\"?"
+                            else ->
+                                "Según $fullCitation, ¿qué explica este bloque sobre el punto ${conceptCheckpoints.size + idx + 1} de \"${blueprint.title}\"?"
+                        },
+                        expectedAnswerHint = sentence.take(220),
+                        sourceCitation = fullCitation,
+                        alternateExample = if (otherSentence.isNotBlank() && otherSentence != sentence) {
+                            "Ejemplo adicional de $fullCitation: \"${otherSentence.take(160)}\""
+                        } else {
+                            "Revisa de nuevo la relación con los demás conceptos de $fullCitation."
+                        },
+                        hintText = "Pista: identifica la idea principal que empieza con \"${sentence.split(' ').take(3).joinToString(" ")}...\""
+                    )
+                }
+            (conceptCheckpoints + fromSentences).ifEmpty {
+                listOf(
+                    GuidedClassCheckpointItem(
+                        question = "Según $fullCitation, ¿cuál es el punto central de \"${blueprint.title}\"?",
+                        expectedAnswerHint = mustRemember.joinToString(" • ").ifBlank { cleanText.take(200) },
+                        sourceCitation = fullCitation,
+                        hintText = "Resume la idea principal de $pageLabel."
+                    )
+                )
             }
-            AiPersonality.CALM_MENTOR ->
-                "Sofi: Revisemos con calma \"${blueprint.title}\" ($pageLabel), paso a paso: "
-            AiPersonality.OPTIMISTIC_COACH ->
-                "Marco: Vamos paso a paso y sin prisa con \"${blueprint.title}\" ($pageLabel): "
         }
+
+        val modeTag = if (isFallbackNotice) "(Modo local por cuota o conexión) " else "(Modo local sin cuota) "
+        val opening = phraseSelector.openingMessage(tutor, priorKnowledge)
         val lecture = buildString {
             append(modeTag)
-            append(intro)
+            append("${tutor.characterName} — $fullCitation\n")
+            if (blueprint.sectionIndex == 0) {
+                append(opening).append("\n\n")
+            }
+            when (priorKnowledge) {
+                PriorKnowledgeLevel.NOT_READ ->
+                    append("Vamos desde cero y en orden con \"${blueprint.title}\". ")
+                PriorKnowledgeLevel.SKIMMED ->
+                    append("Revisamos lo esencial y los conceptos más exigentes de \"${blueprint.title}\". ")
+                PriorKnowledgeLevel.ALREADY_STUDIED ->
+                    append("Omitimos lo elemental: vamos directo al fondo de \"${blueprint.title}\". ")
+            }
             if (conceptDetails.isNotEmpty()) {
                 conceptDetails.forEach { c ->
-                    append("• ${c.conceptName} (${c.pageCitation}): ${c.definition} ")
+                    append("\n• ${c.conceptName} (${c.pageCitation}): ${c.definition}")
                 }
             } else if (cleanText.isNotBlank()) {
-                append(cleanText.take(900))
+                append("\n").append(cleanText.take(900))
             }
         }
 
         return GuidedClassStep(
             index = blueprint.sectionIndex,
             title = blueprint.title,
-            keyIdeas = mustRemember.ifEmpty { listOf("Revisión local $pageLabel") },
-            boardSummaryNote = "Fuente: ${pdf.title} • $pageLabel",
+            keyIdeas = mustRemember.ifEmpty { listOf("Revisión local $fullCitation") },
+            boardSummaryNote = "Fuente: $fullCitation",
             diagramType = if (conceptDetails.size >= 2) GuidedClassDiagramType.CONCEPT_CARDS else GuidedClassDiagramType.NONE,
             diagramTitle = "Conceptos de $pageLabel",
             diagramNodes = conceptDetails.take(4).map { GuidedClassDiagramNode(it.conceptName, it.definition.take(100)) },
@@ -1160,14 +1332,14 @@ class GuidedClassGenerator(
             expectedAnswerHint = checkpoints.first().expectedAnswerHint,
             startPage1Based = blueprint.startPage,
             endPage1Based = blueprint.endPage,
-            sectionObjective = "Dominar los conceptos de $pageLabel según el material guardado.",
+            sectionObjective = "Dominar los conceptos de $fullCitation según el material guardado.",
             conceptExplanations = conceptDetails,
             mustRemember = mustRemember,
             checkpoints = checkpoints,
             targetConceptIds = blueprint.targetConcepts.map { it.id },
             isGapFillSection = blueprint.isGapFill,
             isSectionLoaded = true,
-            loadedTutorId = tutor.id
+            loadedTutorId = "${tutor.id}_pk${priorKnowledge.id}"
         )
     }
 
@@ -1181,21 +1353,40 @@ class GuidedClassGenerator(
         studentAnswer: String,
         tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         profanityIntensity: Int,
-        isOnline: Boolean
+        isOnline: Boolean,
+        retryAttempt: Int = 0,
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED,
+        questionAlternateExample: String = "",
+        questionHintText: String = "",
+        sourceCitation: String = ""
     ): GuidedClassAnswerEvaluation = withContext(Dispatchers.IO) {
         val cleanAnswer = studentAnswer.trim()
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
+        val effectiveCitation = sourceCitation.ifBlank {
+            step.boardSummaryNote.removePrefix("Fuente:").trim().ifBlank { "$pdfTitle • Pág. ${step.startPage1Based}" }
+        }
         val pdfContext = buildRelevantPdfContext(pdfId, step.sourcePage1Based, cleanAnswer)
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_checkpoint",
+            featureType = "class_checkpoint_r$retryAttempt",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
-            promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer",
+            promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer|${priorKnowledge.id}",
             contentText = pdfContext
         )
         val cachedJson = runCatching { dao.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
         if (!cachedJson.isNullOrBlank()) {
-            val cachedEval = runCatching { parseCheckpointEvaluationJson(cachedJson, step, expectedAnswerHint) }.getOrNull()
+            val cachedEval = runCatching {
+                parseCheckpointEvaluationJson(
+                    rawJson = cachedJson,
+                    step = step,
+                    expectedAnswerHint = expectedAnswerHint,
+                    tutor = tutor,
+                    retryAttempt = retryAttempt,
+                    questionAlternateExample = questionAlternateExample,
+                    questionHintText = questionHintText,
+                    sourceCitation = effectiveCitation
+                )
+            }.getOrNull()
             if (cachedEval != null) return@withContext cachedEval
         }
 
@@ -1206,15 +1397,23 @@ class GuidedClassGenerator(
                     level = ThinkingLevel.MINIMAL,
                     schema = checkpointEvalSchema,
                     tutor = tutor,
-                    profanityIntensity = effectiveLevel
+                    profanityIntensity = effectiveLevel,
+                    priorKnowledge = priorKnowledge
                 )
+                val retryInstruction = if (retryAttempt >= MAX_QUESTION_RETRIES) {
+                    "Este es el fallo tras 2 reintentos: si la respuesta sigue incorrecta o parcial, muestra la respuesta correcta exacta con explicación breve y cita $effectiveCitation."
+                } else {
+                    "Intento de fallo #${retryAttempt + 1} (máximo 2 reintentos). Si falla o es parcial: NO reveles literalmente la respuesta final si eres Sofi; da una pista clara (`guidingHint`) y OBLIGATORIAMENTE ofrece un `remedialExample` DISTINTO al ejemplo original."
+                }
                 val prompt = content {
                     text(
                         """
-                        Evalúa la respuesta del estudiante a esta pregunta de comprobación de la clase guiada ("$pdfTitle" / "$topicName").
+                        Evalúa la respuesta del estudiante a esta pregunta de atención de la clase guiada ($effectiveCitation / "$topicName").
                         Pregunta: $checkpointQuestion
                         Respuesta esperada de referencia: ${expectedAnswerHint.ifBlank { step.expectedAnswerHint }}
                         Respuesta del estudiante: "$cleanAnswer"
+                        Instrucción de reintento: $retryInstruction
+                        Ejemplo original ya usado (NO repetir): ${step.clinicalExampleOrAnalogy.take(220)}
                         Contexto exacto del PDF:
                         ${pdfContext.take(10_000)}
                         """.trimIndent()
@@ -1233,11 +1432,20 @@ class GuidedClassGenerator(
                     sb.toString()
                 }
                 if (rawJson.isBlank()) throw IllegalStateException("Evaluación vacía.")
-                val parsed = parseCheckpointEvaluationJson(rawJson, step, expectedAnswerHint)
+                val parsed = parseCheckpointEvaluationJson(
+                    rawJson = rawJson,
+                    step = step,
+                    expectedAnswerHint = expectedAnswerHint,
+                    tutor = tutor,
+                    retryAttempt = retryAttempt,
+                    questionAlternateExample = questionAlternateExample,
+                    questionHintText = questionHintText,
+                    sourceCitation = effectiveCitation
+                )
                 dao.upsertAiResponseCache(
                     AiResponseCacheEntity(
                         cacheKey = cacheKey,
-                        featureType = "class_checkpoint",
+                        featureType = "class_checkpoint_r$retryAttempt",
                         tutorId = tutor.id,
                         profanityIntensity = effectiveLevel,
                         contentHash = contentHash,
@@ -1256,7 +1464,215 @@ class GuidedClassGenerator(
             pdfContext = pdfContext,
             tutor = tutor,
             profanityIntensity = effectiveLevel,
+            retryAttempt = retryAttempt,
+            questionAlternateExample = questionAlternateExample,
+            questionHintText = questionHintText,
+            sourceCitation = effectiveCitation,
             noticeBanner = "${tutor.characterName} evaluó tu respuesta localmente con el contenido de tu PDF (sin consumo de cuota)."
+        )
+    }
+
+    /**
+     * Builds the closing summary of 4–5 key points and 3 final questions over the whole class.
+     * Uses at most 1 Gemini call online; falls back cleanly to local PDF/step content with zero invention.
+     */
+    suspend fun generateClosingSummaryAndFinalQuestions(
+        plan: GuidedClassPlan,
+        tutor: AiPersonality,
+        profanityIntensity: Int,
+        priorKnowledge: PriorKnowledgeLevel,
+        isOnline: Boolean
+    ): ClosingClassSummary = withContext(Dispatchers.IO) {
+        val loadedSteps = plan.steps.filter { it.isSectionLoaded }
+        val localSummary = buildLocalClosingSummary(plan, loadedSteps, tutor)
+        if (!isOnline || loadedSteps.isEmpty()) return@withContext localSummary
+
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
+        val digest = loadedSteps.joinToString("\n") { s ->
+            val cite = s.boardSummaryNote.removePrefix("Fuente:").trim().ifBlank { "${plan.pdfTitle} • Págs. ${s.startPage1Based}–${s.endPage1Based}" }
+            val points = s.mustRemember.take(3).joinToString("; ").ifBlank { s.keyIdeas.take(2).joinToString("; ") }
+            "[$cite] ${s.title}: $points"
+        }.take(12_000)
+
+        val (cacheKey, contentHash) = aiService.buildCacheKey(
+            featureType = "class_closing",
+            tutorId = tutor.id,
+            profanityIntensity = effectiveLevel,
+            promptText = "${plan.pdfId}|${priorKnowledge.id}|${loadedSteps.size}",
+            contentText = digest
+        )
+        val cachedJson = runCatching { dao.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
+        if (!cachedJson.isNullOrBlank()) {
+            val cached = runCatching { parseClosingSummaryJson(cachedJson, plan, localSummary) }.getOrNull()
+            if (cached != null) return@withContext cached
+        }
+
+        val aiClosing = runCatching {
+            val model = createInteractiveJsonModel(
+                modelName = "gemini-3.5-flash-lite",
+                level = ThinkingLevel.MINIMAL,
+                schema = closingSummarySchema,
+                tutor = tutor,
+                profanityIntensity = effectiveLevel,
+                priorKnowledge = priorKnowledge
+            )
+            val prompt = content {
+                text(
+                    """
+                    Cierre de la clase guiada "${plan.pdfTitle}" (Tema: "${plan.topicName}").
+                    Entrega:
+                    1. `summaryPoints`: entre 4 y 5 puntos clave que resuman toda la clase, cada uno citando documento y página.
+                    2. `finalQuestions`: EXACTAMENTE 3 preguntas finales integradoras que abarquen toda la clase (basadas SOLO en estos bloques), con `q`, `ans`, `cite` (documento y página), `altEx` (otro ejemplo distinto para re-explicar si falla) y `hint` (pista breve).
+                    NO inventes nada fuera del material:
+
+                    $digest
+                    """.trimIndent()
+                )
+            }
+            val rawJson = aiService.runSingleCall(
+                model = model,
+                operationName = "Cierre y preguntas finales",
+                priority = GeminiRequestPriority.INTERACTIVE,
+                timeoutMs = PRIMARY_CLASS_TIMEOUT_MS
+            ) { m ->
+                val sb = StringBuilder()
+                m.generateContentStream(prompt).collect { chunk ->
+                    chunk.text?.let { sb.append(it) }
+                }
+                sb.toString()
+            }
+            if (rawJson.isBlank()) throw IllegalStateException("Cierre vacío.")
+            val parsed = parseClosingSummaryJson(rawJson, plan, localSummary)
+            dao.upsertAiResponseCache(
+                AiResponseCacheEntity(
+                    cacheKey = cacheKey,
+                    featureType = "class_closing",
+                    tutorId = tutor.id,
+                    profanityIntensity = effectiveLevel,
+                    contentHash = contentHash,
+                    responseJson = rawJson.trim()
+                )
+            )
+            parsed
+        }.getOrNull()
+
+        aiClosing ?: localSummary
+    }
+
+    private fun parseClosingSummaryJson(
+        rawJson: String,
+        plan: GuidedClassPlan,
+        fallback: ClosingClassSummary
+    ): ClosingClassSummary {
+        val obj = tryRepairTruncatedJson(rawJson, expectStepsArray = false)
+            ?: throw org.json.JSONException("JSON de cierre inválido.")
+        val ptsArr = obj.optJSONArray("summaryPoints") ?: JSONArray()
+        val pts = (0 until ptsArr.length())
+            .mapNotNull { ptsArr.optString(it).trim().takeIf(String::isNotEmpty) }
+            .take(5)
+        val qsArr = obj.optJSONArray("finalQuestions") ?: JSONArray()
+        val qs = buildList {
+            for (i in 0 until qsArr.length()) {
+                val qObj = qsArr.optJSONObject(i) ?: continue
+                val q = qObj.optString("q").trim()
+                val ans = qObj.optString("ans").trim()
+                if (q.isBlank()) continue
+                add(
+                    GuidedClassCheckpointItem(
+                        question = q,
+                        expectedAnswerHint = ans.ifBlank { fallback.summaryPoints.getOrNull(i).orEmpty() },
+                        sourceCitation = qObj.optString("cite").trim().ifBlank { "${plan.pdfTitle} • Págs. 1–${plan.totalPages}" },
+                        alternateExample = qObj.optString("altEx").trim(),
+                        hintText = qObj.optString("hint").trim()
+                    )
+                )
+            }
+        }.take(3)
+
+        val finalPts = if (pts.size >= 4) pts else (pts + fallback.summaryPoints).distinct().take(5)
+        val finalQs = if (qs.size == 3) qs else (qs + fallback.finalQuestions).take(3)
+        return ClosingClassSummary(
+            summaryPoints = finalPts,
+            finalQuestions = finalQs,
+            generatedWithAi = true
+        )
+    }
+
+    private fun buildLocalClosingSummary(
+        plan: GuidedClassPlan,
+        loadedSteps: List<GuidedClassStep>,
+        tutor: AiPersonality
+    ): ClosingClassSummary {
+        val stepsToUse = loadedSteps.ifEmpty { plan.steps }
+        val summaryPoints = buildList {
+            stepsToUse.forEach { step ->
+                val cite = step.boardSummaryNote.removePrefix("Fuente:").trim()
+                    .ifBlank { "${plan.pdfTitle} • Págs. ${step.startPage1Based}–${step.endPage1Based}" }
+                val point = step.mustRemember.firstOrNull()
+                    ?: step.keyIdeas.firstOrNull()
+                    ?: step.title
+                add("$point ($cite)")
+            }
+        }.distinct().take(5).let { list ->
+            if (list.size >= 4) list
+            else {
+                val extras = stepsToUse.flatMap { s ->
+                    val cite = s.boardSummaryNote.removePrefix("Fuente:").trim()
+                        .ifBlank { "${plan.pdfTitle} • Págs. ${s.startPage1Based}–${s.endPage1Based}" }
+                    s.mustRemember.drop(1).map { "$it ($cite)" }
+                }
+                (list + extras).distinct().take(5)
+            }
+        }.ifEmpty {
+            listOf(
+                "Se revisaron ${plan.steps.size} bloques de \"${plan.pdfTitle}\" (${plan.totalPages} págs.).",
+                "Todos los conceptos clave quedaron referenciados a su página exacta.",
+                "Los puntos con error se programaron para repaso espaciado.",
+                "Revisa las preguntas finales para reforzar la comprensión global."
+            )
+        }
+
+        val allCheckpoints = stepsToUse.flatMap { step ->
+            val cite = step.boardSummaryNote.removePrefix("Fuente:").trim()
+                .ifBlank { "${plan.pdfTitle} • Págs. ${step.startPage1Based}–${step.endPage1Based}" }
+            step.effectiveCheckpoints().map { cp ->
+                if (cp.sourceCitation.isBlank()) cp.copy(sourceCitation = cite) else cp
+            }
+        }
+        val spreadFinalQs = if (allCheckpoints.size >= 3) {
+            listOf(
+                allCheckpoints.first(),
+                allCheckpoints[allCheckpoints.size / 2],
+                allCheckpoints.last()
+            ).distinctBy { it.question }.toMutableList().apply {
+                if (size < 3) {
+                    allCheckpoints.forEach { if (size < 3 && none { q -> q.question == it.question }) add(it) }
+                }
+            }.take(3)
+        } else {
+            val synthesized = (allCheckpoints.size until 3).map { idx ->
+                val step = stepsToUse[idx % stepsToUse.size.coerceAtLeast(1)]
+                val cite = step.boardSummaryNote.removePrefix("Fuente:").trim()
+                    .ifBlank { "${plan.pdfTitle} • Págs. ${step.startPage1Based}–${step.endPage1Based}" }
+                GuidedClassCheckpointItem(
+                    question = "Pregunta final ${idx + 1}: según $cite, ¿qué idea clave rescatas de \"${step.title}\"?",
+                    expectedAnswerHint = step.mustRemember.firstOrNull() ?: step.keyIdeas.firstOrNull().orEmpty(),
+                    sourceCitation = cite,
+                    alternateExample = step.clinicalExampleOrAnalogy.ifBlank { "Repasa los conceptos de $cite." },
+                    hintText = if (tutor == AiPersonality.CALM_MENTOR) {
+                        "Pista: recuerda el objetivo principal de \"${step.title}\"."
+                    } else {
+                        "Concéntrate en la idea central vista en $cite."
+                    }
+                )
+            }
+            (allCheckpoints + synthesized).take(3)
+        }
+
+        return ClosingClassSummary(
+            summaryPoints = summaryPoints,
+            finalQuestions = spreadFinalQs,
+            generatedWithAi = false
         )
     }
 
@@ -1411,7 +1827,12 @@ class GuidedClassGenerator(
     private fun parseCheckpointEvaluationJson(
         rawJson: String,
         step: GuidedClassStep,
-        expectedAnswerHint: String
+        expectedAnswerHint: String,
+        tutor: AiPersonality,
+        retryAttempt: Int,
+        questionAlternateExample: String,
+        questionHintText: String,
+        sourceCitation: String
     ): GuidedClassAnswerEvaluation {
         val obj = tryRepairTruncatedJson(rawJson, expectStepsArray = false)
             ?: throw org.json.JSONException("JSON de evaluación truncado o inválido.")
@@ -1447,27 +1868,46 @@ class GuidedClassGenerator(
             diagType = GuidedClassDiagramType.FLOW_STEPS
         }
 
-        val fallbackFeedback = when (verdict) {
-            ClassAnswerVerdict.CORRECT -> "¡Bien contestado! Captaste exactamente lo que marca tu PDF."
-            ClassAnswerVerdict.PARTIAL -> "Vas por buen camino, pero te faltó precisar un punto importante del PDF. Mira el pizarrón para aclararlo."
-            ClassAnswerVerdict.INCORRECT -> "No pasa nada, revisémoslo con calma en el pizarrón usando directamente tu PDF."
+        val isCorrect = verdict == ClassAnswerVerdict.CORRECT
+        val isMaxRetriesReveal = !isCorrect && retryAttempt >= MAX_QUESTION_RETRIES
+
+        val fallbackFeedback = if (isCorrect) {
+            phraseSelector.correctReaction(tutor)
+        } else {
+            phraseSelector.wrongReaction(tutor, retryAttempt, isMaxRetriesReveal)
         }
+
+        val parsedAltEx = obj.optString("remedialExample").trim()
+            .ifBlank { questionAlternateExample }
+            .ifBlank { step.mustRemember.getOrNull(retryAttempt % step.mustRemember.size.coerceAtLeast(1)).orEmpty() }
+        val parsedHint = obj.optString("guidingHint").trim()
+            .ifBlank { questionHintText }
+            .ifBlank { "Revisa el concepto central en $sourceCitation." }
+        val modelAnswer = expectedAnswerHint.ifBlank { step.expectedAnswerHint.ifBlank { step.keyIdeas.firstOrNull().orEmpty() } }
 
         return GuidedClassAnswerEvaluation(
             verdict = verdict,
             spokenFeedback = obj.optString("spokenFeedback").trim().ifBlank { fallbackFeedback },
             boardCorrectionTitle = obj.optString("boardCorrectionTitle").trim()
-                .ifBlank { if (verdict == ClassAnswerVerdict.CORRECT) "" else "Aclaración en el pizarrón" },
+                .ifBlank { if (isCorrect) "" else if (isMaxRetriesReveal) "Respuesta correcta ($sourceCitation)" else "Otro ejemplo ($sourceCitation)" },
             boardCorrectionSummary = obj.optString("boardCorrectionSummary").trim()
                 .ifBlank {
-                    if (verdict == ClassAnswerVerdict.CORRECT) "" else expectedAnswerHint.ifBlank { step.expectedAnswerHint.ifBlank { step.keyIdeas.firstOrNull().orEmpty() } }
+                    when {
+                        isCorrect -> ""
+                        isMaxRetriesReveal -> modelAnswer
+                        else -> "Vuelve a pensarlo usando el ejemplo distinto y la pista de abajo."
+                    }
                 },
-            remedialExample = obj.optString("remedialExample").trim(),
+            remedialExample = if (isCorrect) "" else parsedAltEx,
             remedialDiagramType = diagType,
             remedialDiagramTitle = obj.optString("remedialDiagramTitle").trim().ifBlank { "Esquema de refuerzo" },
             remedialDiagramNodes = nodes,
             remedialTableRows = rows,
-            usedOfflineFallback = false
+            usedOfflineFallback = false,
+            alternateExample = if (isCorrect) "" else parsedAltEx,
+            hintText = if (isCorrect || isMaxRetriesReveal) "" else parsedHint,
+            revealedAnswerText = if (isMaxRetriesReveal) modelAnswer else "",
+            isMaxRetriesReveal = isMaxRetriesReveal
         )
     }
 
@@ -1511,9 +1951,12 @@ class GuidedClassGenerator(
         pdfContext: String,
         tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         profanityIntensity: Int = 3,
+        retryAttempt: Int = 0,
+        questionAlternateExample: String = "",
+        questionHintText: String = "",
+        sourceCitation: String = "",
         noticeBanner: String
     ): GuidedClassAnswerEvaluation {
-        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val hint = expectedAnswerHint.ifBlank { step.expectedAnswerHint }
         val reference = (hint + " " + step.keyIdeas.joinToString(" ") + " " + step.formulasOrRules.joinToString(" ")).trim()
         val refWords = reference.lowercase()
@@ -1538,65 +1981,52 @@ class GuidedClassGenerator(
         val nodes = step.keyIdeas.take(3).mapIndexed { i, idea ->
             GuidedClassDiagramNode("Clave ${i + 1}", idea.take(90))
         }
-
-        val spokenCorrect = when (tutor) {
-            AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                3 -> "Por fin una respuesta decente. Eso sí cuadra con el PDF: $summary"
-                2 -> "Bien hecho. Captaste el punto exacto del PDF: $summary"
-                else -> "Correcto. Tu respuesta coincide con los puntos clave del PDF: $summary"
-            }
-            AiPersonality.CALM_MENTOR -> "¡Exacto! Tu respuesta coincide con los puntos clave del PDF: $summary"
-            AiPersonality.OPTIMISTIC_COACH -> "¡Muy bien! Captaste lo esencial del PDF: $summary"
+        val isCorrect = verdict == ClassAnswerVerdict.CORRECT
+        val isMaxRetriesReveal = !isCorrect && retryAttempt >= MAX_QUESTION_RETRIES
+        val altExample = questionAlternateExample.ifBlank {
+            val candidates = (step.mustRemember + step.keyIdeas).filter { it.isNotBlank() && it != step.clinicalExampleOrAnalogy }
+            candidates.getOrNull((retryAttempt + 1) % candidates.size.coerceAtLeast(1))
+                ?: "Revisa el ejemplo y las notas en $sourceCitation."
         }
-        val spokenPartial = when (tutor) {
-            AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                3 -> "A medias no me sirve, carajo. Te faltó precisión y te quedaste corto. Mira el pizarrón y completa la idea con lo que dice tu PDF."
-                2 -> "Respuesta a medias. No dejes esto al tanteo; revisa el pizarrón para precisar el punto exacto."
-                else -> "Incompleto. Falta rigor para concretar lo que exige tu PDF; revisa el repaso del pizarrón."
+        val guidingHint = questionHintText.ifBlank {
+            val firstWords = summary.split(Regex("\\s+")).take(4).joinToString(" ")
+            when (tutor) {
+                AiPersonality.CALM_MENTOR -> "Pista: recuerda que en $sourceCitation esta idea comienza relacionándose con \"$firstWords...\""
+                AiPersonality.OPTIMISTIC_COACH -> "Truco: ubica la palabra clave en $sourceCitation cerca de \"$firstWords...\""
+                AiPersonality.STRICT_DRILL -> "Relea $sourceCitation con atención; la respuesta gira en torno a la idea principal del bloque."
             }
-            AiPersonality.CALM_MENTOR -> "Vas bien, pero falta concretar el punto exacto del PDF. Mira el repaso que anoté en el pizarrón."
-            AiPersonality.OPTIMISTIC_COACH -> "Buen avance, solo falta precisar un detalle. Mira el esquema del pizarrón para rematarlo."
-        }
-        val spokenIncorrect = when (tutor) {
-            AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                3 -> "Qué mierda de respuesta, no mames. Déjate de pendejadas y deja de adivinar. Mira el pizarrón y aprende exactamente qué establece tu PDF."
-                2 -> "Qué cagada de respuesta. Estás contestando sin base; corrige ese fallo ahora mirando el pizarrón."
-                else -> "Respuesta incorrecta y sin rigor. Corrige este error revisando el punto exacto de tu PDF en el pizarrón."
-            }
-            AiPersonality.CALM_MENTOR -> "No coincide del todo con lo que dice tu PDF. No te preocupes, repasemos la idea clave en el pizarrón antes de seguir."
-            AiPersonality.OPTIMISTIC_COACH -> "No pasa nada, vamos paso a paso. Revisa el pizarrón para verlo con claridad desde el texto del PDF."
         }
 
         return when (verdict) {
             ClassAnswerVerdict.CORRECT -> GuidedClassAnswerEvaluation(
                 verdict = ClassAnswerVerdict.CORRECT,
-                spokenFeedback = spokenCorrect,
+                spokenFeedback = phraseSelector.correctReaction(tutor),
                 usedOfflineFallback = true,
                 noticeBanner = noticeBanner
             )
-            ClassAnswerVerdict.PARTIAL -> GuidedClassAnswerEvaluation(
-                verdict = ClassAnswerVerdict.PARTIAL,
-                spokenFeedback = spokenPartial,
-                boardCorrectionTitle = "Aclaración: ${step.title}",
-                boardCorrectionSummary = summary,
-                remedialExample = step.formulasOrRules.firstOrNull() ?: step.keyIdeas.firstOrNull().orEmpty(),
+            ClassAnswerVerdict.PARTIAL, ClassAnswerVerdict.INCORRECT -> GuidedClassAnswerEvaluation(
+                verdict = verdict,
+                spokenFeedback = phraseSelector.wrongReaction(tutor, retryAttempt, isMaxRetriesReveal),
+                boardCorrectionTitle = if (isMaxRetriesReveal) {
+                    "Respuesta correcta ($sourceCitation)"
+                } else {
+                    "Reintento ${retryAttempt + 1} de $MAX_QUESTION_RETRIES • ${step.title}"
+                },
+                boardCorrectionSummary = if (isMaxRetriesReveal) {
+                    summary
+                } else {
+                    "Observa este ejemplo distinto basado en $sourceCitation e intenta responder de nuevo."
+                },
+                remedialExample = altExample,
                 remedialDiagramType = if (nodes.size >= 2) GuidedClassDiagramType.FLOW_STEPS else GuidedClassDiagramType.NONE,
                 remedialDiagramTitle = "Síntesis según tu PDF",
                 remedialDiagramNodes = nodes,
                 usedOfflineFallback = true,
-                noticeBanner = noticeBanner
-            )
-            ClassAnswerVerdict.INCORRECT -> GuidedClassAnswerEvaluation(
-                verdict = ClassAnswerVerdict.INCORRECT,
-                spokenFeedback = spokenIncorrect,
-                boardCorrectionTitle = "Corrección en el pizarrón: ${step.title}",
-                boardCorrectionSummary = summary,
-                remedialExample = step.keyIdeas.lastOrNull().orEmpty(),
-                remedialDiagramType = if (nodes.size >= 2) GuidedClassDiagramType.FLOW_STEPS else GuidedClassDiagramType.NONE,
-                remedialDiagramTitle = "Puntos exactos del PDF",
-                remedialDiagramNodes = nodes,
-                usedOfflineFallback = true,
-                noticeBanner = noticeBanner
+                noticeBanner = noticeBanner,
+                alternateExample = altExample,
+                hintText = if (isMaxRetriesReveal) "" else guidingHint,
+                revealedAnswerText = if (isMaxRetriesReveal) summary else "",
+                isMaxRetriesReveal = isMaxRetriesReveal
             )
         }
     }
@@ -1677,7 +2107,7 @@ class GuidedClassGenerator(
         }
 
         /**
-         * Plans 100% of the PDF into small 1-3 page sections (max 5 concepts per section) ordered from page 1..N.
+         * Plans 100% of the PDF into 5-page blocks (max 8 concepts per block) ordered from page 1..N.
          */
         internal fun buildSectionBlueprints(
             pdf: PdfDocumentEntity,
@@ -1689,12 +2119,12 @@ class GuidedClassGenerator(
             val endP = pdf.rangeEndPage.coerceIn(startP, maxP)
 
             if (concepts.isEmpty()) {
-                // Explicit retriever fallback: 1-3 page windows from startP..endP
+                // Explicit retriever fallback: 5-page blocks from startP..endP
                 val out = mutableListOf<GuidedClassSectionBlueprint>()
                 var p = startP
                 var idx = 0
                 while (p <= endP) {
-                    val bEnd = (p + 2).coerceAtMost(endP)
+                    val bEnd = (p + (MAX_PAGES_PER_SECTION - 1)).coerceAtMost(endP)
                     val matchingChunk = chunks.firstOrNull { it.startPage <= bEnd && it.endPage >= p }
                     val title = matchingChunk?.chapterTitle?.takeIf { it.isNotBlank() }
                         ?: if (p == bEnd) "Página $p" else "Páginas $p–$bEnd"

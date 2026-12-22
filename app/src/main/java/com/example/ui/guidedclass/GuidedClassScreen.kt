@@ -97,7 +97,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -153,11 +152,17 @@ fun GuidedClassHost(
             uiState.missingConceptMapPrompt != null -> {
                 vm.dismissMissingConceptMapPrompt()
             }
+            uiState.awaitingPriorKnowledge -> {
+                vm.dismissPriorKnowledgePrompt()
+            }
+            uiState.isInFinalClosing -> {
+                vm.finishClassFromClosing()
+            }
             uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION -> {
                 vm.resumeClassAfterStudentQuestion()
             }
             uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION -> {
-                vm.skipOrContinueAfterCheckpoint()
+                vm.dismissCheckpointToChalkboard()
             }
             uiState.activePlan != null && (uiState.selectedTopic?.pdfs?.size ?: 0) > 1 -> {
                 vm.openPdfPickerForCurrentTopic()
@@ -232,6 +237,10 @@ fun GuidedClassHost(
             onContinueAfterCheckpoint = vm::skipOrContinueAfterCheckpoint,
             onResumeAfterStudentQuestion = vm::resumeClassAfterStudentQuestion,
             onAskAnotherDoubt = { vm.openStudentQuestionPrompt(startVoiceImmediately = false) },
+            onAnswerPriorKnowledge = vm::answerPriorKnowledge,
+            onDismissPriorKnowledge = vm::dismissPriorKnowledgePrompt,
+            onSkipBlock = vm::skipCurrentBlock,
+            onFinishClosing = vm::finishClassFromClosing,
             onRestartFromBeginning = vm::restartFromBeginning,
             onLaunchOralExam = { topicId ->
                 vm.onExitClass()
@@ -292,6 +301,10 @@ private fun GuidedClassContent(
     onContinueAfterCheckpoint: () -> Unit,
     onResumeAfterStudentQuestion: () -> Unit,
     onAskAnotherDoubt: () -> Unit,
+    onAnswerPriorKnowledge: (PriorKnowledgeLevel) -> Unit,
+    onDismissPriorKnowledge: () -> Unit,
+    onSkipBlock: () -> Unit,
+    onFinishClosing: () -> Unit,
     onRestartFromBeginning: () -> Unit,
     onLaunchOralExam: (Long) -> Unit,
     onLaunchActiveStudy: (Long) -> Unit,
@@ -368,11 +381,43 @@ private fun GuidedClassContent(
                 onExit = onExit
             )
         }
+        uiState.awaitingPriorKnowledge -> {
+            PriorKnowledgePromptView(
+                activeTutor = uiState.activeTutor,
+                topicName = uiState.selectedTopic?.name.orEmpty(),
+                questionText = uiState.priorKnowledgeQuestionText.ifBlank { "¿Ya estudiaste este material?" },
+                onSelectLevel = onAnswerPriorKnowledge,
+                onBack = onDismissPriorKnowledge,
+                onExit = onExit
+            )
+        }
+        uiState.activePlan != null && uiState.isInFinalClosing -> {
+            GuidedClassClosingView(
+                plan = uiState.activePlan,
+                uiState = uiState,
+                voiceState = voiceState,
+                onTypedTextChange = onStudentInputTextChange,
+                onSubmitTyped = onSubmitTypedInteraction,
+                onStartVoiceListening = onStartVoiceListening,
+                onStopVoiceListening = onStopVoiceListening,
+                onRepeatVoiceListening = onRepeatVoiceListening,
+                onUpdateCapturedTranscript = onUpdateCapturedTranscript,
+                onConfirmVoiceTranscript = onConfirmVoiceTranscript,
+                onClearVoiceTranscript = onClearVoiceTranscript,
+                onMicPermissionDenied = onMicPermissionDenied,
+                onRetryCheckpoint = onRetryCheckpoint,
+                onContinueAfterCheckpoint = onContinueAfterCheckpoint,
+                onFinishClosing = onFinishClosing,
+                onExit = onExit
+            )
+        }
         uiState.activePlan != null && uiState.isClassCompleted -> {
             GuidedClassCompletedView(
                 plan = uiState.activePlan,
                 coverageReport = uiState.coverageReport,
                 activeTutor = uiState.activeTutor,
+                farewellMessage = uiState.farewellMessage,
+                closingSummaryPoints = uiState.closingSummaryPoints,
                 onLaunchOralExam = { onLaunchOralExam(uiState.activePlan.topicId) },
                 onLaunchActiveStudy = { onLaunchActiveStudy(uiState.activePlan.topicId) },
                 onRestartFromBeginning = onRestartFromBeginning,
@@ -401,6 +446,7 @@ private fun GuidedClassContent(
                     voiceState = voiceState,
                     onPrevious = onPreviousStep,
                     onNext = onNextStep,
+                    onSkipBlock = onSkipBlock,
                     onTogglePause = onTogglePause,
                     onRepeat = onRepeatExplanation,
                     onToggleVoiceMuted = onToggleVoiceMuted,
@@ -991,6 +1037,7 @@ private fun GuidedClassLectureView(
     voiceState: GuidedClassVoiceState,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
+    onSkipBlock: () -> Unit,
     onTogglePause: () -> Unit,
     onRepeat: () -> Unit,
     onToggleVoiceMuted: () -> Unit,
@@ -1168,7 +1215,11 @@ private fun GuidedClassLectureView(
     val checkpoints = step.effectiveCheckpoints()
     val pendingCheckpointIdx = uiState.currentStepPendingCheckpointIndex
     val activeQIdx = uiState.activeCheckpointQuestionIndex.coerceIn(0, (checkpoints.size - 1).coerceAtLeast(0))
-    val activeQText = checkpoints.getOrNull(activeQIdx)?.question ?: step.checkpointQuestion
+    val activeCheckpoint = checkpoints.getOrNull(activeQIdx)
+    val activeQText = activeCheckpoint?.question ?: step.checkpointQuestion
+    val activeQCitation = activeCheckpoint?.sourceCitation.orEmpty()
+        .ifBlank { step.boardSummaryNote.removePrefix("Fuente:").trim() }
+        .ifBlank { "${plan.pdfTitle} • Págs. ${step.startPage1Based}–${step.endPage1Based}" }
     val doneQSet = uiState.completedCheckpointsByStep[step.index].orEmpty()
     val hasMoreCheckpoints = checkpoints.indices.any { it != activeQIdx && it !in doneQSet }
 
@@ -1485,12 +1536,16 @@ private fun GuidedClassLectureView(
                             checkpointTotal = checkpoints.size.coerceAtLeast(1),
                             currentQuestionText = activeQText,
                             hasMoreCheckpointsInSection = hasMoreCheckpoints,
+                            sourceCitation = activeQCitation,
+                            retryAttemptCount = uiState.currentRetryAttemptCount,
+                            onSkipBlock = onSkipBlock,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     } else {
                         LecturerPanel(
                             activeTutor = activeTutor,
                             step = step,
+                            openingIntroMessage = if (stepIndex == 0) uiState.openingIntroMessage else "",
                             isPaused = isPaused,
                             isSpeaking = isTutorSpeaking,
                             voiceMuted = voiceMuted,
@@ -1599,6 +1654,9 @@ private fun GuidedClassLectureView(
                             currentQuestionText = activeQText,
                             hasMoreCheckpointsInSection = hasMoreCheckpoints,
                             onSwitchToChalkboard = { portraitPane = PortraitLecturePane.CHALKBOARD },
+                            sourceCitation = activeQCitation,
+                            retryAttemptCount = uiState.currentRetryAttemptCount,
+                            onSkipBlock = onSkipBlock,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
                     }
@@ -1624,6 +1682,7 @@ private fun GuidedClassLectureView(
                     LecturerPanel(
                         activeTutor = activeTutor,
                         step = step,
+                        openingIntroMessage = if (stepIndex == 0) uiState.openingIntroMessage else "",
                         isPaused = isPaused,
                         isSpeaking = isTutorSpeaking,
                         voiceMuted = voiceMuted,
@@ -1717,6 +1776,13 @@ private fun GuidedClassLectureView(
                         Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Repetir", maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = onSkipBlock,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("guided_skip_block_button")
+                    ) {
+                        Text("Saltar bloque", maxLines = 1)
                     }
                     FilledTonalButton(
                         onClick = onOpenStudentQuestion,
@@ -1942,7 +2008,8 @@ private fun ChalkboardSurface(
                                     if (detail.exactData.isNotBlank()) {
                                         Text(
                                             text = "Dato exacto: ${detail.exactData}",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = chalkGold
                                         )
                                     }
@@ -1999,7 +2066,7 @@ private fun ChalkboardSurface(
                             step.exactFactsAndNumbers.forEach { fact ->
                                 Text(
                                     text = "• $fact",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = chalkWhite
                                 )
                             }
@@ -2020,7 +2087,8 @@ private fun ChalkboardSurface(
                         ) {
                             Text(
                                 text = formula,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
                                 color = chalkGold,
                                 modifier = Modifier.padding(10.dp)
                             )
@@ -2319,6 +2387,7 @@ private fun ChalkboardComposeDiagram(
 private fun LecturerPanel(
     activeTutor: AiPersonality,
     step: GuidedClassStep,
+    openingIntroMessage: String = "",
     isPaused: Boolean,
     isSpeaking: Boolean,
     voiceMuted: Boolean,
@@ -2348,7 +2417,8 @@ private fun LecturerPanel(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     CharacterAvatarBadge(personality = activeTutor, size = 38.dp)
                     Column {
@@ -2359,12 +2429,14 @@ private fun LecturerPanel(
                         )
                         val statusText = when {
                             isPaused -> "Clase en pausa"
-                            else -> "Explicación guiada"
+                            else -> step.boardSummaryNote.removePrefix("Fuente:").trim().ifBlank { "Explicación guiada" }
                         }
                         Text(
                             text = statusText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isSpeaking) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isSpeaking) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -2375,12 +2447,28 @@ private fun LecturerPanel(
 
             HorizontalDivider()
 
-            Box(
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (openingIntroMessage.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth().testTag("guided_opening_intro_banner")
+                    ) {
+                        Text(
+                            text = openingIntroMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 Text(
                     text = step.toshiroExplanation,
                     style = MaterialTheme.typography.bodyLarge
@@ -2419,10 +2507,291 @@ private fun LecturerPanel(
 }
 
 @Composable
+private fun PriorKnowledgePromptView(
+    activeTutor: AiPersonality,
+    topicName: String,
+    questionText: String,
+    onSelectLevel: (PriorKnowledgeLevel) -> Unit,
+    onBack: () -> Unit,
+    onExit: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            border = BorderStroke(1.4.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth().testTag("prior_knowledge_prompt_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CharacterAvatarBadge(personality = activeTutor, size = 68.dp)
+                Text(
+                    text = "Prof. ${activeTutor.characterName}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                if (topicName.isNotBlank()) {
+                    Text(
+                        text = topicName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                Text(
+                    text = questionText,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Tu respuesta se guarda solo para esta clase y ajusta la profundidad y cantidad de preguntas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                PriorKnowledgeLevel.entries.forEach { level ->
+                    val tag = "prior_knowledge_${level.id}_btn"
+                    if (level == PriorKnowledgeLevel.SKIMMED) {
+                        FilledTonalButton(
+                            onClick = { onSelectLevel(level) },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(level.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(level.shortBadge, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    } else if (level == PriorKnowledgeLevel.ALREADY_STUDIED) {
+                        Button(
+                            onClick = { onSelectLevel(level) },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(level.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(level.shortBadge, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onSelectLevel(level) },
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(level.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(level.shortBadge, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(onClick = onBack, modifier = Modifier.minimumInteractiveComponentSize()) {
+                        Text("Volver")
+                    }
+                    TextButton(onClick = onExit, modifier = Modifier.minimumInteractiveComponentSize()) {
+                        Text("Salir")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GuidedClassClosingView(
+    plan: GuidedClassPlan,
+    uiState: GuidedClassUiState,
+    voiceState: GuidedClassVoiceState,
+    onTypedTextChange: (String) -> Unit,
+    onSubmitTyped: () -> Unit,
+    onStartVoiceListening: () -> Unit,
+    onStopVoiceListening: () -> Unit,
+    onRepeatVoiceListening: () -> Unit,
+    onUpdateCapturedTranscript: (String) -> Unit,
+    onConfirmVoiceTranscript: () -> Unit,
+    onClearVoiceTranscript: () -> Unit,
+    onMicPermissionDenied: () -> Unit,
+    onRetryCheckpoint: () -> Unit,
+    onContinueAfterCheckpoint: () -> Unit,
+    onFinishClosing: () -> Unit,
+    onExit: () -> Unit
+) {
+    val activeTutor = uiState.activeTutor
+    val currentStep = uiState.currentStep ?: plan.steps.lastOrNull()
+    val finalQ = uiState.activeFinalQuestion
+    val totalFinal = uiState.finalQuestions.size.coerceAtLeast(1)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                CharacterAvatarBadge(personality = activeTutor, size = 40.dp)
+                Column {
+                    Text(
+                        text = "Cierre de la clase",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Prof. ${activeTutor.characterName} • ${plan.pdfTitle}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            OutlinedButton(onClick = onExit, modifier = Modifier.minimumInteractiveComponentSize()) {
+                Text("Salir")
+            }
+        }
+
+        if (uiState.isLoadingFinalClosing) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "Preparando resumen de cierre y 3 preguntas finales...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            return@Column
+        }
+
+        if (uiState.closingIntroMessage.isNotBlank()) {
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = uiState.closingIntroMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        if (uiState.closingSummaryPoints.isNotEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth().testTag("guided_closing_summary_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Resumen clave (${uiState.closingSummaryPoints.size} puntos)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    uiState.closingSummaryPoints.forEachIndexed { idx, point ->
+                        Text(
+                            text = "${idx + 1}. $point",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+
+        if (finalQ != null && currentStep != null) {
+            GuidedClassInteractiveQaPanel(
+                mode = ClassInteractionMode.CHECKPOINT_QUESTION,
+                activeTutor = activeTutor,
+                step = currentStep,
+                voiceState = voiceState,
+                typedText = uiState.studentInputText,
+                isEvaluating = uiState.isEvaluatingInteraction,
+                isTutorSpeaking = false,
+                checkpointEvaluation = uiState.checkpointEvaluation,
+                studentQuestionReply = null,
+                fishRewardNotice = uiState.fishRewardNotice,
+                onTypedTextChange = onTypedTextChange,
+                onSubmitTyped = onSubmitTyped,
+                onStartVoiceListening = onStartVoiceListening,
+                onStopVoiceListening = onStopVoiceListening,
+                onRepeatVoiceListening = onRepeatVoiceListening,
+                onUpdateCapturedTranscript = onUpdateCapturedTranscript,
+                onConfirmVoiceTranscript = onConfirmVoiceTranscript,
+                onClearVoiceTranscript = onClearVoiceTranscript,
+                onMicPermissionDenied = onMicPermissionDenied,
+                onRetryCheckpoint = onRetryCheckpoint,
+                onContinueAfterCheckpoint = onContinueAfterCheckpoint,
+                onResumeAfterStudentQuestion = {},
+                onAskAnotherDoubt = {},
+                checkpointIndex = uiState.finalQuestionIndex,
+                checkpointTotal = totalFinal,
+                currentQuestionText = finalQ.question,
+                hasMoreCheckpointsInSection = uiState.hasMoreFinalQuestions,
+                sourceCitation = finalQ.sourceCitation.ifBlank { "${plan.pdfTitle} • Págs. 1–${plan.totalPages}" },
+                retryAttemptCount = uiState.currentRetryAttemptCount,
+                isFinalClosingQuestion = true,
+                onSkipBlock = onFinishClosing,
+                modifier = Modifier.fillMaxWidth()
+            )
+        } else {
+            Button(
+                onClick = onFinishClosing,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Text("Ver reporte final")
+            }
+        }
+    }
+}
+
+@Composable
 private fun GuidedClassCompletedView(
     plan: GuidedClassPlan,
     coverageReport: GuidedClassCoverageReport?,
     activeTutor: AiPersonality,
+    farewellMessage: String = "",
+    closingSummaryPoints: List<String> = emptyList(),
     onLaunchOralExam: () -> Unit,
     onLaunchActiveStudy: () -> Unit,
     onRestartFromBeginning: () -> Unit,
@@ -2467,12 +2836,53 @@ private fun GuidedClassCompletedView(
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
+                if (farewellMessage.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = farewellMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 Text(
-                    text = "Recorriste las ${plan.steps.size} secciones de \"${plan.pdfTitle}\" (${plan.topicName}).",
+                    text = "Recorriste los ${plan.steps.size} bloques de \"${plan.pdfTitle}\" (${plan.topicName}).",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                if (closingSummaryPoints.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Puntos clave de cierre",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            closingSummaryPoints.forEachIndexed { idx, pt ->
+                                Text(
+                                    text = "${idx + 1}. $pt",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
 
                 if (coverageReport != null) {
                     Surface(

@@ -244,6 +244,9 @@ class GuidedClassProgressStore(context: Context) {
                         put("question", cp.question)
                         put("expectedAnswerHint", cp.expectedAnswerHint)
                         put("conceptNames", JSONArray(cp.conceptNames))
+                        put("sourceCitation", cp.sourceCitation)
+                        put("alternateExample", cp.alternateExample)
+                        put("hintText", cp.hintText)
                     })
                 }
             })
@@ -318,7 +321,10 @@ class GuidedClassProgressStore(context: Context) {
                             GuidedClassCheckpointItem(
                                 question = q,
                                 expectedAnswerHint = cp.optString("expectedAnswerHint").trim(),
-                                conceptNames = cNames
+                                conceptNames = cNames,
+                                sourceCitation = cp.optString("sourceCitation").trim(),
+                                alternateExample = cp.optString("alternateExample").trim(),
+                                hintText = cp.optString("hintText").trim()
                             )
                         )
                     }
