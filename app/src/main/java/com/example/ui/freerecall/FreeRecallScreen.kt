@@ -1257,22 +1257,29 @@ private fun FollowUpQuestionsPhaseView(
     val question = state.activeFollowUpQuestion ?: return
     val semantics = LocalSenseiSemanticColors.current
     val currentFeedback = state.followUpCurrentResult
-    val readableFeedback = remember(question.questionText, question.expectedAnswer, currentFeedback) {
+    val activeFollowUpReadableText = remember(question.questionText, question.expectedAnswer, currentFeedback) {
         currentFeedback?.let { fb ->
             buildString {
                 append(fb.verdict.label).append(". ")
                 if (fb.feedback.isNotBlank()) append(fb.feedback).append(" ")
                 append("Respuesta según el documento: ").append(question.expectedAnswer)
             }
+        } ?: question.questionText
+    }
+    val activeFollowUpEventKey = remember(state.followUpIndex, question.questionText, currentFeedback?.verdict) {
+        if (currentFeedback != null) {
+            "fr_fu_fb_${state.followUpIndex}_${currentFeedback.verdict}"
+        } else {
+            "fr_fu_q_${state.followUpIndex}_${question.questionText.hashCode()}"
         }
     }
 
-    LaunchedEffect(state.followUpIndex, currentFeedback?.verdict, currentFeedback?.feedback) {
-        if (currentFeedback != null && !readableFeedback.isNullOrBlank()) {
+    LaunchedEffect(activeFollowUpEventKey, activeFollowUpReadableText) {
+        if (activeFollowUpReadableText.isNotBlank() && activeFollowUpEventKey.isNotEmpty()) {
             supertonicReader?.maybeAutoRead(
-                text = readableFeedback,
+                text = activeFollowUpReadableText,
                 personality = state.personality,
-                eventKey = "fr_fu_${state.followUpIndex}_${currentFeedback.verdict}"
+                eventKey = activeFollowUpEventKey
             )
         } else {
             supertonicReader?.stop()
@@ -1287,7 +1294,7 @@ private fun FollowUpQuestionsPhaseView(
         item {
             SupertonicReaderBar(
                 personality = state.personality,
-                currentReadableText = readableFeedback
+                currentReadableText = activeFollowUpReadableText
             )
         }
         item {

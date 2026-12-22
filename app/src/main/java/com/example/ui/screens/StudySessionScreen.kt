@@ -315,19 +315,25 @@ fun StudySessionScreen(
     val topicName = topics.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
 
     val supertonicReader = LocalSupertonicReader.current
-    val supportsSessionReader = studyState.mode == StudyMode.INFINITE_EXAM || studyState.mode == StudyMode.SMART_REVIEW
+    val supportsSessionReader = studyState.mode == StudyMode.INFINITE_EXAM ||
+        studyState.mode == StudyMode.SMART_REVIEW ||
+        studyState.mode == StudyMode.EXAM_SIMULATION
     if (supportsSessionReader) {
         StopSupertonicOnDispose()
     }
     val sessionReadableText = remember(
         studyState.mode,
         question.id,
+        question.questionText,
         question.questionType,
         question.correctAnswer,
         studyState.flashcardFlipped,
         studyState.feedback
     ) {
         when {
+            studyState.mode == StudyMode.EXAM_SIMULATION -> {
+                question.questionText
+            }
             studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN" && studyState.flashcardFlipped -> {
                 "Respuesta esperada: ${question.correctAnswer}"
             }
@@ -345,6 +351,9 @@ fun StudySessionScreen(
                     if (fb.howToFix.isNotBlank()) append("Formulación correcta: ").append(fb.howToFix)
                 }
             }
+            supportsSessionReader -> {
+                question.questionText
+            }
             else -> null
         }
     }
@@ -356,19 +365,23 @@ fun StudySessionScreen(
         studyState.feedback?.howToFix
     ) {
         when {
+            studyState.mode == StudyMode.EXAM_SIMULATION -> {
+                "sim_q_${question.id}"
+            }
             studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN" && studyState.flashcardFlipped -> {
                 "sr_open_${question.id}_revealed"
             }
             supportsSessionReader && studyState.feedback != null -> {
-                "q_${studyState.mode.name}_${question.id}_${studyState.feedback.scorePercent}"
+                "q_${studyState.mode.name}_fb_${question.id}_${studyState.feedback.scorePercent}"
+            }
+            supportsSessionReader -> {
+                "q_${studyState.mode.name}_q_${question.id}"
             }
             else -> ""
         }
     }
     LaunchedEffect(studyState.mode, question.id, sessionEventKey, sessionReadableText) {
-        if (studyState.mode == StudyMode.EXAM_SIMULATION) {
-            supertonicReader?.stop()
-        } else if (supportsSessionReader && !sessionReadableText.isNullOrBlank() && sessionEventKey.isNotEmpty()) {
+        if (supportsSessionReader && !sessionReadableText.isNullOrBlank() && sessionEventKey.isNotEmpty()) {
             supertonicReader?.maybeAutoRead(
                 text = sessionReadableText,
                 personality = preferences.personality,

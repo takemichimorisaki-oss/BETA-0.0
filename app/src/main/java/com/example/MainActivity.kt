@@ -184,11 +184,14 @@ private fun SenseiPinguiApp(
 
     val appContext = LocalContext.current
     val supertonicReader = remember(appContext) { SupertonicReaderController(appContext) }
+    LaunchedEffect(supertonicReader) {
+        supertonicReader.preloadIfReady(preferences.personality)
+    }
     DisposableEffect(supertonicReader) {
         onDispose { supertonicReader.release() }
     }
-    LaunchedEffect(studyState.mode, guidedClassLaunchArgs) {
-        if (studyState.mode == StudyMode.LIVE_ORAL_EXAM || guidedClassLaunchArgs != null) {
+    LaunchedEffect(studyState.mode) {
+        if (studyState.mode == StudyMode.LIVE_ORAL_EXAM) {
             supertonicReader.stop()
         }
     }

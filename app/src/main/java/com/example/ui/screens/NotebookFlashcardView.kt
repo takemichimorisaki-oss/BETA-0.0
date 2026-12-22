@@ -84,20 +84,33 @@ internal fun NotebookFlashcardSessionView(
     val topicName = currentCard?.let { c -> topics.firstOrNull { it.id == c.topicId }?.name }
         ?: topics.firstOrNull { it.id in studyState.selectedTopicIds }?.name
         ?: "Tema"
-    val revealedCardText = if (currentCard != null && studyState.flashcardFlipped) {
-        buildString {
-            if (currentCard.keyConcept.isNotBlank()) append(currentCard.keyConcept).append(". ")
-            append(currentCard.backAnswer)
+    val activeCardText = remember(currentCard?.id, studyState.flashcardFlipped) {
+        if (currentCard == null) {
+            null
+        } else if (studyState.flashcardFlipped) {
+            buildString {
+                if (currentCard.keyConcept.isNotBlank()) append(currentCard.keyConcept).append(". ")
+                append(currentCard.backAnswer)
+            }
+        } else {
+            currentCard.frontQuestion
         }
-    } else {
-        null
     }
-    LaunchedEffect(currentCard?.id, studyState.flashcardFlipped) {
-        if (currentCard != null && studyState.flashcardFlipped && !revealedCardText.isNullOrBlank()) {
+    val activeCardEventKey = remember(currentCard?.id, studyState.flashcardFlipped) {
+        if (currentCard == null) {
+            ""
+        } else if (studyState.flashcardFlipped) {
+            "fc_${currentCard.id}_back"
+        } else {
+            "fc_${currentCard.id}_front"
+        }
+    }
+    LaunchedEffect(currentCard?.id, studyState.flashcardFlipped, activeCardEventKey) {
+        if (currentCard != null && !activeCardText.isNullOrBlank() && activeCardEventKey.isNotEmpty()) {
             supertonicReader?.maybeAutoRead(
-                text = revealedCardText,
+                text = activeCardText,
                 personality = personality,
-                eventKey = "fc_${currentCard.id}_back"
+                eventKey = activeCardEventKey
             )
         } else {
             supertonicReader?.stop()
@@ -173,7 +186,7 @@ internal fun NotebookFlashcardSessionView(
                 }
                 SupertonicReaderBar(
                     personality = personality,
-                    currentReadableText = revealedCardText
+                    currentReadableText = activeCardText
                 )
             }
         }

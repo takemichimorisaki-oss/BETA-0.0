@@ -17,17 +17,23 @@ object SupertonicConfig {
     // Ajustes persistidos de Supertonic 3
     const val KEY_VOICE_ENABLED = "voice_enabled"
     const val KEY_AUTO_READ_ENABLED = "auto_read_enabled"
+    const val KEY_AUTO_READ_DEFAULT_MIGRATED = "auto_read_default_migrated_v2"
     const val KEY_LINK_VOICE_TO_TUTOR = "link_voice_to_tutor"
     const val KEY_MANUAL_VOICE_ID = "manual_voice_style_id"
     const val KEY_SPEECH_SPEED = "speech_speed"
 
     const val DEFAULT_LANG = "es"
-    const val DEFAULT_TOTAL_STEPS = 5
+    // 3 pasos reduce notablemente la latencia inicial manteniendo buena inteligibilidad en español.
+    const val DEFAULT_TOTAL_STEPS = 3
     const val DEFAULT_SPEED = 1.0f
     const val MIN_SPEED = 0.75f
     const val MAX_SPEED = 1.35f
-    const val MAX_CHUNK_CHARS = 300
-    const val SILENCE_BETWEEN_CHUNKS_SEC = 0.25f
+
+    // Primer fragmento corto para empezar a hablar más rápido; siguientes un poco más largos para fluidez.
+    const val FIRST_CHUNK_MAX_CHARS = 110
+    const val MAX_CHUNK_CHARS = 210
+    const val SILENCE_BETWEEN_CHUNKS_SEC = 0.14f
+    const val MAX_CACHE_BYTES = 24 * 1024 * 1024 // 24 MB de caché PCM en memoria
 
     data class ModelAsset(
         val relativePath: String,

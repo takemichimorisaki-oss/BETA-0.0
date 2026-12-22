@@ -88,7 +88,18 @@ class SupertonicReaderController(context: Context) {
     private val _uiState = MutableStateFlow(
         SupertonicReaderUiState(
             voiceEnabled = prefs.getBoolean(SupertonicConfig.KEY_VOICE_ENABLED, true),
-            autoReadEnabled = prefs.getBoolean(SupertonicConfig.KEY_AUTO_READ_ENABLED, false),
+            autoReadEnabled = run {
+                val migrated = prefs.getBoolean(SupertonicConfig.KEY_AUTO_READ_DEFAULT_MIGRATED, false)
+                if (!migrated) {
+                    prefs.edit()
+                        .putBoolean(SupertonicConfig.KEY_AUTO_READ_ENABLED, true)
+                        .putBoolean(SupertonicConfig.KEY_AUTO_READ_DEFAULT_MIGRATED, true)
+                        .apply()
+                    true
+                } else {
+                    prefs.getBoolean(SupertonicConfig.KEY_AUTO_READ_ENABLED, true)
+                }
+            },
             linkVoiceToTutor = prefs.getBoolean(SupertonicConfig.KEY_LINK_VOICE_TO_TUTOR, true),
             manualVoiceStyleId = prefs.getString(SupertonicConfig.KEY_MANUAL_VOICE_ID, "M1") ?: "M1",
             speechSpeed = prefs.getFloat(SupertonicConfig.KEY_SPEECH_SPEED, SupertonicConfig.DEFAULT_SPEED)
@@ -100,6 +111,7 @@ class SupertonicReaderController(context: Context) {
 
     private var speakJob: Job? = null
     private var downloadJob: Job? = null
+    private var preloadJob: Job? = null
 
     fun resolveVoice(personality: AiPersonality): SupertonicConfig.VoiceStyleSpec {
         val st = _uiState.value
@@ -110,13 +122,33 @@ class SupertonicReaderController(context: Context) {
         }
     }
 
+    /** Precarga una sola vez los modelos ONNX en segundo plano al abrir la app. */
+    fun preloadIfReady(personality: AiPersonality) {
+        if (preloadJob?.isActive == true || engine.isModelLoaded()) return
+        if (!_uiState.value.voiceEnabled) return
+        val voice = resolveVoice(personality)
+        preloadJob = scope.launch {
+            runCatching {
+                engine.preload(voice)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.message ?: "Error al precargar Supertonic 3.")
+                }
+            }
+        }
+    }
+
     fun setVoiceEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(SupertonicConfig.KEY_VOICE_ENABLED, enabled).apply()
-        _uiState.update { it.copy(voiceEnabled = enabled, errorMessage = null) }
+        prefs.edit()
+            .putBoolean(SupertonicConfig.KEY_VOICE_ENABLED, enabled)
+            .putBoolean(SupertonicConfig.KEY_AUTO_READ_ENABLED, enabled)
+            .apply()
+        _uiState.update { it.copy(voiceEnabled = enabled, autoReadEnabled = enabled, errorMessage = null) }
         if (!enabled) {
             stop()
         } else {
             refreshDiagnostics()
+            preloadIfReady(_uiState.value.lastTutor)
         }
     }
 

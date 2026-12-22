@@ -118,6 +118,9 @@ import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.components.ToriiGateMotifIcon
 import com.example.ui.theme.LocalSenseiSemanticColors
+import com.example.voice.supertonic.LocalSupertonicReader
+import com.example.voice.supertonic.StopSupertonicOnDispose
+import com.example.voice.supertonic.SupertonicReaderBar
 
 private enum class PortraitLecturePane {
     CHALKBOARD,
@@ -143,6 +146,13 @@ fun GuidedClassHost(
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     val topics by vm.availableTopics.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
+    val supertonicReader = LocalSupertonicReader.current
+    StopSupertonicOnDispose()
+    LaunchedEffect(voiceState.isListening) {
+        if (voiceState.isListening) {
+            supertonicReader?.stop()
+        }
+    }
 
     BackHandler {
         when {
@@ -1252,6 +1262,73 @@ private fun GuidedClassLectureView(
     val doneQSet = uiState.completedCheckpointsByStep[step.index].orEmpty()
     val hasMoreCheckpoints = checkpoints.indices.any { it != activeQIdx && it !in doneQSet }
 
+    val supertonicReader = LocalSupertonicReader.current
+    val lectureReadableText = remember(
+        step.index,
+        step.toshiroExplanation,
+        uiState.interactionMode,
+        activeQText,
+        uiState.checkpointEvaluation,
+        uiState.studentQuestionReply
+    ) {
+        when {
+            uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION && uiState.checkpointEvaluation != null -> {
+                val ev = uiState.checkpointEvaluation
+                buildString {
+                    when (ev.verdict) {
+                        ClassAnswerVerdict.CORRECT -> append("Correcto. ")
+                        ClassAnswerVerdict.PARTIAL -> append("Casi completo. ")
+                        ClassAnswerVerdict.INCORRECT -> append("Necesitamos corregir esto. ")
+                    }
+                    if (ev.spokenFeedback.isNotBlank()) append(ev.spokenFeedback).append(" ")
+                    if (ev.boardCorrectionSummary.isNotBlank()) append(ev.boardCorrectionSummary).append(" ")
+                    if (ev.revealedAnswerText.isNotBlank()) append("Respuesta correcta: ").append(ev.revealedAnswerText)
+                }
+            }
+            uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION && activeQText.isNotBlank() -> {
+                activeQText
+            }
+            uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION && uiState.studentQuestionReply != null -> {
+                uiState.studentQuestionReply.answerText
+            }
+            else -> step.toshiroExplanation
+        }
+    }
+    val lectureEventKey = remember(
+        step.index,
+        activeTutor.id,
+        uiState.interactionMode,
+        activeQIdx,
+        uiState.checkpointEvaluation?.verdict,
+        uiState.checkpointEvaluation?.spokenFeedback,
+        uiState.studentQuestionReply?.answerText
+    ) {
+        when {
+            uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION && uiState.checkpointEvaluation != null -> {
+                val ev = uiState.checkpointEvaluation
+                "gc_cp_fb_${step.index}_${activeQIdx}_${ev.verdict}_${ev.spokenFeedback.hashCode()}"
+            }
+            uiState.interactionMode == ClassInteractionMode.CHECKPOINT_QUESTION && activeQText.isNotBlank() -> {
+                "gc_cp_q_${step.index}_${activeQIdx}_${activeTutor.id}"
+            }
+            uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION && uiState.studentQuestionReply != null -> {
+                "gc_sq_${step.index}_${uiState.studentQuestionReply.answerText.hashCode()}"
+            }
+            else -> "gc_step_${step.index}_${activeTutor.id}"
+        }
+    }
+    LaunchedEffect(lectureEventKey, lectureReadableText, voiceState.isListening, voiceMuted, isPaused) {
+        if (voiceState.isListening || voiceMuted || isPaused) {
+            supertonicReader?.stop()
+        } else if (lectureReadableText.isNotBlank()) {
+            supertonicReader?.maybeAutoRead(
+                text = lectureReadableText,
+                personality = activeTutor,
+                eventKey = lectureEventKey
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1462,6 +1539,11 @@ private fun GuidedClassLectureView(
                 modifier = Modifier.testTag("guided_class_penguin_canvas")
             )
         }
+
+        SupertonicReaderBar(
+            personality = activeTutor,
+            currentReadableText = lectureReadableText
+        )
 
         if (!plan.usedConceptMap) {
             Surface(
@@ -2544,6 +2626,16 @@ private fun PriorKnowledgePromptView(
     onBack: () -> Unit,
     onExit: () -> Unit
 ) {
+    val supertonicReader = LocalSupertonicReader.current
+    LaunchedEffect(questionText, topicName, activeTutor.id) {
+        if (questionText.isNotBlank()) {
+            supertonicReader?.maybeAutoRead(
+                text = questionText,
+                personality = activeTutor,
+                eventKey = "gc_pk_${topicName}_${activeTutor.id}_${questionText.hashCode()}"
+            )
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2581,6 +2673,10 @@ private fun PriorKnowledgePromptView(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
+                )
+                SupertonicReaderBar(
+                    personality = activeTutor,
+                    currentReadableText = questionText
                 )
                 Text(
                     text = "Tu respuesta se guarda solo para esta clase y ajusta la profundidad y cantidad de preguntas.",
@@ -2666,6 +2762,69 @@ private fun GuidedClassClosingView(
     val currentStep = uiState.currentStep ?: plan.steps.lastOrNull()
     val finalQ = uiState.activeFinalQuestion
     val totalFinal = uiState.finalQuestions.size.coerceAtLeast(1)
+    val supertonicReader = LocalSupertonicReader.current
+
+    val closingReadableText = remember(
+        uiState.isLoadingFinalClosing,
+        uiState.checkpointEvaluation,
+        uiState.finalQuestionIndex,
+        finalQ?.question,
+        uiState.closingIntroMessage,
+        uiState.closingSummaryPoints
+    ) {
+        when {
+            uiState.isLoadingFinalClosing -> ""
+            uiState.checkpointEvaluation != null -> {
+                val ev = uiState.checkpointEvaluation
+                buildString {
+                    when (ev.verdict) {
+                        ClassAnswerVerdict.CORRECT -> append("Correcto. ")
+                        ClassAnswerVerdict.PARTIAL -> append("Casi completo. ")
+                        ClassAnswerVerdict.INCORRECT -> append("Necesitamos corregir esto. ")
+                    }
+                    if (ev.spokenFeedback.isNotBlank()) append(ev.spokenFeedback).append(" ")
+                    if (ev.boardCorrectionSummary.isNotBlank()) append(ev.boardCorrectionSummary).append(" ")
+                    if (ev.revealedAnswerText.isNotBlank()) append("Respuesta correcta: ").append(ev.revealedAnswerText)
+                }
+            }
+            finalQ != null && uiState.finalQuestionIndex > 0 -> finalQ.question
+            else -> buildString {
+                if (uiState.closingIntroMessage.isNotBlank()) append(uiState.closingIntroMessage).append(" ")
+                if (uiState.closingSummaryPoints.isNotEmpty()) {
+                    append("Resumen clave. ")
+                    append(uiState.closingSummaryPoints.joinToString(". ")).append(". ")
+                }
+                if (finalQ != null) append("Pregunta final: ").append(finalQ.question)
+            }
+        }
+    }
+    val closingEventKey = remember(
+        uiState.isLoadingFinalClosing,
+        activeTutor.id,
+        uiState.finalQuestionIndex,
+        uiState.checkpointEvaluation?.verdict,
+        uiState.checkpointEvaluation?.spokenFeedback
+    ) {
+        when {
+            uiState.isLoadingFinalClosing -> ""
+            uiState.checkpointEvaluation != null -> {
+                val ev = uiState.checkpointEvaluation
+                "gc_close_fb_${uiState.finalQuestionIndex}_${ev.verdict}_${ev.spokenFeedback.hashCode()}"
+            }
+            else -> "gc_close_q_${uiState.finalQuestionIndex}_${activeTutor.id}"
+        }
+    }
+    LaunchedEffect(closingEventKey, closingReadableText, voiceState.isListening, uiState.isLoadingFinalClosing) {
+        if (voiceState.isListening || uiState.isLoadingFinalClosing) {
+            supertonicReader?.stop()
+        } else if (closingReadableText.isNotBlank() && closingEventKey.isNotEmpty()) {
+            supertonicReader?.maybeAutoRead(
+                text = closingReadableText,
+                personality = activeTutor,
+                eventKey = closingEventKey
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -2703,6 +2862,13 @@ private fun GuidedClassClosingView(
             OutlinedButton(onClick = onExit, modifier = Modifier.minimumInteractiveComponentSize()) {
                 Text("Salir")
             }
+        }
+
+        if (!uiState.isLoadingFinalClosing && closingReadableText.isNotBlank()) {
+            SupertonicReaderBar(
+                personality = activeTutor,
+                currentReadableText = closingReadableText
+            )
         }
 
         if (uiState.isLoadingFinalClosing) {

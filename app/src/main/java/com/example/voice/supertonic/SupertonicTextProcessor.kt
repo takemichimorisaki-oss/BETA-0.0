@@ -8,6 +8,8 @@ import java.text.Normalizer
  * Port Kotlin de UnicodeProcessor y chunkText del ejemplo oficial Java (Helper.java)
  * de https://github.com/supertone-inc/supertonic, adaptado para español (<es>...</es>)
  * preservando caracteres precompuestos como ñ/á/é/í/ó/ú cuando existen en unicode_indexer.json.
+ *
+ * Incluye división en oraciones con primer fragmento corto para arrancar el audio más rápido.
  */
 internal class SupertonicTextProcessor(indexerFile: File) {
 
@@ -34,6 +36,7 @@ internal class SupertonicTextProcessor(indexerFile: File) {
             .replace('–', '-')
             .replace('—', '-')
             .replace('•', ',')
+            .replace('\n', ' ')
             .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -44,10 +47,18 @@ internal class SupertonicTextProcessor(indexerFile: File) {
         return text
     }
 
-    fun chunkText(raw: String, maxLen: Int = SupertonicConfig.MAX_CHUNK_CHARS): List<String> {
+    /**
+     * Divide en oraciones: el primer fragmento se acorta (<= FIRST_CHUNK_MAX_CHARS)
+     * para iniciar la reproducción antes mientras se sintetiza el resto.
+     */
+    fun chunkText(
+        raw: String,
+        firstMaxLen: Int = SupertonicConfig.FIRST_CHUNK_MAX_CHARS,
+        maxLen: Int = SupertonicConfig.MAX_CHUNK_CHARS
+    ): List<String> {
         val cleaned = cleanTextForSpeech(raw)
         if (cleaned.isEmpty()) return emptyList()
-        if (cleaned.length <= maxLen) return listOf(cleaned)
+        if (cleaned.length <= firstMaxLen) return listOf(cleaned)
 
         val sentences = cleaned.split(Regex("(?<=[.!?])\\s+"))
             .map { it.trim() }
@@ -56,37 +67,50 @@ internal class SupertonicTextProcessor(indexerFile: File) {
         val chunks = mutableListOf<String>()
         val current = StringBuilder()
 
+        fun activeLimit(): Int = if (chunks.isEmpty()) firstMaxLen else maxLen
+
         fun flushCurrent() {
             val s = current.toString().trim()
             if (s.isNotEmpty()) chunks.add(s)
             current.setLength(0)
         }
 
-        for (sentence in sentences) {
-            if (sentence.length > maxLen) {
-                flushCurrent()
-                val clauses = sentence.split(Regex("(?<=[,;:])\\s+"))
-                for (clause in clauses) {
-                    if (clause.length > maxLen) {
-                        val words = clause.split(Regex("\\s+"))
-                        for (w in words) {
-                            if (current.isNotEmpty() && current.length + 1 + w.length > maxLen) {
-                                flushCurrent()
-                            }
-                            if (current.isNotEmpty()) current.append(' ')
-                            current.append(w)
-                        }
-                    } else {
-                        if (current.isNotEmpty() && current.length + 1 + clause.length > maxLen) {
+        fun splitOversized(piece: String) {
+            val clauses = piece.split(Regex("(?<=[,;:])\\s+"))
+            for (clause in clauses) {
+                val limit = activeLimit()
+                if (clause.length > limit) {
+                    val words = clause.split(Regex("\\s+"))
+                    for (w in words) {
+                        val wl = activeLimit()
+                        if (current.isNotEmpty() && current.length + 1 + w.length > wl) {
                             flushCurrent()
                         }
                         if (current.isNotEmpty()) current.append(' ')
-                        current.append(clause)
+                        current.append(w)
                     }
+                    flushCurrent()
+                } else {
+                    if (current.isNotEmpty() && current.length + 1 + clause.length > limit) {
+                        flushCurrent()
+                    }
+                    if (current.isNotEmpty()) current.append(' ')
+                    current.append(clause)
                 }
+            }
+            flushCurrent()
+        }
+
+        for (sentence in sentences) {
+            val limit = activeLimit()
+            if (sentence.length > limit) {
                 flushCurrent()
+                splitOversized(sentence)
+            } else if (chunks.isEmpty() && current.isEmpty()) {
+                // Empezar con la primera oración sola para reducir al mínimo el tiempo hasta el primer sonido
+                chunks.add(sentence)
             } else {
-                if (current.isNotEmpty() && current.length + 1 + sentence.length > maxLen) {
+                if (current.isNotEmpty() && current.length + 1 + sentence.length > limit) {
                     flushCurrent()
                 }
                 if (current.isNotEmpty()) current.append(' ')

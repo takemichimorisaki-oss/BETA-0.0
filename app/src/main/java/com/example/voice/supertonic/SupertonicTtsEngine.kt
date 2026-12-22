@@ -12,13 +12,17 @@ import android.media.AudioTrack
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.Random
 import kotlin.coroutines.coroutineContext
@@ -39,6 +43,7 @@ data class SupertonicDiagnostics(
     val mediaVolume: Int = -1,
     val mediaMaxVolume: Int = -1,
     val audioTrackState: String = "",
+    val fromCache: Boolean = false,
     val lastDetail: String = ""
 ) {
     fun toCompactString(): String {
@@ -50,6 +55,7 @@ data class SupertonicDiagnostics(
             if (peakAmplitude > 0f) {
                 append(" • pico ${String.format(Locale.US, "%.3f", peakAmplitude)}")
             }
+            if (fromCache) append(" • caché")
             if (mediaVolume >= 0 && mediaMaxVolume > 0) {
                 append(" • vol $mediaVolume/$mediaMaxVolume")
             }
@@ -60,11 +66,11 @@ data class SupertonicDiagnostics(
 
 /**
  * Motor local de síntesis con Supertonic 3 + ONNX Runtime (com.microsoft.onnxruntime).
- * Sigue el flujo oficial de github.com/supertone-inc/supertonic (java/Helper.java y ExampleONNX.java):
- *   1) duration_predictor.onnx (text_ids, style_dp, text_mask -> duration)
- *   2) text_encoder.onnx (text_ids, style_ttl, text_mask -> text_emb)
- *   3) vector_estimator.onnx x total_step (noisy_latent, text_emb, style_ttl, latent_mask, text_mask, current_step, total_step -> denoised_latent)
- *   4) vocoder.onnx (latent -> wav)
+ * Optimizaciones:
+ * - Precarga única en segundo plano al abrir la app (preload).
+ * - División en oraciones con pipeline productor/consumidor: reproduce la 1.ª mientras genera la siguiente.
+ * - Caché LRU en memoria de fragmentos PCM ya sintetizados.
+ * - Pasos de inferencia reducidos (DEFAULT_TOTAL_STEPS = 3).
  *
  * NO utiliza Android TextToSpeech como reemplazo ni falla en silencio.
  */
@@ -92,7 +98,17 @@ class SupertonicTtsEngine(
         val dpDims: LongArray
     )
 
+    private data class SynthesizedChunk(
+        val pcm: FloatArray,
+        val predictedSec: Float,
+        val peak: Float,
+        val rms: Float,
+        val nanCount: Int,
+        val fromCache: Boolean
+    )
+
     private val lock = Any()
+    private val cacheLock = Any()
     private var env: OrtEnvironment? = null
     private var durationSession: OrtSession? = null
     private var textEncoderSession: OrtSession? = null
@@ -103,16 +119,58 @@ class SupertonicTtsEngine(
     private val voiceStyleCache = mutableMapOf<String, VoiceStyleTensors>()
     private val rng = Random()
 
+    // Caché LRU en memoria (clave = styleId|speed|steps|texto)
+    private val audioCache = LinkedHashMap<String, Pair<FloatArray, Float>>(48, 0.75f, true)
+    private var cacheBytes = 0L
+
     @Volatile
     private var activeTrack: AudioTrack? = null
 
     @Volatile
     private var stopRequested = false
 
+    fun isModelLoaded(): Boolean = synchronized(lock) {
+        durationSession != null && textEncoderSession != null &&
+            vectorEstimatorSession != null && vocoderSession != null &&
+            metadata != null && textProcessor != null
+    }
+
     fun readMediaVolume(): Pair<Int, Int> {
         val vol = runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
         val maxVol = runCatching { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrDefault(-1)
         return vol to maxVol
+    }
+
+    /** Precarga una sola vez en segundo plano los 4 modelos ONNX y el estilo inicial. */
+    suspend fun preload(initialVoice: SupertonicConfig.VoiceStyleSpec? = null) = withContext(Dispatchers.Default) {
+        synchronized(lock) {
+            if (!modelManager.areAllAssetsValid()) return@withContext
+            ensureLoadedLocked()
+            if (initialVoice != null) {
+                runCatching { loadVoiceStyleLocked(initialVoice) }
+            }
+        }
+    }
+
+    private fun getCachedChunk(key: String): Pair<FloatArray, Float>? = synchronized(cacheLock) {
+        audioCache[key]
+    }
+
+    private fun putCachedChunk(key: String, samples: FloatArray, predictedSec: Float) {
+        val entryBytes = samples.size.toLong() * 4L
+        if (entryBytes <= 0L || entryBytes > SupertonicConfig.MAX_CACHE_BYTES / 2) return
+        synchronized(cacheLock) {
+            val prev = audioCache.remove(key)
+            if (prev != null) cacheBytes -= prev.first.size.toLong() * 4L
+            audioCache[key] = samples to predictedSec
+            cacheBytes += entryBytes
+            val it = audioCache.entries.iterator()
+            while (cacheBytes > SupertonicConfig.MAX_CACHE_BYTES && it.hasNext()) {
+                val evicted = it.next()
+                cacheBytes -= evicted.value.first.size.toLong() * 4L
+                it.remove()
+            }
+        }
     }
 
     private fun ensureLoadedLocked() {
@@ -233,6 +291,11 @@ class SupertonicTtsEngine(
         }
     }
 
+    /**
+     * Pipeline en paralelo:
+     * - Productor (Default): sintetiza la oración i+1 (o la obtiene de la caché en 0 ms).
+     * - Consumidor (IO): reproduce la oración i en un único AudioTrack continuo.
+     */
     suspend fun synthesizeAndPlay(
         text: String,
         styleSpec: SupertonicConfig.VoiceStyleSpec,
@@ -261,8 +324,12 @@ class SupertonicTtsEngine(
             throw IllegalStateException("No hay texto válido para leer en voz alta.")
         }
 
+        val clampedSpeed = speed.coerceIn(SupertonicConfig.MIN_SPEED, SupertonicConfig.MAX_SPEED)
+        val clampedSteps = totalSteps.coerceIn(2, 12)
+        val speedKey = String.format(Locale.US, "%.2f", clampedSpeed)
         val silenceSamples = (sampleRate * SupertonicConfig.SILENCE_BETWEEN_CHUNKS_SEC).toInt().coerceAtLeast(0)
-        var startedPlayingCallback = false
+        val silencePcm = ShortArray(silenceSamples)
+
         var lastDiag = SupertonicDiagnostics(
             sampleRateHz = sampleRate,
             styleId = styleSpec.styleId,
@@ -270,73 +337,257 @@ class SupertonicTtsEngine(
             mediaMaxVolume = mediaMaxVol
         )
 
-        for ((chunkIdx, chunk) in chunks.withIndex()) {
-            coroutineContext.ensureActive()
-            if (stopRequested) break
+        val channel = Channel<SynthesizedChunk>(capacity = 2)
+        var producerError: Throwable? = null
 
-            val (wavFloats, predictedSec) = synchronized(lock) {
-                synthesizeSingleChunkLocked(
-                    chunk = chunk,
-                    styleSpec = styleSpec,
-                    meta = meta,
-                    speed = speed.coerceIn(SupertonicConfig.MIN_SPEED, SupertonicConfig.MAX_SPEED),
-                    totalSteps = totalSteps.coerceIn(2, 12)
-                )
-            }
+        coroutineScope {
+            val producer = launch(Dispatchers.Default) {
+                try {
+                    for (chunk in chunks) {
+                        ensureActive()
+                        if (stopRequested) break
 
-            // Analizar amplitud para NO fallar en silencio si ONNX produce ceros o NaN
-            var peak = 0f
-            var sumSq = 0.0
-            var nanCount = 0
-            for (s in wavFloats) {
-                if (!s.isFinite()) {
-                    nanCount++
-                    continue
+                        val cacheKey = "${styleSpec.styleId}|$speedKey|$clampedSteps|$chunk"
+                        val cached = getCachedChunk(cacheKey)
+                        val wavFloats: FloatArray
+                        val predictedSec: Float
+                        val fromCache: Boolean
+
+                        if (cached != null) {
+                            wavFloats = cached.first
+                            predictedSec = cached.second
+                            fromCache = true
+                        } else {
+                            val generated = synchronized(lock) {
+                                synthesizeSingleChunkLocked(
+                                    chunk = chunk,
+                                    styleSpec = styleSpec,
+                                    meta = meta,
+                                    speed = clampedSpeed,
+                                    totalSteps = clampedSteps
+                                )
+                            }
+                            wavFloats = generated.first
+                            predictedSec = generated.second
+                            fromCache = false
+                        }
+
+                        var peak = 0f
+                        var sumSq = 0.0
+                        var nanCount = 0
+                        for (s in wavFloats) {
+                            if (!s.isFinite()) {
+                                nanCount++
+                                continue
+                            }
+                            val a = abs(s)
+                            if (a > peak) peak = a
+                            sumSq += (s * s).toDouble()
+                        }
+                        val rms = if (wavFloats.isNotEmpty()) sqrt(sumSq / wavFloats.size).toFloat() else 0f
+
+                        if (wavFloats.isEmpty()) {
+                            throw IllegalStateException("ONNX (vocoder) devolvió 0 muestras de audio para la voz ${styleSpec.styleId}.")
+                        }
+                        if (nanCount == wavFloats.size) {
+                            throw IllegalStateException("ONNX generó audio inválido (todo NaN/Infinito) para la voz ${styleSpec.styleId}.")
+                        }
+                        if (peak < 0.0005f || rms < 0.00005f) {
+                            throw IllegalStateException(
+                                "ONNX generó silencio (pico=${String.format(Locale.US, "%.5f", peak)}, rms=${String.format(Locale.US, "%.5f", rms)}, muestras=${wavFloats.size}, ${sampleRate} Hz)."
+                            )
+                        }
+
+                        if (!fromCache) {
+                            putCachedChunk(cacheKey, wavFloats, predictedSec)
+                        }
+
+                        channel.send(
+                            SynthesizedChunk(
+                                pcm = wavFloats,
+                                predictedSec = predictedSec,
+                                peak = peak,
+                                rms = rms,
+                                nanCount = nanCount,
+                                fromCache = fromCache
+                            )
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    producerError = t
+                } finally {
+                    channel.close()
                 }
-                val a = abs(s)
-                if (a > peak) peak = a
-                sumSq += (s * s).toDouble()
-            }
-            val rms = if (wavFloats.isNotEmpty()) sqrt(sumSq / wavFloats.size).toFloat() else 0f
-
-            lastDiag = lastDiag.copy(
-                predictedDurationSec = predictedSec,
-                generatedSamples = wavFloats.size,
-                peakAmplitude = peak,
-                rmsAmplitude = rms,
-                lastDetail = if (nanCount > 0) "$nanCount muestras NaN" else "PCM generado"
-            )
-            onDiagnostics(lastDiag)
-
-            if (wavFloats.isEmpty()) {
-                throw IllegalStateException("ONNX (vocoder) devolvió 0 muestras de audio para la voz ${styleSpec.styleId}.")
-            }
-            if (nanCount == wavFloats.size) {
-                throw IllegalStateException("ONNX generó audio inválido (todo NaN/Infinito) para la voz ${styleSpec.styleId}.")
-            }
-            if (peak < 0.0005f || rms < 0.00005f) {
-                throw IllegalStateException(
-                    "ONNX generó silencio (pico=${String.format(Locale.US, "%.5f", peak)}, rms=${String.format(Locale.US, "%.5f", rms)}, muestras=${wavFloats.size}, ${sampleRate} Hz)."
-                )
             }
 
-            if (!startedPlayingCallback) {
-                startedPlayingCallback = true
-                onSynthesisFinished()
-            }
+            // Consumidor: abre AudioTrack una sola vez y reproduce la 1.ª oración mientras se genera la siguiente
+            withContext(Dispatchers.IO) {
+                var track: AudioTrack? = null
+                var focusReq: AudioFocusRequest? = null
+                var startedPlayingCallback = false
+                var totalFramesWritten = 0L
 
-            coroutineContext.ensureActive()
-            if (stopRequested) break
+                try {
+                    var idx = 0
+                    for (item in channel) {
+                        coroutineContext.ensureActive()
+                        if (stopRequested) break
 
-            val trackStateLabel = playFloatPcm(wavFloats, sampleRate)
-            lastDiag = lastDiag.copy(audioTrackState = trackStateLabel, lastDetail = "AudioTrack: $trackStateLabel")
-            onDiagnostics(lastDiag)
+                        lastDiag = lastDiag.copy(
+                            predictedDurationSec = item.predictedSec,
+                            generatedSamples = item.pcm.size,
+                            peakAmplitude = item.peak,
+                            rmsAmplitude = item.rms,
+                            fromCache = item.fromCache,
+                            lastDetail = if (item.nanCount > 0) "${item.nanCount} muestras NaN" else "PCM generado"
+                        )
+                        onDiagnostics(lastDiag)
 
-            if (chunkIdx < chunks.lastIndex && silenceSamples > 0 && !stopRequested) {
-                playFloatPcm(FloatArray(silenceSamples), sampleRate, allowSilence = true)
+                        if (track == null) {
+                            val opened = openAudioTrack(sampleRate)
+                            track = opened.first
+                            focusReq = opened.second
+                            activeTrack = track
+                            track.play()
+                        }
+
+                        if (!startedPlayingCallback) {
+                            startedPlayingCallback = true
+                            onSynthesisFinished()
+                        }
+
+                        val pcm16 = convertToPcm16(item.pcm)
+                        writeAllFrames(track, pcm16)
+                        totalFramesWritten += pcm16.size
+
+                        if (idx < chunks.lastIndex && silencePcm.isNotEmpty() && !stopRequested) {
+                            writeAllFrames(track, silencePcm)
+                            totalFramesWritten += silencePcm.size
+                        }
+                        idx++
+                    }
+
+                    val err = producerError
+                    if (err != null) {
+                        throw err
+                    }
+
+                    if (track != null && !stopRequested && totalFramesWritten > 0L) {
+                        val expected = totalFramesWritten.toInt()
+                        val remainingMs = ((expected.toLong() * 1000L / sampleRate) + 900L).coerceAtMost(8_000L)
+                        val deadlineMs = System.currentTimeMillis() + remainingMs
+                        while (!stopRequested && System.currentTimeMillis() < deadlineMs) {
+                            val head = runCatching { track.playbackHeadPosition }.getOrDefault(expected)
+                            if (head >= expected - 128) break
+                            Thread.sleep(25L)
+                        }
+                        lastDiag = lastDiag.copy(audioTrackState = "OK (${sampleRate} Hz)", lastDetail = "AudioTrack: OK (${sampleRate} Hz)")
+                        onDiagnostics(lastDiag)
+                    }
+                } finally {
+                    producer.cancel()
+                    if (track != null) {
+                        if (activeTrack === track) activeTrack = null
+                        runCatching { track.stop() }
+                        runCatching { track.release() }
+                    }
+                    abandonFocus(focusReq)
+                }
             }
         }
         lastDiag
+    }
+
+    private fun openAudioTrack(sampleRate: Int): Pair<AudioTrack, AudioFocusRequest?> {
+        val minBufBytes = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        if (minBufBytes <= 0) {
+            throw IllegalStateException(
+                "AudioTrack no soporta ${sampleRate} Hz mono PCM-16 en este teléfono (código=$minBufBytes)."
+            )
+        }
+        val targetBufBytes = max(minBufBytes * 2, sampleRate)
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+            .build()
+
+        val focusReq: AudioFocusRequest? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(audioAttrs)
+                .setOnAudioFocusChangeListener { }
+                .build()
+                .also { audioManager.requestAudioFocus(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            null
+        }
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(audioAttrs)
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(targetBufBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        if (track.state != AudioTrack.STATE_INITIALIZED) {
+            val badState = track.state
+            track.release()
+            abandonFocus(focusReq)
+            throw IllegalStateException(
+                "No se pudo inicializar AudioTrack (state=$badState, ${sampleRate} Hz, buffer=$targetBufBytes bytes)."
+            )
+        }
+        return track to focusReq
+    }
+
+    private fun convertToPcm16(samples: FloatArray): ShortArray {
+        val pcm16 = ShortArray(samples.size)
+        var peak = 0f
+        for (s in samples) {
+            if (s.isFinite()) {
+                val a = abs(s)
+                if (a > peak) peak = a
+            }
+        }
+        val gain = if (peak in 0.001f..0.35f) (0.75f / peak).coerceAtMost(6.0f) else 1.0f
+        for (i in samples.indices) {
+            val raw = samples[i]
+            val clamped = if (raw.isFinite()) (raw * gain).coerceIn(-1.0f, 1.0f) else 0f
+            pcm16[i] = (clamped * 32767.0f).toInt().toShort()
+        }
+        return pcm16
+    }
+
+    private suspend fun writeAllFrames(track: AudioTrack, pcm16: ShortArray) {
+        var offset = 0
+        val chunk = 2048
+        while (offset < pcm16.size && !stopRequested) {
+            coroutineContext.ensureActive()
+            val toWrite = minOf(chunk, pcm16.size - offset)
+            val written = track.write(pcm16, offset, toWrite)
+            if (written < 0) {
+                throw IllegalStateException("AudioTrack.write falló (código=$written, ${audioTrackErrorLabel(written)}).")
+            }
+            if (written == 0) {
+                Thread.sleep(10L)
+                continue
+            }
+            offset += written
+        }
     }
 
     private fun synthesizeSingleChunkLocked(
@@ -510,120 +761,6 @@ class SupertonicTtsEngine(
         return out
     }
 
-    private suspend fun playFloatPcm(
-        samples: FloatArray,
-        sampleRate: Int,
-        allowSilence: Boolean = false
-    ): String = withContext(Dispatchers.IO) {
-        if (samples.isEmpty() || stopRequested) return@withContext "cancelado"
-
-        // Si la señal es real pero muy baja, normalizar suavemente hasta ~0.85 evitando clipping
-        val pcm16 = ShortArray(samples.size)
-        if (!allowSilence) {
-            var peak = 0f
-            for (s in samples) {
-                if (s.isFinite()) {
-                    val a = abs(s)
-                    if (a > peak) peak = a
-                }
-            }
-            val gain = if (peak in 0.001f..0.35f) (0.75f / peak).coerceAtMost(6.0f) else 1.0f
-            for (i in samples.indices) {
-                val raw = samples[i]
-                val clamped = if (raw.isFinite()) (raw * gain).coerceIn(-1.0f, 1.0f) else 0f
-                pcm16[i] = (clamped * 32767.0f).toInt().toShort()
-            }
-        }
-
-        val minBufBytes = AudioTrack.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        if (minBufBytes <= 0) {
-            throw IllegalStateException(
-                "AudioTrack no soporta ${sampleRate} Hz mono PCM-16 en este teléfono (código=$minBufBytes)."
-            )
-        }
-
-        val targetBufBytes = max(minBufBytes * 2, sampleRate) // ~0.5 s de colchón a 16-bit mono
-
-        val audioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-
-        val focusReq: AudioFocusRequest? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                .setAudioAttributes(audioAttrs)
-                .setOnAudioFocusChangeListener { }
-                .build()
-                .also { audioManager.requestAudioFocus(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-            null
-        }
-
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(audioAttrs)
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-            )
-            .setBufferSizeInBytes(targetBufBytes)
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-
-        if (track.state != AudioTrack.STATE_INITIALIZED) {
-            val badState = track.state
-            track.release()
-            abandonFocus(focusReq)
-            throw IllegalStateException(
-                "No se pudo inicializar AudioTrack (state=$badState, ${sampleRate} Hz, buffer=$targetBufBytes bytes)."
-            )
-        }
-
-        activeTrack = track
-        try {
-            track.play()
-            var offset = 0
-            val chunk = 2048
-            while (offset < pcm16.size && !stopRequested) {
-                coroutineContext.ensureActive()
-                val toWrite = minOf(chunk, pcm16.size - offset)
-                val written = track.write(pcm16, offset, toWrite)
-                if (written < 0) {
-                    throw IllegalStateException("AudioTrack.write falló (código=$written, ${audioTrackErrorLabel(written)}).")
-                }
-                if (written == 0) {
-                    Thread.sleep(10L)
-                    continue
-                }
-                offset += written
-            }
-
-            if (!stopRequested) {
-                val expectedFrames = pcm16.size
-                val deadlineMs = System.currentTimeMillis() + ((expectedFrames.toLong() * 1000L / sampleRate) + 900L)
-                while (!stopRequested && System.currentTimeMillis() < deadlineMs) {
-                    val head = runCatching { track.playbackHeadPosition }.getOrDefault(expectedFrames)
-                    if (head >= expectedFrames - 128) break
-                    Thread.sleep(25L)
-                }
-            }
-            return@withContext "OK (${sampleRate} Hz)"
-        } finally {
-            if (activeTrack === track) activeTrack = null
-            runCatching { track.stop() }
-            runCatching { track.release() }
-            abandonFocus(focusReq)
-        }
-    }
-
     private fun abandonFocus(focusReq: AudioFocusRequest?) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focusReq != null) {
@@ -653,6 +790,10 @@ class SupertonicTtsEngine(
         vectorEstimatorSession = null
         vocoderSession = null
         voiceStyleCache.clear()
+        synchronized(cacheLock) {
+            audioCache.clear()
+            cacheBytes = 0L
+        }
     }
 
     fun release() {
