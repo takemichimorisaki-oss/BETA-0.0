@@ -711,23 +711,38 @@ object DocumentAnchoredQuestionGenerator {
 
         val senseiComment = when (personality) {
             AiPersonality.STRICT_DRILL -> if (isCorrect) {
-                if (level >= 3) "Toshiro: Bien. Respuesta sólida y respaldada." else "Toshiro: Correcto y preciso."
+                if (level >= 3) "Dr. Toshiro Nakamura: Bien. Respuesta sólida y respaldada." else "Dr. Toshiro Nakamura: Correcto y preciso."
             } else {
                 when (level) {
-                    3 -> "Toshiro: Qué mierda de respuesta, no mames. Te falta precisión; lee la cita exacta:"
-                    2 -> "Toshiro: Qué cagada de respuesta. Corrige el concepto con la cita exacta:"
-                    else -> "Toshiro: Respuesta incompleta o imprecisa. Revisa la cita exacta:"
+                    3 -> "Dr. Toshiro Nakamura: Qué mierda de respuesta, no mames. Te falta precisión; lee la cita exacta:"
+                    2 -> "Dr. Toshiro Nakamura: Qué cagada de respuesta. Corrige el concepto con la cita exacta:"
+                    else -> "Dr. Toshiro Nakamura: Respuesta incompleta o imprecisa. Revisa la cita exacta:"
                 }
             }
             AiPersonality.CALM_MENTOR -> if (isCorrect) {
-                "Sofi: ¡Muy bien! Tu respuesta coincide con la idea clave del texto."
+                "Dra. Sofía Méndez: ¡Muy bien! Tu respuesta coincide con la idea clave del texto."
             } else {
-                "Sofi: Buen intento, vamos a compararla con la respuesta modelo y su cita."
+                "Dra. Sofía Méndez: Buen intento, vamos paso a paso a compararla con la respuesta modelo y su cita."
             }
             AiPersonality.OPTIMISTIC_COACH -> if (isCorrect) {
-                "Marco: ¡Excelente! Dominaste la idea principal."
+                "Dr. Marco Rivas: ¡Excelente! Arma un truco mental rápido con esa cita para no olvidarla."
             } else {
-                "Marco: Vas bien, solo ajusta estos puntos usando la cita del documento."
+                "Dr. Marco Rivas: Vas bien; ajusta el punto clave usando la cita del documento."
+            }
+            AiPersonality.CLINICAL_CASES -> if (isCorrect) {
+                "Dra. Valeria Castellanos: Correcto. Buen criterio respaldado por la fuente para analizar un caso."
+            } else {
+                "Dra. Valeria Castellanos: Ojo clínico: en un caso real esa imprecisión pesa. Contrasta con la cita exacta:"
+            }
+            AiPersonality.COMPETITIVE_COACH -> if (isCorrect) {
+                "Dra. Camila Herrera: ¡Acertaste! Mantén esa velocidad y precisión en la siguiente."
+            } else {
+                "Dra. Camila Herrera: Se escapó esta ronda. Revisa la cita clave y vuelve más fuerte:"
+            }
+            AiPersonality.KIND_PSYCHOLOGIST -> if (isCorrect) {
+                "Psic. Diego Fuentes: ¡Muy bien! Tómate un segundo para valorar tu avance."
+            } else {
+                "Psic. Diego Fuentes: Tranquilo, no pasa nada. Veamos la cita del PDF con calma y sin presión:"
             }
         }
 

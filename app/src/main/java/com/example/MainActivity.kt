@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +69,7 @@ import com.example.ui.components.OfflineCapabilitiesDialog
 import com.example.ui.components.PenguinMascotActions
 import com.example.ui.components.PenguinWardrobeSheet
 import com.example.ui.components.PersonalityAndVoiceSheet
+import com.example.ui.freerecall.FreeRecallHost
 import com.example.ui.guidedclass.GuidedClassHost
 import com.example.ui.screens.BackupAndSettingsScreen
 import com.example.ui.screens.DojoHomeScreen
@@ -76,6 +79,9 @@ import com.example.ui.screens.StudyPlanScreen
 import com.example.ui.screens.StudySessionScreen
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SenseiPinguiTheme
+import com.example.voice.supertonic.LocalSupertonicReader
+import com.example.voice.supertonic.SupertonicDownloadDialog
+import com.example.voice.supertonic.SupertonicReaderController
 
 private enum class AppTab(
     val route: String,
@@ -176,6 +182,17 @@ private fun SenseiPinguiApp(
     val smartReviewSummaries by viewModel.smartReviewSummaries.collectAsStateWithLifecycle()
     val smartReviewReminderSettings by viewModel.smartReviewReminderSettings.collectAsStateWithLifecycle()
 
+    val appContext = LocalContext.current
+    val supertonicReader = remember(appContext) { SupertonicReaderController(appContext) }
+    DisposableEffect(supertonicReader) {
+        onDispose { supertonicReader.release() }
+    }
+    LaunchedEffect(studyState.mode, guidedClassLaunchArgs) {
+        if (studyState.mode == StudyMode.LIVE_ORAL_EXAM || guidedClassLaunchArgs != null) {
+            supertonicReader.stop()
+        }
+    }
+
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage
@@ -213,8 +230,11 @@ private fun SenseiPinguiApp(
 
     CompositionLocalProvider(
         LocalPenguinMascotState provides penguinState,
-        LocalPenguinMascotActions provides mascotActions
+        LocalPenguinMascotActions provides mascotActions,
+        LocalSupertonicReader provides supertonicReader
     ) {
+        SupertonicDownloadDialog(reader = supertonicReader)
+
         if (showPenguinWardrobe) {
             PenguinWardrobeSheet(onDismiss = { showPenguinWardrobe = false })
         }
@@ -438,7 +458,29 @@ private fun SenseiPinguiApp(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
-                            AppTab.STUDY -> StudySessionScreen(
+                            AppTab.STUDY -> if (
+                                studyState.isActive &&
+                                studyState.mode == StudyMode.ACTIVE_STUDY &&
+                                studyState.retryErrorEntryId == null &&
+                                studyState.completedSessionSummary == null
+                            ) {
+                                FreeRecallHost(
+                                    appContainer = appContainer,
+                                    initialSelectedTopicIds = studyState.selectedTopicIds,
+                                    onOpenLibrary = {
+                                        viewModel.exitStudySession()
+                                        currentTab = AppTab.LIBRARY
+                                    },
+                                    onOpenPersonalitySheet = { showPersonalitySheet = true },
+                                    onOpenConnectivityDialog = { showConnectivityDialog = true },
+                                    onPenguinReact = viewModel::notifyPenguinFromFreeRecall,
+                                    onExit = {
+                                        viewModel.exitStudySession()
+                                        currentTab = AppTab.DOJO
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            } else StudySessionScreen(
                                 studyState = studyState,
                                 liveOralState = liveOralState,
                                 preferences = preferences,

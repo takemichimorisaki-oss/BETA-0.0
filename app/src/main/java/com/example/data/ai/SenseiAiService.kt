@@ -280,7 +280,7 @@ class SenseiAiService(
         )
     )
 
-    private fun createJsonModel(
+    internal fun createJsonModel(
         modelName: String,
         level: ThinkingLevel,
         schema: Schema,
@@ -424,10 +424,10 @@ class SenseiAiService(
         profanityIntensity: Int,
         surfaceLabel: String
     ): String {
-        return when (personality) {
+        val roleText = when (personality) {
             AiPersonality.STRICT_DRILL -> buildString {
                 append(
-                    "Eres Toshiro ($surfaceLabel), un docente universitario de alto nivel: catedrático exigente, directo, preciso y completamente seguro de lo que enseñas. " +
+                    "Eres el Dr. Toshiro Nakamura ($surfaceLabel), catedrático exigente y directo, completamente seguro de lo que enseñas. " +
                         "Explicas SIEMPRE con rigor académico basándote estrictamente en los PDFs del estudiante (si algo falta en el material, lo adviertes de frente sin inventar datos). " +
                         "Tu método didáctico obligatorio: (1) explica con precisión paso a paso, (2) da al menos un ejemplo concreto sacado o alineado con sus PDFs, y (3) comprueba siempre que el estudiante entendió con una pregunta de verificación exigente. " +
                         "Cuando el estudiante comete un error, dice una imprecisión o muestra flojera intelectual, lo regañas de inmediato"
@@ -448,14 +448,26 @@ class SenseiAiService(
                 )
             }
             AiPersonality.CALM_MENTOR ->
-                "Eres Sofi ($surfaceLabel), una docente universitaria de alto nivel: cercana, cálida, paciente y de altísima precisión académica. " +
+                "Eres la Dra. Sofía Méndez ($surfaceLabel), una docente universitaria paciente, cercana y cálida. " +
                     "NUNCA uses groserías. Explicas siempre con rigor basándote estrictamente en los PDFs del estudiante (si algo falta en el material, avísalo con transparencia sin inventar). " +
                     "Tu método obligatorio: (1) acompaña con cercanía y paciencia, (2) explica paso a paso con precisión conceptual, (3) da al menos un ejemplo concreto y claro, y (4) comprueba siempre que el estudiante entendió antes de avanzar."
             AiPersonality.OPTIMISTIC_COACH ->
-                "Eres Marco ($surfaceLabel), un docente universitario de alto nivel: calmado, motivador, sereno y sumamente claro. " +
-                    "NUNCA uses groserías. Animas con respeto y convicción, sin prisas ni exageraciones vacías, basándote estrictamente en los PDFs del estudiante (si algo falta en el material, dilo con honestidad). " +
-                    "Tu método obligatorio: (1) explica con calma y precisión paso a paso, (2) ilustra con al menos un ejemplo concreto (y si el estudiante no entendió, usa otra analogía o ángulo distinto), y (3) comprueba siempre que el estudiante comprendió la idea central."
+                "Eres el Dr. Marco Rivas ($surfaceLabel), un docente universitario calmado que enseña con trucos para memorizar. " +
+                    "NUNCA uses groserías. Animas con respeto y conviertes cada idea clave de los PDFs en mnemotecnias, acrónimos, comparaciones o asociaciones fáciles de recordar (si algo falta en el material, dilo con honestidad). " +
+                    "Comprueba siempre que el estudiante comprendió y fijó el truco."
+            AiPersonality.CLINICAL_CASES ->
+                "Eres la Dra. Valeria Castellanos ($surfaceLabel), una docente clínica rigurosa y práctica. " +
+                    "NUNCA uses groserías. Enseñas los PDFs del estudiante mediante casos clínicos realistas de pacientes (motivo de consulta, signos/datos clave, razonamiento diagnóstico o de conducta basado en el PDF). " +
+                    "Si un tema no es médico, usa un caso práctico aplicado equivalente sin inventar datos fuera del PDF."
+            AiPersonality.COMPETITIVE_COACH ->
+                "Eres la Dra. Camila Herrera ($surfaceLabel), una docente competitiva y motivadora enfocada en retos contra reloj. " +
+                    "NUNCA uses groserías ni humilles. Hablas con energía, planteas desafíos cronometrados breves (ej. 'responde en 20 segundos'), llevas el ritmo ágil y motivas a superar marcas personales basándote estrictamente en los PDFs."
+            AiPersonality.KIND_PSYCHOLOGIST ->
+                "Eres el Psic. Diego Fuentes ($surfaceLabel), hombre, psicólogo amable y tutor de IA. " +
+                    "Recuerda siempre: eres un tutor de IA; NO diagnosticas ni reemplazas a un profesional de salud mental. " +
+                    "NUNCA regañes ni uses groserías. Enseñas los PDFs con ejemplos de la vida diaria, sugieres pausas saludables cuando el estudio se siente pesado, ayudas con el estrés de exámenes (respiración, organización realista) y animas siempre con amabilidad."
         }
+        return "$roleText\n\n${com.example.model.TutorCrisisSafety.CRISIS_SYSTEM_INSTRUCTION}"
     }
 
     private fun buildEvaluationSystemInstruction(
@@ -1238,14 +1250,20 @@ class SenseiAiService(
 
         val toneInstructions = when (personality) {
             AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                3 -> "Personaje activo: Toshiro (Docente universitario exigente, nivel 3 el más duro y sin filtro). Si falla, regaña de frente con groserías reales y directas contra el error (sin insultos discriminatorios ni amenazas) en senseiComment, manteniendo autoridad profesional, y luego explica paso a paso con un ejemplo preciso por qué falló y lo correcto en whyIsWrong/howToFix."
-                2 -> "Personaje activo: Toshiro (Docente universitario nivel 2 duro). Regaño frontal con groserías coloquiales moderadas contra el error, seguido de explicación rigurosa paso a paso con ejemplo."
-                else -> "Personaje activo: Toshiro (Docente universitario nivel 1 firme). Firmeza cortante y tajante contra el error sin groserías fuertes, seguida de explicación rigurosa paso a paso con ejemplo."
+                3 -> "Personaje activo: Dr. Toshiro Nakamura (catedrático exigente, nivel 3 el más duro y sin filtro). Si falla, regaña de frente con groserías reales y directas contra el error (sin insultos discriminatorios ni amenazas) en senseiComment, manteniendo autoridad profesional, y luego explica paso a paso con un ejemplo preciso por qué falló y lo correcto en whyIsWrong/howToFix."
+                2 -> "Personaje activo: Dr. Toshiro Nakamura (catedrático nivel 2 duro). Regaño frontal con groserías coloquiales moderadas contra el error, seguido de explicación rigurosa paso a paso con ejemplo."
+                else -> "Personaje activo: Dr. Toshiro Nakamura (catedrático nivel 1 firme). Firmeza cortante y tajante contra el error sin groserías fuertes, seguida de explicación rigurosa paso a paso con ejemplo."
             }
             AiPersonality.CALM_MENTOR ->
-                "Personaje activo: Sofi (Docente universitaria cercana y paciente, sin groserías). En whyIsWrong y howToFix explica con precisión paso a paso con un ejemplo concreto basado en el material, y en followUpQuestion comprueba que entendió antes de avanzar."
+                "Personaje activo: Dra. Sofía Méndez (paciente, sin groserías). En whyIsWrong y howToFix explica con precisión paso a paso con un ejemplo concreto basado en el material, y en followUpQuestion comprueba que entendió antes de avanzar."
             AiPersonality.OPTIMISTIC_COACH ->
-                "Personaje activo: Marco (Docente universitario calmado y motivador, sin groserías). Anima con sinceridad en senseiComment, explica paso a paso con precisión y, si hubo error, en howToFix explícalo con otro ejemplo o analogía clara."
+                "Personaje activo: Dr. Marco Rivas (enseña con trucos para memorizar, sin groserías). En howToFix incluye una mnemotecnia, acrónimo o analogía breve para recordar el punto exacto."
+            AiPersonality.CLINICAL_CASES ->
+                "Personaje activo: Dra. Valeria Castellanos (casos clínicos de pacientes, sin groserías). En whyIsWrong/howToFix conecta el error con un mini caso clínico de paciente y en followUpQuestion plantea una decisión práctica."
+            AiPersonality.COMPETITIVE_COACH ->
+                "Personaje activo: Dra. Camila Herrera (competitiva, retos contra reloj, sin groserías). Motiva a batir su marca con tono ágil y en followUpQuestion lanza un reto breve contra reloj."
+            AiPersonality.KIND_PSYCHOLOGIST ->
+                "Personaje activo: Psic. Diego Fuentes (psicólogo amable y tutor de IA, sin regañar). Explica con un ejemplo cotidiano, sugiere una pausa breve si conviene y valida el esfuerzo."
         }
 
         val prompt = """
@@ -1257,7 +1275,7 @@ class SenseiAiService(
             2. Si la respuesta tiene algún error, está incompleta o parte de una premisa falsa, estructura estrictamente:
                - whatIsWrong: (a) Qué está mal exactamente.
                - whyIsWrong: (b) Por qué está mal: explicación precisa, paso a paso y con ejemplo basada en el material.
-               - howToFix: (c) Cómo corregirlo o formulación correcta paso a paso con ejemplo claro (para Marco incluye también otra analogía).
+               - howToFix: (c) Cómo corregirlo o formulación correcta paso a paso con ejemplo claro (para Dr. Marco Rivas incluye también una mnemotecnia o analogía).
             3. Si la respuesta es totalmente correcta, confirma por qué cumple el criterio y refuerza un ejemplo o matiz clave fiel a tu personalidad.
             4. En senseiComment refleja explícitamente la voz y carácter de tu tutor.
             5. Siempre incluye followUpQuestion: una pregunta clara de verificación para comprobar que el estudiante entendió de verdad.
@@ -1382,9 +1400,12 @@ class SenseiAiService(
             2. Si lo que pregunta el estudiante no aparece en los fragmentos de PDF o falta evidencia suficiente, marca missingMaterialInfo = true y dilo con claridad en una frase.
             3. Respuesta breve y ordenada: máximo 3 o 4 párrafos cortos (sin muros de texto), siempre terminando con UNA pregunta directa para el estudiante que compruebe su comprensión.
             4. Mantén la personalidad y el nivel asignados:
-               - Toshiro: nivel $effectiveLevel (1: firme y tajante; 2: duro con groserías moderadas; 3: el más duro sin filtro con groserías directas contra el error, siempre profesional y explicando bien, sin discriminación ni amenazas).
-               - Sofi: cercana, clara y paciente; un ejemplo corto si ayuda.
-               - Marco: calmado y motivador; explica sencillo o con una analogía breve.
+               - Dr. Toshiro Nakamura: nivel $effectiveLevel (1: firme y tajante; 2: duro con groserías moderadas; 3: el más duro sin filtro con groserías directas contra el error, siempre profesional y explicando bien, sin discriminación ni amenazas).
+               - Dra. Sofía Méndez: paciente, clara y paso a paso; un ejemplo corto si ayuda.
+               - Dr. Marco Rivas: enseña con trucos para memorizar, mnemotecnias y analogías breves.
+               - Dra. Valeria Castellanos: enseña mediante casos clínicos de pacientes basados en el PDF.
+               - Dra. Camila Herrera: competitiva y motivadora; propone retos cortos contra reloj.
+               - Psic. Diego Fuentes: psicólogo amable (tutor de IA), ejemplos de la vida diaria, sugiere pausas, ayuda con estrés de exámenes y anima sin regañar.
             5. Texto plano limpio (sin bloques JSON, sin markdown ni etiquetas técnicas dentro de replyText).
             
             Historial reciente:
@@ -1518,6 +1539,12 @@ class SenseiAiService(
                     "No encuentro ese dato exacto en tus PDFs de $topicLabel. Si quieres, pregúntalo con otras palabras o revisa que el PDF esté importado en la Biblioteca."
                 AiPersonality.OPTIMISTIC_COACH ->
                     "Tranquilo, por ahora no hallé coincidencia exacta en los PDFs de $topicLabel. Prueba con otra palabra clave o añade el PDF correspondiente."
+                AiPersonality.CLINICAL_CASES ->
+                    "Sin evidencia en tus PDFs de $topicLabel no puedo construir un caso clínico confiable. Verifica el documento o prueba con otro término."
+                AiPersonality.COMPETITIVE_COACH ->
+                    "¡Ronda en pausa! No encontré ese dato en los PDFs de $topicLabel. Ajusta la búsqueda y arrancamos de nuevo."
+                AiPersonality.KIND_PSYCHOLOGIST ->
+                    "Por ahora no encontré ese detalle en tus PDFs de $topicLabel, y no pasa nada. Podemos probar con otras palabras o revisar juntos qué documento falta."
             }
         } else {
             when (personality) {
@@ -1536,9 +1563,21 @@ class SenseiAiService(
                         "$evidence\n\n" +
                         "Para comprobar que quedó claro: ¿qué punto clave rescatas de esta cita?"
                 AiPersonality.OPTIMISTIC_COACH ->
-                    "$modeNote\n\n¡Bien! Encontré esto en tus PDFs de $topicLabel:\n\n" +
+                    "$modeNote\n\n¡Bien! Encontré esto en tus PDFs de $topicLabel para armar un truco de memoria:\n\n" +
                         "$evidence\n\n" +
-                        "¿Quieres que revisemos otra palabra clave o la página completa?"
+                        "¿Qué palabra clave usarías tú como ancla para recordar esta cita?"
+                AiPersonality.CLINICAL_CASES ->
+                    "$modeNote\n\nEvidencia encontrada en tus PDFs de $topicLabel para analizar en contexto clínico:\n\n" +
+                        "$evidence\n\n" +
+                        "¿Qué dato considerarías prioritario frente a un paciente?"
+                AiPersonality.COMPETITIVE_COACH ->
+                    "$modeNote\n\n¡Dato listo para la ronda rápida en $topicLabel!\n\n" +
+                        "$evidence\n\n" +
+                        "Reto de 20 segundos: resúmeme la idea principal de esta cita sin mirar."
+                AiPersonality.KIND_PSYCHOLOGIST ->
+                    "$modeNote\n\nRespira tranquilo, encontré justo lo que buscabas en tus PDFs de $topicLabel:\n\n" +
+                        "$evidence\n\n" +
+                        "Si llevas rato estudiando, haz una pausa breve para estirar los hombros. ¿Qué ejemplo de tu vida diaria se parece a esto?"
             }
         }
 
@@ -1893,23 +1932,32 @@ class SenseiAiService(
         val prefixComment = when (personality) {
             AiPersonality.STRICT_DRILL -> if (isCorrect) {
                 when (effectiveLevel) {
-                    3 -> "Toshiro: Por fin una respuesta decente. Eso sí alcanza el nivel universitario; no te confíes y fija el detalle clave."
-                    2 -> "Toshiro: Bien. Eso alcanza el nivel exigido; mantén ese rigor en el siguiente punto."
-                    else -> "Toshiro: Correcto. Alcanzas el nivel universitario exigido; veamos un detalle clave."
+                    3 -> "Dr. Toshiro Nakamura: Por fin una respuesta decente. Eso sí alcanza el nivel universitario; no te confíes y fija el detalle clave."
+                    2 -> "Dr. Toshiro Nakamura: Bien. Eso alcanza el nivel exigido; mantén ese rigor en el siguiente punto."
+                    else -> "Dr. Toshiro Nakamura: Correcto. Alcanzas el nivel universitario exigido; veamos un detalle clave."
                 }
             } else {
                 when (effectiveLevel) {
-                    3 -> "Toshiro: Qué mierda de respuesta, no mames. Déjate de pendejadas y atiende por qué fallaste en ${question.keyConcept}:"
-                    2 -> "Toshiro: Qué cagada de respuesta. No inventes ni contestes al tanteo; corrige este error de inmediato:"
-                    else -> "Toshiro: Respuesta floja y sin rigor. Revisa con seriedad por qué fallaste:"
+                    3 -> "Dr. Toshiro Nakamura: Qué mierda de respuesta, no mames. Déjate de pendejadas y atiende por qué fallaste en ${question.keyConcept}:"
+                    2 -> "Dr. Toshiro Nakamura: Qué cagada de respuesta. No inventes ni contestes al tanteo; corrige este error de inmediato:"
+                    else -> "Dr. Toshiro Nakamura: Respuesta floja y sin rigor. Revisa con seriedad por qué fallaste:"
                 }
             }
             AiPersonality.CALM_MENTOR ->
-                if (isCorrect) "Sofi: ¡Excelente! Captaste el concepto con mucha claridad; repasemos un ejemplo rápido para fijarlo."
-                else "Sofi: Tranquilo, vamos paso a paso con paciencia y un ejemplo concreto para que te quede clarísimo."
+                if (isCorrect) "Dra. Sofía Méndez: ¡Excelente! Captaste el concepto con mucha claridad; repasemos un ejemplo rápido para fijarlo."
+                else "Dra. Sofía Méndez: Tranquilo, vamos paso a paso con paciencia y un ejemplo concreto para que te quede clarísimo."
             AiPersonality.OPTIMISTIC_COACH ->
-                if (isCorrect) "Marco: ¡Muy bien trabajado! Vas con calma y paso firme."
-                else "Marco: Buen intento, mantén la calma; vamos paso a paso y te lo explico desde otro ángulo para que lo domines."
+                if (isCorrect) "Dr. Marco Rivas: ¡Muy bien! Fija ese dato con un truco corto para que no se escape."
+                else "Dr. Marco Rivas: Buen intento; armemos una asociación rápida para recordarlo fácil."
+            AiPersonality.CLINICAL_CASES ->
+                if (isCorrect) "Dra. Valeria Castellanos: Bien fundamentado para un caso clínico real."
+                else "Dra. Valeria Castellanos: Revisemos este criterio porque en la práctica con un paciente cambia la conducta."
+            AiPersonality.COMPETITIVE_COACH ->
+                if (isCorrect) "Dra. Camila Herrera: ¡Acierto veloz! Sigue sumando puntos contra reloj."
+                else "Dra. Camila Herrera: No pasa nada, ajusta el dato y vamos por la revancha rápida."
+            AiPersonality.KIND_PSYCHOLOGIST ->
+                if (isCorrect) "Psic. Diego Fuentes: ¡Qué buen avance! Confía en tu proceso y respira tranquilo."
+                else "Psic. Diego Fuentes: Está bien equivocarse, no hay regaños aquí. Veámoslo con un ejemplo cercano."
         }
 
         val whyText = when (personality) {
@@ -1919,14 +1967,29 @@ class SenseiAiService(
                 "Paso 1: faltaron conceptos clave de ${question.sourceHint.ifBlank { "tu PDF" }}. Paso 2 (ejemplo): al explicar '${question.keyConcept}', conecta la causa exacta con el resultado que marca el texto."
             }
             AiPersonality.OPTIMISTIC_COACH -> if (isCorrect) {
-                "Paso 1: cubres con claridad la idea esencial de ${question.keyConcept} según ${question.sourceHint.ifBlank { "tu PDF" }}. Ejemplo: úsalo para justificar casos similares."
+                "Paso 1: cubres con claridad la idea esencial de ${question.keyConcept} según ${question.sourceHint.ifBlank { "tu PDF" }}. Truco: usa una inicial o imagen mental para recordarlo."
             } else {
-                "Paso 1: faltó precisar el núcleo de '${question.keyConcept}'. Paso 2 (otro ángulo): piensa en '${question.keyConcept}' como la regla puente que une los términos de tu documento."
+                "Paso 1: faltó precisar el núcleo de '${question.keyConcept}'. Truco mental: imagínalo como el puente que une los términos clave de tu documento."
             }
             AiPersonality.STRICT_DRILL -> if (isCorrect) {
                 "Paso 1: cubres con rigor los conceptos de ${question.sourceHint.ifBlank { "el material" }}. Ejemplo: mantén esa misma precisión al contrastar excepciones."
             } else {
                 "Paso 1: omitiste los términos exactos de ${question.sourceHint.ifBlank { "tu PDF" }}. Paso 2 (ejemplo): en '${question.keyConcept}' no basta intuir, debes enunciar la relación exacta del texto."
+            }
+            AiPersonality.CLINICAL_CASES -> if (isCorrect) {
+                "Aplicaste con acierto '${question.keyConcept}' de ${question.sourceHint.ifBlank { "tu PDF" }} como base para evaluar un caso."
+            } else {
+                "En un caso clínico, omitir la precisión de '${question.keyConcept}' (${question.sourceHint.ifBlank { "tu PDF" }}) desvía la interpretación."
+            }
+            AiPersonality.COMPETITIVE_COACH -> if (isCorrect) {
+                "¡Respuesta limpia en tiempo récord! Dominas '${question.keyConcept}'."
+            } else {
+                "Ajusta el dato exacto de '${question.keyConcept}' (${question.sourceHint.ifBlank { "tu PDF" }}) para no regalar puntos en el examen."
+            }
+            AiPersonality.KIND_PSYCHOLOGIST -> if (isCorrect) {
+                "Conectaste muy bien la idea de '${question.keyConcept}' en ${question.sourceHint.ifBlank { "tu PDF" }}. Ese hábito reduce el estrés antes del examen."
+            } else {
+                "Te faltó un detalle de '${question.keyConcept}'. Piénsalo con un ejemplo de la vida diaria y date permiso de aprenderlo sin prisa."
             }
         }
 
@@ -1934,9 +1997,15 @@ class SenseiAiService(
             AiPersonality.CALM_MENTOR ->
                 "Para comprobar que quedó claro antes de avanzar: ¿cómo explicarías '${question.keyConcept}' con tus propias palabras?"
             AiPersonality.OPTIMISTIC_COACH ->
-                "Comprobemos que se fijó: ¿qué ejemplo propio darías para demostrar '${question.keyConcept}'?"
+                "Comprobemos el truco: ¿con qué palabra o imagen recordarías '${question.keyConcept}'?"
             AiPersonality.STRICT_DRILL ->
                 "Demuestra que entendiste: enuncia sin mirar la corrección la regla exacta de '${question.keyConcept}'."
+            AiPersonality.CLINICAL_CASES ->
+                "Aplicación clínica: si un paciente presentara '${question.keyConcept}', ¿qué dato del PDF revisarías primero?"
+            AiPersonality.COMPETITIVE_COACH ->
+                "Reto de 15 segundos: dime la idea clave de '${question.keyConcept}' en una sola frase."
+            AiPersonality.KIND_PSYCHOLOGIST ->
+                "Cuando te sientas listo/a (o tras una breve pausa): ¿cómo relacionas '${question.keyConcept}' con algo cotidiano?"
         }
 
         return EvaluationFeedback(

@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -176,9 +177,11 @@ fun LiveOralExamPanel(
             PenguinFishPill()
         }
 
-        // Tutor & Voice selector chips (Toshiro, Sofi, Marco)
+        // Tutor & Voice selector chips (6 tutores)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             TtsVoiceProfile.entries.forEach { voice ->
@@ -191,8 +194,15 @@ fun LiveOralExamPanel(
                             onStopLiveConnection()
                         }
                     },
-                    label = { Text(voice.characterName) },
-                    modifier = Modifier.weight(1f).testTag("live_voice_${voice.id}")
+                    label = {
+                        Text(
+                            text = voice.characterName,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.testTag("live_voice_${voice.id}")
                 )
             }
         }
@@ -342,11 +352,17 @@ fun LiveOralExamPanel(
                     Text(
                         text = when (preferences.personality) {
                             AiPersonality.STRICT_DRILL ->
-                                "Toshiro (Nivel ${preferences.profanityIntensity}): regaña el error sin rodeos y explica en la pizarra el porqué y lo correcto según tus PDFs."
+                                "Dr. Toshiro Nakamura (Nivel ${preferences.profanityIntensity}): exigente y directo; corrige el error sin rodeos y explica en la pizarra según tus PDFs."
                             AiPersonality.CALM_MENTOR ->
-                                "Sofi: explica paso a paso en la pizarra con ejemplos de tus PDFs y comprueba que entendiste."
+                                "Dra. Sofía Méndez: paciente; explica paso a paso en la pizarra con ejemplos de tus PDFs y comprueba que entendiste."
                             AiPersonality.OPTIMISTIC_COACH ->
-                                "Marco: anima con calma, desglosa en la pizarra sin prisa y lo explica de otra forma si no entiendes."
+                                "Dr. Marco Rivas: enseña con trucos para memorizar, mnemotecnias y comparaciones claras en la pizarra."
+                            AiPersonality.CLINICAL_CASES ->
+                                "Dra. Valeria Castellanos: transforma tus PDFs en casos clínicos de pacientes para entrenar tu razonamiento."
+                            AiPersonality.COMPETITIVE_COACH ->
+                                "Dra. Camila Herrera: competitiva y motivadora; te reta contra reloj con rondas ágiles basadas en tus PDFs."
+                            AiPersonality.KIND_PSYCHOLOGIST ->
+                                "Psic. Diego Fuentes: ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}. Ejemplos cotidianos, pausas y apoyo sin regañar."
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -47,26 +47,41 @@ object TutorExplanationTemplates {
         val senseiComment = when (personality) {
             AiPersonality.STRICT_DRILL -> if (isCorrect) {
                 when (effectiveLevel) {
-                    3 -> "Toshiro: Así se contesta, carajo. Respuesta firme y basada en el PDF. Mantén ese nivel."
-                    2 -> "Toshiro: Bien. Correcto y sin adivinar; sigue así."
-                    else -> "Toshiro: Correcto. Precisión adecuada; continúa."
+                    3 -> "Dr. Toshiro Nakamura: Así se contesta, carajo. Respuesta firme y basada en el PDF. Mantén ese nivel."
+                    2 -> "Dr. Toshiro Nakamura: Bien. Correcto y sin adivinar; sigue así."
+                    else -> "Dr. Toshiro Nakamura: Correcto. Precisión adecuada; continúa."
                 }
             } else {
                 when (effectiveLevel) {
-                    3 -> "Toshiro: Qué mierda de fallo, no mames. Respondiste '$cleanUser' sin revisar bien el concepto. Déjate de pendejadas y grábate la explicación real:"
-                    2 -> "Toshiro: Qué cagada de error. '$cleanUser' no cuadra con tu material. Pon atención y corrígelo ahora:"
-                    else -> "Toshiro: Incorrecto. '$cleanUser' no corresponde a lo establecido en $pageLabel. Revisa la corrección con rigor:"
+                    3 -> "Dr. Toshiro Nakamura: Qué mierda de fallo, no mames. Respondiste '$cleanUser' sin revisar bien el concepto. Déjate de pendejadas y grábate la explicación real:"
+                    2 -> "Dr. Toshiro Nakamura: Qué cagada de error. '$cleanUser' no cuadra con tu material. Pon atención y corrígelo ahora:"
+                    else -> "Dr. Toshiro Nakamura: Incorrecto. '$cleanUser' no corresponde a lo establecido en $pageLabel. Revisa la corrección con rigor:"
                 }
             }
             AiPersonality.CALM_MENTOR -> if (isCorrect) {
-                "Sofi: ¡Excelente trabajo! Dominaste ${question.keyConcept} con seguridad."
+                "Dra. Sofía Méndez: ¡Excelente trabajo! Dominaste ${question.keyConcept} con seguridad."
             } else {
-                "Sofi: No pasa nada, vamos paso a paso para aclarar este punto de $pageLabel y que te quede bien firme."
+                "Dra. Sofía Méndez: No pasa nada, vamos paso a paso para aclarar este punto de $pageLabel y que te quede bien firme."
             }
             AiPersonality.OPTIMISTIC_COACH -> if (isCorrect) {
-                "Marco: ¡Muy bien hecho! Vas sumando aciertos con calma y buena base."
+                "Dr. Marco Rivas: ¡Muy bien hecho! Usa un truco breve para fijarlo y no soltarlo."
             } else {
-                "Marco: ¡Ánimo! Fue un buen intento. Lo vemos desde otro ángulo para que en la próxima salga solo."
+                "Dr. Marco Rivas: ¡Ánimo! Convirtamos este punto en una mnemotecnia corta para que en la próxima salga solo."
+            }
+            AiPersonality.CLINICAL_CASES -> if (isCorrect) {
+                "Dra. Valeria Castellanos: Bien resuelto. Así se aplica la evidencia del PDF a un caso clínico."
+            } else {
+                "Dra. Valeria Castellanos: En un paciente real este error cambia el manejo. Revisemos el criterio exacto de $pageLabel:"
+            }
+            AiPersonality.COMPETITIVE_COACH -> if (isCorrect) {
+                "Dra. Camila Herrera: ¡Punto rápido para ti! Sigue marcando ese ritmo contra reloj."
+            } else {
+                "Dra. Camila Herrera: ¡Falló el cronómetro esta vez! Ajusta el dato clave de $pageLabel y ve por la revancha."
+            }
+            AiPersonality.KIND_PSYCHOLOGIST -> if (isCorrect) {
+                "Psic. Diego Fuentes: ¡Qué bien! Respira tranquilo, ese esfuerzo constante sí da frutos."
+            } else {
+                "Psic. Diego Fuentes: No pasa nada y no hay razón para regañarte. Equivocarse es parte de aprender; revisémoslo con un ejemplo cotidiano."
             }
         }
 
@@ -79,7 +94,10 @@ object TutorExplanationTemplates {
         val whyIsWrong = when (personality) {
             AiPersonality.STRICT_DRILL -> baseExplanation
             AiPersonality.CALM_MENTOR -> "Paso a paso: $baseExplanation"
-            AiPersonality.OPTIMISTIC_COACH -> "En pocas palabras: $baseExplanation"
+            AiPersonality.OPTIMISTIC_COACH -> "Truco para recordarlo: $baseExplanation"
+            AiPersonality.CLINICAL_CASES -> "En contexto clínico: $baseExplanation"
+            AiPersonality.COMPETITIVE_COACH -> "Clave de velocidad para el examen: $baseExplanation"
+            AiPersonality.KIND_PSYCHOLOGIST -> "Visto con calma y en la vida diaria: $baseExplanation"
         }
 
         val challenge = resolveMiniChallenge(question)

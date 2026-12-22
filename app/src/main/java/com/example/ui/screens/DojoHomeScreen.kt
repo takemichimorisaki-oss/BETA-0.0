@@ -405,6 +405,13 @@ fun DojoHomeScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (tutorOption == AiPersonality.KIND_PSYCHOLOGIST) {
+                                        Text(
+                                            text = com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 RadioButton(
                                     selected = isSelected,

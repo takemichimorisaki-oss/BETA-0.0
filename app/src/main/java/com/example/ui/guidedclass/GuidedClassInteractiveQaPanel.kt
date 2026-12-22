@@ -161,8 +161,8 @@ fun GuidedClassInteractiveQaPanel(
                     Text(
                         text = when {
                             mode != ClassInteractionMode.CHECKPOINT_QUESTION -> "Tu pregunta para ${activeTutor.characterName}"
-                            isFinalClosingQuestion -> "Pregunta final • Prof. ${activeTutor.characterName}"
-                            else -> "Pregunta de atención • Prof. ${activeTutor.characterName}"
+                            isFinalClosingQuestion -> "Pregunta final • ${activeTutor.characterName}"
+                            else -> "Pregunta de atención • ${activeTutor.characterName}"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold

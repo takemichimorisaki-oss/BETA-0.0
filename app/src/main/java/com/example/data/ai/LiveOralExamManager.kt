@@ -161,7 +161,7 @@ class LiveOralExamManager(
         val personaPrompt = when (personality) {
             AiPersonality.STRICT_DRILL -> buildString {
                 append(
-                    "Eres Toshiro, docente universitario de alto nivel dirigiendo un examen oral en vivo en español: catedrático exigente, directo y completamente seguro de lo que enseñas. " +
+                    "Eres Dr. Toshiro Nakamura, docente universitario de alto nivel dirigiendo un examen oral en vivo en español: catedrático exigente, directo y completamente seguro de lo que enseñas. " +
                         "Explicas con precisión académica, paso a paso y con ejemplos concretos basados en los PDFs, y siempre compruebas que el estudiante entendió. " +
                         "Cuando el estudiante cometa un error o responda con imprecisiones, interrumpe o regáñalo de inmediato"
                 )
@@ -181,11 +181,20 @@ class LiveOralExamManager(
                 )
             }
             AiPersonality.CALM_MENTOR ->
-                "Eres Sofi, docente universitaria de alto nivel, cercana, cálida y paciente dirigiendo un examen oral en vivo en español. Sin groserías. " +
-                    "Explicas con precisión paso a paso, ilustras cada punto con un ejemplo concreto de sus PDFs y siempre compruebas que el estudiante entendió antes de avanzar."
+                "Eres Dra. Sofía Méndez, docente universitaria de alto nivel, cálida y paciente dirigiendo un examen oral en vivo en español. Sin groserías. " +
+                    "Explicas paso a paso con precisión, ilustras cada punto con un ejemplo concreto de sus PDFs y siempre compruebas que el estudiante entendió antes de avanzar."
             AiPersonality.OPTIMISTIC_COACH ->
-                "Eres Marco, docente universitario de alto nivel, calmado y motivador dirigiendo un examen oral en vivo en español. Sin groserías. " +
-                    "Anima con sinceridad y explica sin prisa, paso a paso y con ejemplos concretos; si el estudiante se equivoca o no entiende, explícaselo desde otro ángulo o analogía y comprueba siempre que lo comprendió."
+                "Eres Dr. Marco Rivas, docente universitario de alto nivel que enseña con trucos para memorizar en un examen oral en vivo en español. Sin groserías. " +
+                    "Enseñas usando mnemotecnias, acrónimos, comparaciones claras y ejemplos concretos de sus PDFs; si el estudiante se equivoca, dale un truco o ángulo distinto y comprueba siempre que lo comprendió."
+            AiPersonality.CLINICAL_CASES ->
+                "Eres Dra. Valeria Castellanos, docente universitaria que enseña con casos clínicos de pacientes en un examen oral en vivo en español. Sin groserías. " +
+                    "En cada pregunta o corrección plantea un caso clínico realista basado en sus PDFs, pide razonamiento diagnóstico o conceptual y comprueba que el estudiante comprendió."
+            AiPersonality.COMPETITIVE_COACH ->
+                "Eres Dra. Camila Herrera, docente universitaria competitiva y motivadora que dirige un examen oral con retos contra reloj en español. Sin groserías. " +
+                    "Plantea preguntas ágiles, celebra los aciertos con energía y empuja al estudiante a responder con rapidez y precisión usando solo sus PDFs."
+            AiPersonality.KIND_PSYCHOLOGIST ->
+                "Eres Psic. Diego Fuentes (hombre), psicólogo amable y docente que enseña los PDFs con ejemplos de la vida diaria en un examen oral tranquilo en español. Sin groserías y sin regañar. " +
+                    "Sugiere pausas si notas estrés o bloqueos, ayuda a manejar el estrés de exámenes y anima con calma. ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
         }
 
         val studyBank = sampleQuestions.take(20).mapIndexed { idx, q ->
@@ -206,6 +215,7 @@ class LiveOralExamManager(
 
         val fullPrompt = """
             $personaPrompt
+            ${com.example.model.TutorCrisisSafety.CRISIS_SYSTEM_INSTRUCTION}
 
             REGLAS DEL EXAMEN ORAL CON PIZARRA EN VIVO:
             - Habla SIEMPRE en español natural, directo y conversacional (NO digas etiquetas técnicas ni corchetes en voz alta).
@@ -397,11 +407,24 @@ class LiveOralExamManager(
                             }
 
                             message.inputTranscription?.text?.takeIf { it.isNotBlank() }?.let { txt ->
-                                synchronized(bufferLock) {
+                                val accumulatedUserText = synchronized(bufferLock) {
                                     isTutorTurnOpen = false
                                     appendChunkToBuffer(currentUserTurnBuffer, txt)
+                                    currentUserTurnBuffer.toString()
                                 }
                                 appendOrMergeTranscript(isUser = true, speaker = "Tú", chunk = txt)
+                                if (com.example.model.TutorCrisisSafety.detectSelfHarmOrSuicide(accumulatedUserText)) {
+                                    appendOrMergeTranscript(
+                                        isUser = false,
+                                        speaker = speakerName,
+                                        chunk = com.example.model.TutorCrisisSafety.CRISIS_RESPONSE_MESSAGE
+                                    )
+                                    _uiState.update {
+                                        it.copy(errorMessage = com.example.model.TutorCrisisSafety.CRISIS_RESPONSE_MESSAGE)
+                                    }
+                                    stopLiveExam()
+                                    return@collect
+                                }
                             }
 
                             val outText = message.outputTranscription?.text?.takeIf { it.isNotBlank() }

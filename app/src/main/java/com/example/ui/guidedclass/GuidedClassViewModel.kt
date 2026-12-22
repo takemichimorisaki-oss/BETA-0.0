@@ -75,7 +75,8 @@ data class GuidedClassUiState(
     val finalQuestions: List<GuidedClassCheckpointItem> = emptyList(),
     val finalQuestionIndex: Int = 0,
     val completedFinalQuestions: Set<Int> = emptySet(),
-    val farewellMessage: String = ""
+    val farewellMessage: String = "",
+    val safetyCrisisMessage: String? = null
 ) {
     val currentStep: GuidedClassStep?
         get() = activePlan?.steps?.getOrNull(currentStepIndex)
@@ -1046,6 +1047,20 @@ class GuidedClassViewModel(
         if (clean.isEmpty() || st.isEvaluatingInteraction) return
 
         voiceInput.stopAll()
+        if (com.example.model.TutorCrisisSafety.detectSelfHarmOrSuicide(clean)) {
+            revealJob?.cancel()
+            checkpointWaitJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    isPaused = true,
+                    isEvaluatingInteraction = false,
+                    interactionMode = ClassInteractionMode.NONE,
+                    studentInputText = "",
+                    safetyCrisisMessage = com.example.model.TutorCrisisSafety.CRISIS_RESPONSE_MESSAGE
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 studentInputText = clean,
@@ -1424,7 +1439,7 @@ class GuidedClassViewModel(
             it.copy(
                 currentStepIndex = clamped,
                 isSectionLoading = true,
-                loadingMessage = "Prof. ${tutor.characterName} está preparando el bloque ${clamped + 1}/${plan.steps.size} (Págs. ${bp.startPage}–${bp.endPage})...",
+                loadingMessage = "${tutor.characterName} está preparando el bloque ${clamped + 1}/${plan.steps.size} (Págs. ${bp.startPage}–${bp.endPage})...",
                 interactionMode = ClassInteractionMode.NONE,
                 checkpointEvaluation = null,
                 studentQuestionReply = null,

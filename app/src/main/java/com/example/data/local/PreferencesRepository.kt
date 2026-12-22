@@ -244,6 +244,9 @@ class PreferencesRepository(private val context: Context) {
                     AiPersonality.STRICT_DRILL -> TtsVoiceProfile.STRICT_TUTOR
                     AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
                     AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
+                    AiPersonality.CLINICAL_CASES -> TtsVoiceProfile.CLINICAL_VOICE
+                    AiPersonality.COMPETITIVE_COACH -> TtsVoiceProfile.COMPETITIVE_VOICE
+                    AiPersonality.KIND_PSYCHOLOGIST -> TtsVoiceProfile.PSYCHOLOGIST_VOICE
                 }
                 prefs[Keys.VOICE_PROFILE] = mappedVoice.id
             }

@@ -115,6 +115,9 @@ import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.parseOptionsJson
 import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.ui.theme.PlusJakartaFontFamily
+import com.example.voice.supertonic.LocalSupertonicReader
+import com.example.voice.supertonic.StopSupertonicOnDispose
+import com.example.voice.supertonic.SupertonicReaderBar
 import kotlin.math.roundToInt
 
 @Composable
@@ -198,6 +201,7 @@ fun StudySessionScreen(
             lessonFishEarned = studyState.lessonFishEarned,
             failedTopicsSummary = summary.failedTopicsSummary,
             failedTopicIds = studyState.failedTopicIdsInSession,
+            personality = preferences.personality,
             onRetryFailedTopics = onRetryFailedTopics,
             onExitSession = onExitSession,
             modifier = modifier
@@ -230,6 +234,7 @@ fun StudySessionScreen(
             onGenerateMore = onGenerateMoreFlashcards,
             onOpenConnectivityDialog = onOpenConnectivityDialog,
             onExitSession = onExitSession,
+            personality = preferences.personality,
             modifier = modifier
         )
         return
@@ -309,6 +314,71 @@ fun StudySessionScreen(
     val options = remember(question.id, question.optionsJson) { parseOptionsJson(question.optionsJson) }
     val topicName = topics.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
 
+    val supertonicReader = LocalSupertonicReader.current
+    val supportsSessionReader = studyState.mode == StudyMode.INFINITE_EXAM || studyState.mode == StudyMode.SMART_REVIEW
+    if (supportsSessionReader) {
+        StopSupertonicOnDispose()
+    }
+    val sessionReadableText = remember(
+        studyState.mode,
+        question.id,
+        question.questionType,
+        question.correctAnswer,
+        studyState.flashcardFlipped,
+        studyState.feedback
+    ) {
+        when {
+            studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN" && studyState.flashcardFlipped -> {
+                "Respuesta esperada: ${question.correctAnswer}"
+            }
+            supportsSessionReader && studyState.feedback != null -> {
+                val fb = studyState.feedback
+                buildString {
+                    when {
+                        fb.isCorrect -> append("Correcto, ${fb.scorePercent} por ciento. ")
+                        fb.isPartial -> append("Incompleto, ${fb.scorePercent} por ciento. ")
+                        else -> append("Incorrecto, ${fb.scorePercent} por ciento. ")
+                    }
+                    if (fb.senseiComment.isNotBlank()) append(fb.senseiComment).append(" ")
+                    if (fb.whatIsWrong.isNotBlank()) append(fb.whatIsWrong).append(" ")
+                    if (fb.whyIsWrong.isNotBlank()) append(fb.whyIsWrong).append(" ")
+                    if (fb.howToFix.isNotBlank()) append("Formulación correcta: ").append(fb.howToFix)
+                }
+            }
+            else -> null
+        }
+    }
+    val sessionEventKey = remember(
+        studyState.mode,
+        question.id,
+        studyState.flashcardFlipped,
+        studyState.feedback?.scorePercent,
+        studyState.feedback?.howToFix
+    ) {
+        when {
+            studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN" && studyState.flashcardFlipped -> {
+                "sr_open_${question.id}_revealed"
+            }
+            supportsSessionReader && studyState.feedback != null -> {
+                "q_${studyState.mode.name}_${question.id}_${studyState.feedback.scorePercent}"
+            }
+            else -> ""
+        }
+    }
+    LaunchedEffect(studyState.mode, question.id, sessionEventKey, sessionReadableText) {
+        if (studyState.mode == StudyMode.EXAM_SIMULATION) {
+            supertonicReader?.stop()
+        } else if (supportsSessionReader && !sessionReadableText.isNullOrBlank() && sessionEventKey.isNotEmpty()) {
+            supertonicReader?.maybeAutoRead(
+                text = sessionReadableText,
+                personality = preferences.personality,
+                eventKey = sessionEventKey
+            )
+        } else if (supportsSessionReader) {
+            supertonicReader?.stop()
+        }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -384,6 +454,12 @@ fun StudySessionScreen(
                             Text("Terminar", style = MaterialTheme.typography.labelSmall)
                         }
                     }
+                }
+                if (supportsSessionReader) {
+                    SupertonicReaderBar(
+                        personality = preferences.personality,
+                        currentReadableText = sessionReadableText
+                    )
                 }
             }
         }
@@ -1449,10 +1525,13 @@ private fun SessionCompletedSummaryView(
     lessonFishEarned: Int,
     failedTopicsSummary: String,
     failedTopicIds: Set<Long>,
+    personality: AiPersonality = AiPersonality.STRICT_DRILL,
     onRetryFailedTopics: (Set<Long>) -> Unit,
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    StopSupertonicOnDispose()
+    val supertonicReader = LocalSupertonicReader.current
     val semantics = LocalSenseiSemanticColors.current
     val mascot = LocalPenguinMascotState.current
     val mascotActions = LocalPenguinMascotActions.current
@@ -1463,6 +1542,25 @@ private fun SessionCompletedSummaryView(
     } else {
         String.format(java.util.Locale.US, "%.1f / 10", gradeRounded)
     }
+    val summaryReadableText = remember(scorePercent, correctCount, totalQuestions, gradeText, failedTopicsSummary, lessonFishEarned) {
+        buildString {
+            append("Sesión completada. Nota: $gradeText, $scorePercent por ciento. ")
+            append("$correctCount de $totalQuestions respuestas correctas. ")
+            if (lessonFishEarned > 0) append("Ganaste $lessonFishEarned pescados. ")
+            if (failedTopicsSummary.isNotBlank()) {
+                append("Temas fallados para reforzar: $failedTopicsSummary")
+            } else {
+                append("Sin temas fallados en esta ronda.")
+            }
+        }
+    }
+    LaunchedEffect(summaryReadableText) {
+        supertonicReader?.maybeAutoRead(
+            text = summaryReadableText,
+            personality = personality,
+            eventKey = "summary_${correctCount}_${totalQuestions}_${scorePercent}_${failedTopicsSummary.hashCode()}"
+        )
+    }
 
     Column(
         modifier = modifier
@@ -1471,6 +1569,11 @@ private fun SessionCompletedSummaryView(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        SupertonicReaderBar(
+            personality = personality,
+            currentReadableText = summaryReadableText,
+            modifier = Modifier.padding(bottom = 12.dp)
+        )
         Card(modifier = Modifier.fillMaxWidth().testTag("session_completed_card")) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -1620,10 +1723,26 @@ private fun TutorChatPanel(
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    val supertonicReader = LocalSupertonicReader.current
     val listState = rememberLazyListState()
     var showContextDetails by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+
+    StopSupertonicOnDispose()
+
+    val lastTutorMsg = remember(studyState.chatMessages) {
+        studyState.chatMessages.lastOrNull { !it.isUser && !it.isError && it.text.isNotBlank() }
+    }
+    LaunchedEffect(lastTutorMsg?.id) {
+        if (lastTutorMsg != null) {
+            supertonicReader?.maybeAutoRead(
+                text = lastTutorMsg.text,
+                personality = lastTutorMsg.personality,
+                eventKey = "chat_${lastTutorMsg.id}"
+            )
+        }
+    }
 
     val totalScrollItems = studyState.chatMessages.size + if (studyState.isChatReplying) 1 else 0
     LaunchedEffect(totalScrollItems) {
@@ -1847,6 +1966,11 @@ private fun TutorChatPanel(
                 }
             }
         }
+
+        SupertonicReaderBar(
+            personality = lastTutorMsg?.personality ?: preferences.personality,
+            currentReadableText = lastTutorMsg?.text
+        )
 
         // Scrollable messages area taking ALL remaining space
         LazyColumn(

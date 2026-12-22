@@ -11,30 +11,57 @@ enum class AiPersonality(
 ) {
     STRICT_DRILL(
         id = "STRICT_DRILL",
-        characterName = "Toshiro",
-        title = "Toshiro • Catedrático implacable",
-        shortRole = "Catedrático implacable",
-        subtitle = "Docente universitario de alto nivel: explica por pasos con ejemplos precisos y comprueba que entendiste. Niveles 1 a 3: en nivel 3 corrige errores sin filtro con groserías directas y autoridad, siempre profesional y explicando bien, sin insultos discriminatorios ni amenazas.",
-        badgeText = "Toshiro",
+        characterName = "Dr. Toshiro Nakamura",
+        title = "Dr. Toshiro Nakamura • Catedrático exigente y directo",
+        shortRole = "Catedrático exigente y directo",
+        subtitle = "Catedrático universitario exigente y directo: explica por pasos con ejemplos precisos y comprueba que entendiste. Niveles 1 a 3: en nivel 3 corrige errores sin filtro con groserías directas y autoridad, siempre profesional y explicando bien, sin insultos discriminatorios ni amenazas.",
+        badgeText = "Dr. Toshiro",
         voiceGenderLabel = "Voz Masculina 1"
     ),
     CALM_MENTOR(
         id = "CALM_MENTOR",
-        characterName = "Sofi",
-        title = "Sofi • Docente cercana y paciente",
-        shortRole = "Docente cercana y paciente",
-        subtitle = "Docente universitaria de alto nivel: cercana, cálida y paciente. Explica con precisión paso a paso con ejemplos claros y comprueba que entendiste.",
-        badgeText = "Sofi",
-        voiceGenderLabel = "Voz Femenina"
+        characterName = "Dra. Sofía Méndez",
+        title = "Dra. Sofía Méndez • Paciente, explica paso a paso",
+        shortRole = "Paciente, explica paso a paso",
+        subtitle = "Docente universitaria paciente y cercana: explica con precisión paso a paso con ejemplos claros y comprueba que entendiste.",
+        badgeText = "Dra. Sofía",
+        voiceGenderLabel = "Voz Femenina 1"
     ),
     OPTIMISTIC_COACH(
         id = "OPTIMISTIC_COACH",
-        characterName = "Marco",
-        title = "Marco • Docente calmado y motivador",
-        shortRole = "Docente calmado y motivador",
-        subtitle = "Docente universitario de alto nivel: calmado y motivador. Explica paso a paso con precisión, ejemplos y enfoques distintos, y comprueba que entendiste.",
-        badgeText = "Marco",
+        characterName = "Dr. Marco Rivas",
+        title = "Dr. Marco Rivas • Trucos para memorizar",
+        shortRole = "Enseña con trucos para memorizar",
+        subtitle = "Docente calmado y creativo: enseña con trucos para memorizar, mnemotecnias, comparaciones y ejemplos claros basados en tus PDFs.",
+        badgeText = "Dr. Marco",
         voiceGenderLabel = "Voz Masculina 2"
+    ),
+    CLINICAL_CASES(
+        id = "CLINICAL_CASES",
+        characterName = "Dra. Valeria Castellanos",
+        title = "Dra. Valeria Castellanos • Casos clínicos de pacientes",
+        shortRole = "Enseña con casos clínicos de pacientes",
+        subtitle = "Docente clínica rigurosa y práctica: convierte tus PDFs en casos clínicos de pacientes para entrenar razonamiento diagnóstico y toma de decisiones.",
+        badgeText = "Dra. Valeria",
+        voiceGenderLabel = "Voz Femenina 2"
+    ),
+    COMPETITIVE_COACH(
+        id = "COMPETITIVE_COACH",
+        characterName = "Dra. Camila Herrera",
+        title = "Dra. Camila Herrera • Competitiva y retos contra reloj",
+        shortRole = "Competitiva, retos contra reloj",
+        subtitle = "Docente competitiva y motivadora: te impulsa con retos rápidos contra reloj, rondas ágiles y desafíos para subir tu rendimiento.",
+        badgeText = "Dra. Camila",
+        voiceGenderLabel = "Voz Femenina 3"
+    ),
+    KIND_PSYCHOLOGIST(
+        id = "KIND_PSYCHOLOGIST",
+        characterName = "Psic. Diego Fuentes",
+        title = "Psic. Diego Fuentes • Psicólogo amable",
+        shortRole = "Psicólogo amable • ejemplos y pausas",
+        subtitle = "Tutor de IA. No diagnostica ni reemplaza a un profesional de salud mental. Enseña tus PDFs con ejemplos de la vida diaria, sugiere pausas, ayuda con el estrés de exámenes y anima sin regañar.",
+        badgeText = "Psic. Diego",
+        voiceGenderLabel = "Voz Masculina 3"
     );
 
     companion object {
@@ -51,24 +78,45 @@ enum class TtsVoiceProfile(
 ) {
     STRICT_TUTOR(
         id = "STRICT_TUTOR",
-        characterName = "Toshiro",
-        title = "Toshiro • Voz Masculina 1 (Firme)",
-        subtitle = "Timbre masculino profesional, firme y seguro de sí mismo",
+        characterName = "Dr. Toshiro Nakamura",
+        title = "Dr. Toshiro Nakamura • Voz Masculina 1 (Firme)",
+        subtitle = "Timbre masculino profesional, firme y directo",
         liveVoiceName = "Orus"
     ),
     ANALYTIC_REVIEWER(
         id = "ANALYTIC_REVIEWER",
-        characterName = "Sofi",
-        title = "Sofi • Voz Femenina (Paciente)",
+        characterName = "Dra. Sofía Méndez",
+        title = "Dra. Sofía Méndez • Voz Femenina 1 (Paciente)",
         subtitle = "Timbre femenino cálido, paciente y didáctico paso a paso",
         liveVoiceName = "Sulafat"
     ),
     RAPID_COACH(
         id = "RAPID_COACH",
-        characterName = "Marco",
-        title = "Marco • Voz Masculina 2 (Calmado)",
-        subtitle = "Segundo timbre masculino, calmado, motivador y sin prisa",
+        characterName = "Dr. Marco Rivas",
+        title = "Dr. Marco Rivas • Voz Masculina 2 (Trucos)",
+        subtitle = "Timbre masculino calmado, claro y enfocado en mnemotecnias",
         liveVoiceName = "Puck"
+    ),
+    CLINICAL_VOICE(
+        id = "CLINICAL_VOICE",
+        characterName = "Dra. Valeria Castellanos",
+        title = "Dra. Valeria Castellanos • Voz Femenina 2 (Clínica)",
+        subtitle = "Timbre femenino analítico para discusión de casos clínicos",
+        liveVoiceName = "Aoede"
+    ),
+    COMPETITIVE_VOICE(
+        id = "COMPETITIVE_VOICE",
+        characterName = "Dra. Camila Herrera",
+        title = "Dra. Camila Herrera • Voz Femenina 3 (Competitiva)",
+        subtitle = "Timbre femenino ágil y motivador para retos contra reloj",
+        liveVoiceName = "Kore"
+    ),
+    PSYCHOLOGIST_VOICE(
+        id = "PSYCHOLOGIST_VOICE",
+        characterName = "Psic. Diego Fuentes",
+        title = "Psic. Diego Fuentes • Voz Masculina 3 (Amable)",
+        subtitle = "Timbre masculino sereno, empático y tranquilizador",
+        liveVoiceName = "Charon"
     );
 
     companion object {
@@ -77,8 +125,8 @@ enum class TtsVoiceProfile(
 }
 
 enum class StudyMode(val id: String, val title: String, val description: String) {
-    ACTIVE_STUDY("ACTIVE_STUDY", "Recuerdo Activo", "Una pregunta a la vez con corrección estricta (a/b/c) y seguimiento."),
-    TUTOR_CHAT("TUTOR_CHAT", "Chat con Tutor", "Conversa sobre tus PDFs con Toshiro, Sofi o Marco; explican según tu material y con voz."),
+    ACTIVE_STUDY("ACTIVE_STUDY", "Recuerdo Activo", "Escribe de memoria un tema o rango de páginas; Gemini lo compara con tu PDF."),
+    TUTOR_CHAT("TUTOR_CHAT", "Chat con Tutor", "Conversa sobre tus PDFs con cualquiera de los 6 tutores según su personalidad."),
     LIVE_ORAL_EXAM("LIVE_ORAL_EXAM", "Examen Oral en Vivo", "Habla continuamente por micrófono con respuesta hablada en tiempo real (Gemini Live)."),
     FLASHCARDS("FLASHCARDS", "Tarjetas NotebookLM", "Pregunta corta al frente y respuesta de 1-2 líneas atrás, con página y acceso al PDF."),
     INFINITE_EXAM("INFINITE_EXAM", "Examen Infinito", "Lotes de 25+ preguntas variadas verificadas en tu PDF. Repite más lo que fallas."),

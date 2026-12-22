@@ -34,6 +34,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.NotebookFlashcardEntity
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.TopicEntity
+import com.example.model.AiPersonality
 import com.example.model.FlashcardRating
 import com.example.model.PenguinReactionMood
 import com.example.model.SpacedRepetitionPlanner
@@ -56,6 +58,9 @@ import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.PenguinCompanionReactionBanner
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.theme.LocalSenseiSemanticColors
+import com.example.voice.supertonic.LocalSupertonicReader
+import com.example.voice.supertonic.StopSupertonicOnDispose
+import com.example.voice.supertonic.SupertonicReaderBar
 
 @Composable
 internal fun NotebookFlashcardSessionView(
@@ -68,14 +73,36 @@ internal fun NotebookFlashcardSessionView(
     onGenerateMore: () -> Unit,
     onOpenConnectivityDialog: () -> Unit,
     onExitSession: () -> Unit,
+    personality: AiPersonality = AiPersonality.CALM_MENTOR,
     modifier: Modifier = Modifier
 ) {
+    StopSupertonicOnDispose()
+    val supertonicReader = LocalSupertonicReader.current
     val semantics = LocalSenseiSemanticColors.current
     val cards = studyState.notebookFlashcards
     val currentCard = cards.getOrNull(studyState.notebookFlashcardIndex)
     val topicName = currentCard?.let { c -> topics.firstOrNull { it.id == c.topicId }?.name }
         ?: topics.firstOrNull { it.id in studyState.selectedTopicIds }?.name
         ?: "Tema"
+    val revealedCardText = if (currentCard != null && studyState.flashcardFlipped) {
+        buildString {
+            if (currentCard.keyConcept.isNotBlank()) append(currentCard.keyConcept).append(". ")
+            append(currentCard.backAnswer)
+        }
+    } else {
+        null
+    }
+    LaunchedEffect(currentCard?.id, studyState.flashcardFlipped) {
+        if (currentCard != null && studyState.flashcardFlipped && !revealedCardText.isNullOrBlank()) {
+            supertonicReader?.maybeAutoRead(
+                text = revealedCardText,
+                personality = personality,
+                eventKey = "fc_${currentCard.id}_back"
+            )
+        } else {
+            supertonicReader?.stop()
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -144,6 +171,10 @@ internal fun NotebookFlashcardSessionView(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                SupertonicReaderBar(
+                    personality = personality,
+                    currentReadableText = revealedCardText
+                )
             }
         }
 

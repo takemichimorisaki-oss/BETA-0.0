@@ -1249,6 +1249,9 @@ class GuidedClassGenerator(
                     AiPersonality.CALM_MENTOR -> "Pista: fíjate en la idea central de \"${c.conceptName}\" en la pág. ${c.pagesCsv}: empieza por \"${c.sourceExcerpt.split(' ').take(4).joinToString(" ")}...\""
                     AiPersonality.OPTIMISTIC_COACH -> "Truco: asocia \"${c.conceptName}\" con su palabra clave en la pág. ${c.pagesCsv}."
                     AiPersonality.STRICT_DRILL -> "Concéntrese en el dato o definición precisa que exige la pág. ${c.pagesCsv}."
+                    AiPersonality.CLINICAL_CASES -> "Pista clínica: identifica el hallazgo principal de \"${c.conceptName}\" en la pág. ${c.pagesCsv}."
+                    AiPersonality.COMPETITIVE_COACH -> "Pista rápida: busca la idea exacta de \"${c.conceptName}\" en la pág. ${c.pagesCsv}."
+                    AiPersonality.KIND_PSYCHOLOGIST -> "Con calma: revisa la idea central de \"${c.conceptName}\" en la pág. ${c.pagesCsv} y dilo con tus palabras."
                 }
             )
         }
@@ -1994,6 +1997,9 @@ class GuidedClassGenerator(
                 AiPersonality.CALM_MENTOR -> "Pista: recuerda que en $sourceCitation esta idea comienza relacionándose con \"$firstWords...\""
                 AiPersonality.OPTIMISTIC_COACH -> "Truco: ubica la palabra clave en $sourceCitation cerca de \"$firstWords...\""
                 AiPersonality.STRICT_DRILL -> "Relea $sourceCitation con atención; la respuesta gira en torno a la idea principal del bloque."
+                AiPersonality.CLINICAL_CASES -> "Pista clínica: en $sourceCitation el caso se apoya en \"$firstWords...\""
+                AiPersonality.COMPETITIVE_COACH -> "Pista exprés: revisa en $sourceCitation la frase que inicia con \"$firstWords...\""
+                AiPersonality.KIND_PSYCHOLOGIST -> "Tómate un respiro: en $sourceCitation puedes orientarte con \"$firstWords...\""
             }
         }
 
@@ -2069,6 +2075,9 @@ class GuidedClassGenerator(
                 }
                 AiPersonality.CALM_MENTOR -> "Esto es lo que encontré directamente en tu PDF sobre tu duda: "
                 AiPersonality.OPTIMISTIC_COACH -> "Buena pregunta, esto es lo que señala tu PDF: "
+                AiPersonality.CLINICAL_CASES -> "Para orientar el caso clínico, esto dice tu PDF: "
+                AiPersonality.COMPETITIVE_COACH -> "Dato directo al marcador según tu PDF: "
+                AiPersonality.KIND_PSYCHOLOGIST -> "Vamos paso a paso; esto es lo que muestra tu PDF: "
             }
             lead + matched.joinToString(" ")
         } else {

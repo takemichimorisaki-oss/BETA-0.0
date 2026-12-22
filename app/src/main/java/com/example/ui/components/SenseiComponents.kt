@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
@@ -68,8 +70,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +80,7 @@ import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
 import com.example.model.CountryTheme
 import com.example.model.TtsVoiceProfile
+import com.example.model.TutorCrisisSafety
 import com.example.ui.theme.LocalSenseiSemanticColors
 
 fun CountryTheme.dojoBannerDrawableRes(): Int = when (this) {
@@ -99,22 +100,27 @@ fun CountryTheme.libraryPenguinDrawableRes(): Int = when (this) {
 }
 
 fun AiPersonality.avatarDrawableRes(): Int = when (this) {
-    AiPersonality.STRICT_DRILL -> R.drawable.img_avatar_toshi_1796763828229
-    AiPersonality.CALM_MENTOR -> R.drawable.img_avatar_sofi_1796763828010
-    AiPersonality.OPTIMISTIC_COACH -> R.drawable.img_avatar_marco
+    AiPersonality.STRICT_DRILL -> R.drawable.dr_toshiro_nakamura
+    AiPersonality.CALM_MENTOR -> R.drawable.dra_sofia_mendez
+    AiPersonality.OPTIMISTIC_COACH -> R.drawable.dr_marco_rivas
+    AiPersonality.CLINICAL_CASES -> R.drawable.dra_valeria_castellanos
+    AiPersonality.COMPETITIVE_COACH -> R.drawable.dra_camila_herrera
+    AiPersonality.KIND_PSYCHOLOGIST -> R.drawable.psic_diego_fuentes
 }
 
 fun TtsVoiceProfile.avatarDrawableRes(): Int = when (this) {
-    TtsVoiceProfile.STRICT_TUTOR -> R.drawable.img_avatar_toshi_1796763828229
-    TtsVoiceProfile.ANALYTIC_REVIEWER -> R.drawable.img_avatar_sofi_1796763828010
-    TtsVoiceProfile.RAPID_COACH -> R.drawable.img_avatar_marco
+    TtsVoiceProfile.STRICT_TUTOR -> R.drawable.dr_toshiro_nakamura
+    TtsVoiceProfile.ANALYTIC_REVIEWER -> R.drawable.dra_sofia_mendez
+    TtsVoiceProfile.RAPID_COACH -> R.drawable.dr_marco_rivas
+    TtsVoiceProfile.CLINICAL_VOICE -> R.drawable.dra_valeria_castellanos
+    TtsVoiceProfile.COMPETITIVE_VOICE -> R.drawable.dra_camila_herrera
+    TtsVoiceProfile.PSYCHOLOGIST_VOICE -> R.drawable.psic_diego_fuentes
 }
 
 @Composable
 private fun TutorAvatarCircle(
     drawableRes: Int,
     contentDescription: String,
-    isToshiro: Boolean,
     size: Dp,
     borderColor: Color? = null,
     modifier: Modifier = Modifier
@@ -130,18 +136,8 @@ private fun TutorAvatarCircle(
             painter = painterResource(id = drawableRes),
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
-            alignment = if (isToshiro) Alignment.TopCenter else Alignment.Center,
-            modifier = if (isToshiro) {
-                Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        scaleX = 1.55f
-                        scaleY = 1.55f
-                        transformOrigin = TransformOrigin(0.5f, 0f)
-                    }
-            } else {
-                Modifier.matchParentSize()
-            }
+            alignment = Alignment.Center,
+            modifier = Modifier.matchParentSize()
         )
     }
 }
@@ -155,7 +151,6 @@ fun CharacterAvatarBadge(
     TutorAvatarCircle(
         drawableRes = personality.avatarDrawableRes(),
         contentDescription = "Avatar de ${personality.characterName}",
-        isToshiro = personality == AiPersonality.STRICT_DRILL,
         size = size,
         borderColor = MaterialTheme.colorScheme.primary,
         modifier = modifier
@@ -344,7 +339,7 @@ fun PersonalityAndVoiceSheet(
                 Text("Tutores y Personalidades", style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                text = "Elige entre Toshiro, Sofi y Marco. La voz en tiempo real se usa exclusivamente en el Examen Oral en Vivo (Gemini Live).",
+                text = "Elige cualquiera de los 6 tutores. La voz en tiempo real se usa exclusivamente en el Examen Oral en Vivo (Gemini Live).",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -361,46 +356,59 @@ fun PersonalityAndVoiceSheet(
                     ),
                     border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = selected, onClick = { onSelectPersonality(profile) })
-                        Spacer(Modifier.width(6.dp))
-                        CharacterAvatarBadge(personality = profile, size = 54.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = profile.characterName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    shape = MaterialTheme.shapes.extraSmall
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = selected, onClick = { onSelectPersonality(profile) })
+                            Spacer(Modifier.width(6.dp))
+                            CharacterAvatarBadge(personality = profile, size = 54.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = profile.voiceGenderLabel,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = profile.characterName,
+                                        style = MaterialTheme.typography.titleMedium,
                                         maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        shape = MaterialTheme.shapes.extraSmall
+                                    ) {
+                                        Text(
+                                            text = profile.voiceGenderLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = profile.shortRole,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text(
-                                text = profile.shortRole,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        }
+                        if (profile == AiPersonality.KIND_PSYCHOLOGIST) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                shape = MaterialTheme.shapes.extraSmall,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Text(
+                                    text = TutorCrisisSafety.DIEGO_AI_DISCLAIMER,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -417,7 +425,7 @@ fun PersonalityAndVoiceSheet(
                             2 -> "Nivel 2: Duro — exigente con groserías moderadas contra el error y explicación clara"
                             else -> "Nivel 1: Firme — cortante y tajante contra el error, sin groserías fuertes"
                         }
-                        Text("Intensidad de Toshiro (Nivel $activeLevel)", style = MaterialTheme.typography.titleMedium)
+                        Text("Intensidad de Dr. Toshiro Nakamura (Nivel $activeLevel)", style = MaterialTheme.typography.titleMedium)
                         Text(intensityLabel, style = MaterialTheme.typography.bodySmall)
                         Slider(
                             value = activeLevel.toFloat(),
@@ -551,7 +559,7 @@ fun OfflineCapabilitiesDialog(
                 Text(
                     "• Indexación profunda de PDFs nuevos con IA.\n" +
                         "• Examen Oral en Vivo con streaming de audio bidireccional.\n" +
-                        "• Chat con Toshiro, Sofi o Marco sobre tus PDFs (con respaldo local si estás offline).\n" +
+                        "• Chat con los 6 tutores sobre tus PDFs (con respaldo local si estás offline).\n" +
                         "• Evaluación abierta estricta con Sensei IA (a/b/c).\n" +
                         "• Generación de diagramas visuales IA e ilustraciones.",
                     style = MaterialTheme.typography.bodyMedium

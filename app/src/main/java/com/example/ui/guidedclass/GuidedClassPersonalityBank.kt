@@ -38,9 +38,12 @@ enum class PriorKnowledgeLevel(
 
 /**
  * Banco local de frases diferenciadas por personalidad (sin repetir consecutivamente y sin humillar).
- * Toshiro: catedrático implacable, formal, directo y breve.
- * Sofi: paciente, cálida, cercana, guía con pistas y analogías cotidianas.
- * Marco: el de los trucos, amigable, humor ligero, mnemotecnias y casos curiosos.
+ * Dr. Toshiro Nakamura: catedrático exigente y directo.
+ * Dra. Sofía Méndez: paciente, explica paso a paso.
+ * Dr. Marco Rivas: enseña con trucos para memorizar.
+ * Dra. Valeria Castellanos: enseña con casos clínicos de pacientes.
+ * Dra. Camila Herrera: competitiva y motivadora, con retos contra reloj.
+ * Psic. Diego Fuentes: psicólogo amable, ejemplos cotidianos, pausas y ánimo sin regañar.
  */
 class GuidedClassPhraseSelector {
 
@@ -79,6 +82,30 @@ class GuidedClassPhraseSelector {
                 "Antes de sacar mis trucos de memoria, dime la verdad: ¿ya estudiaste este material?",
                 "Vamos a calentar motores. ¿Ya estudiaste este material o arrancamos desde cero?",
                 "Dime cómo venimos hoy para ajustar el ritmo: ¿ya estudiaste este material?"
+            )
+        )
+        AiPersonality.CLINICAL_CASES -> pickNonRepeating(
+            "pre_valeria",
+            listOf(
+                "Antes de pasar visita con el primer caso clínico: ¿ya estudiaste este material?",
+                "Para calibrar la complejidad de los casos de pacientes hoy: ¿ya estudiaste este material?",
+                "Dime cómo llegas a esta sesión clínica: ¿ya estudiaste este material?"
+            )
+        )
+        AiPersonality.COMPETITIVE_COACH -> pickNonRepeating(
+            "pre_camila",
+            listOf(
+                "Antes de activar el cronómetro, dime la verdad: ¿ya estudiaste este material?",
+                "Para elegir el nivel de nuestros retos contra reloj: ¿ya estudiaste este material?",
+                "¡Arrancamos fuerte! ¿Ya estudiaste este material o empezamos desde la base?"
+            )
+        )
+        AiPersonality.KIND_PSYCHOLOGIST -> pickNonRepeating(
+            "pre_diego",
+            listOf(
+                "Hola, sin ninguna presión: ¿ya pudiste estudiar este material antes de empezar?",
+                "Para adaptar la clase a cómo te sientes hoy: ¿ya estudiaste este material?",
+                "Cuéntame con tranquilidad, aquí no hay regaños: ¿ya estudiaste este material?"
             )
         )
     }
@@ -157,6 +184,75 @@ class GuidedClassPhraseSelector {
                     )
                 )
             }
+            AiPersonality.CLINICAL_CASES -> when (level) {
+                PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
+                    "scold_valeria",
+                    listOf(
+                        "Llegar sin leer el tema complica evaluar a un paciente a tiempo. Hoy construimos la base clínica desde cero con casos sencillos.",
+                        "Para la próxima sesión intenta revisar el tema antes de entrar a consulta. Hoy te lo explico paso a paso con ejemplos de pacientes."
+                    )
+                )
+                PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
+                    "greet_skim_valeria",
+                    listOf(
+                        "Bien, tienes la vista general. Ahora aterricemos lo esencial en casos clínicos concretos.",
+                        "Buena partida. Repasemos los puntos clave y llevemos los conceptos difíciles a situaciones de pacientes."
+                    )
+                )
+                PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
+                    "greet_study_valeria",
+                    listOf(
+                        "Excelente preparación. Omitimos lo básico y vamos directo a casos clínicos de análisis y decisión.",
+                        "Con esa base ya podemos pasar visita: te plantearé escenarios clínicos más exigentes."
+                    )
+                )
+            }
+            AiPersonality.COMPETITIVE_COACH -> when (level) {
+                PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
+                    "scold_camila",
+                    listOf(
+                        "¡No se entra al partido sin calentar! La próxima revisa antes el PDF; hoy construimos la base rápido y bien.",
+                        "Empezar sin leer nos da ventaja en contra, pero remontamos hoy desde cero con ritmo firme."
+                    )
+                )
+                PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
+                    "greet_skim_camila",
+                    listOf(
+                        "Ya conoces la cancha. Ahora pulimos los puntos clave y atacamos lo difícil con retos contra reloj.",
+                        "Bien, calentamiento hecho. Vamos por velocidad y precisión en cada bloque."
+                    )
+                )
+                PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
+                    "greet_study_camila",
+                    listOf(
+                        "¡Esa es la actitud! Saltamos lo básico y nos medimos con retos exigentes contra reloj.",
+                        "Nivel competitivo activado. Demuestra tu dominio en cada caso y pregunta rápida."
+                    )
+                )
+            }
+            AiPersonality.KIND_PSYCHOLOGIST -> when (level) {
+                PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
+                    "greet_notread_diego",
+                    listOf(
+                        "Gracias por ser honesto; no pasa nada si no alcanzaste a leerlo. Respira tranquilo y lo vamos viendo desde cero con ejemplos de la vida diaria.",
+                        "Empezar desde cero está muy bien. Toma una pausa corta cuando la necesites y avanzamos paso a paso sin estrés."
+                    )
+                )
+                PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
+                    "greet_skim_diego",
+                    listOf(
+                        "Qué buen paso haberle dado una primera lectura. Reforcemos lo esencial con calma y ejemplos cotidianos.",
+                        "Vas muy bien. Nos enfocamos en los puntos clave y hacemos pequeñas pausas si algún concepto se siente pesado."
+                    )
+                )
+                PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
+                    "greet_study_diego",
+                    listOf(
+                        "Se nota tu esfuerzo por haberlo estudiado antes. Profundicemos con tranquilidad en aplicaciones y ejemplos reales.",
+                        "Excelente trabajo previo. Ahora consolidamos lo aprendido sin prisas y con mucha confianza."
+                    )
+                )
+            }
         }
         return greeting
     }
@@ -192,6 +288,30 @@ class GuidedClassPhraseSelector {
                 "¡Excelente! Guárdala en la memoria porque esa siempre suma puntos."
             )
         )
+        AiPersonality.CLINICAL_CASES -> pickNonRepeating(
+            "ok_valeria",
+            listOf(
+                "Buen criterio clínico. Así se resuelve frente a un paciente.",
+                "Diagnóstico conceptual correcto. Seguimos con el caso.",
+                "Exacto. Identificaste el hallazgo clave del documento."
+            )
+        )
+        AiPersonality.COMPETITIVE_COACH -> pickNonRepeating(
+            "ok_camila",
+            listOf(
+                "¡Punto al marcador! Excelente velocidad y precisión.",
+                "¡Imparable! Acertaste en el momento clave.",
+                "¡Gran marca! Mantén ese ritmo en el siguiente reto."
+            )
+        )
+        AiPersonality.KIND_PSYCHOLOGIST -> pickNonRepeating(
+            "ok_diego",
+            listOf(
+                "¡Muy bien! Toma un segundo para reconocer tu avance.",
+                "Exacto, lo conectaste con mucha claridad y calma.",
+                "Excelente respuesta. Vas avanzando a un gran ritmo."
+            )
+        )
     }
 
     fun wrongReaction(
@@ -220,6 +340,27 @@ class GuidedClassPhraseSelector {
                     listOf(
                         "A veces un dato se pone terco, pero ya lo atrapamos. Aquí está la respuesta exacta para que la fijes bien.",
                         "Buen intento tras intentar varias veces. Mira la respuesta correcta y quédate con este truco para recordarla."
+                    )
+                )
+                AiPersonality.CLINICAL_CASES -> pickNonRepeating(
+                    "reveal_valeria",
+                    listOf(
+                        "Es clave no pasar por alto este punto en un paciente. Revisa la respuesta exacta según el documento.",
+                        "Tras los reintentos, revisemos juntos la conducta correcta basada en el PDF."
+                    )
+                )
+                AiPersonality.COMPETITIVE_COACH -> pickNonRepeating(
+                    "reveal_camila",
+                    listOf(
+                        "Se acabó el tiempo en esta ronda, pero te llevas el dato clave para ganar la próxima.",
+                        "Toma nota rápida de la respuesta exacta y volvemos con todo al siguiente reto."
+                    )
+                )
+                AiPersonality.KIND_PSYCHOLOGIST -> pickNonRepeating(
+                    "reveal_diego",
+                    listOf(
+                        "No te preocupes, intentar varias veces ya es aprender. Aquí tienes la respuesta con calma para integrarla mejor.",
+                        "Hagamos una pausa breve y veamos la explicación clara del documento sin ninguna presión."
                     )
                 )
             }
@@ -279,6 +420,57 @@ class GuidedClassPhraseSelector {
                     )
                 )
             }
+            AiPersonality.CLINICAL_CASES -> if (retryAttempt == 0) {
+                pickNonRepeating(
+                    "bad1_valeria",
+                    listOf(
+                        "En consulta aún falta afinar ese hallazgo. Revisa este otro escenario clínico y vuelve a intentar.",
+                        "Ese dato podría cambiar el caso del paciente. Analiza esta pista y corrige tu respuesta."
+                    )
+                )
+            } else {
+                pickNonRepeating(
+                    "bad2_valeria",
+                    listOf(
+                        "Último intento para resolver el caso: apóyate en la pista y en el ejemplo alterno.",
+                        "Concéntrate en el criterio clínico principal del texto y prueba una vez más."
+                    )
+                )
+            }
+            AiPersonality.COMPETITIVE_COACH -> if (retryAttempt == 0) {
+                pickNonRepeating(
+                    "bad1_camila",
+                    listOf(
+                        "¡Rebote! Aún estás en la jugada; mira la pista y lánzate por la revancha.",
+                        "Se nos fue por poco en el cronómetro. Ajusta el enfoque con este ejemplo y reintenta."
+                    )
+                )
+            } else {
+                pickNonRepeating(
+                    "bad2_camila",
+                    listOf(
+                        "Último segundo de la ronda: enfócate en la pista y clava la respuesta.",
+                        "¡Tú puedes remontar este punto! Revisa el ejemplo nuevo y responde."
+                    )
+                )
+            }
+            AiPersonality.KIND_PSYCHOLOGIST -> if (retryAttempt == 0) {
+                pickNonRepeating(
+                    "bad1_diego",
+                    listOf(
+                        "Equivocarse es parte normal de aprender. Respira un momento, mira esta pista cotidiana y vuelve a intentarlo.",
+                        "Tranquilo, vas construyendo el concepto. Prueba otra vez apoyándote en este ejemplo sencillo."
+                    )
+                )
+            } else {
+                pickNonRepeating(
+                    "bad2_diego",
+                    listOf(
+                        "Sin estrés, hacemos un intento más con calma. Fíjate en la pista que te dejé.",
+                        "Date unos segundos y responde con tranquilidad usando este nuevo ejemplo."
+                    )
+                )
+            }
         }
     }
 
@@ -307,6 +499,27 @@ class GuidedClassPhraseSelector {
                 "¡Buen trabajo! Ya tienes el mapa mental listo; dale una vuelta rápida mañana para sellarlo."
             )
         )
+        AiPersonality.CLINICAL_CASES -> pickNonRepeating(
+            "bye_valeria",
+            listOf(
+                "Buena sesión clínica. Repasa los casos que costaron más para llegar firme al examen.",
+                "Terminamos la ronda de pacientes. Quédate con los criterios clave que fijamos hoy."
+            )
+        )
+        AiPersonality.COMPETITIVE_COACH -> pickNonRepeating(
+            "bye_camila",
+            listOf(
+                "¡Ronda cerrada con energía! Sigue entrenando tus puntos débiles para romper tu marca.",
+                "¡Buen partido hoy! Vuelve mañana para superar tu propio tiempo y precisión."
+            )
+        )
+        AiPersonality.KIND_PSYCHOLOGIST -> pickNonRepeating(
+            "bye_diego",
+            listOf(
+                "Excelente esfuerzo hoy. Tómate un descanso merecido, hidrátate y recuerda que aprender lleva su ritmo.",
+                "Lo hiciste muy bien. Cierra el cuaderno tranquilo; cuando quieras seguimos paso a paso."
+            )
+        )
     }
 
     fun closingQuestionsIntro(tutor: AiPersonality): String = when (tutor) {
@@ -316,6 +529,12 @@ class GuidedClassPhraseSelector {
             "Para cerrar con tranquilidad, aquí tienes un resumen de lo visto y tres preguntas finales sobre toda la clase."
         AiPersonality.OPTIMISTIC_COACH ->
             "¡Llegamos al cierre! Te dejo un resumen rápido y tres preguntas finales para sellar toda la clase."
+        AiPersonality.CLINICAL_CASES ->
+            "Para cerrar la sesión clínica, revisa este resumen y resuelve tres preguntas finales aplicadas."
+        AiPersonality.COMPETITIVE_COACH ->
+            "¡Última vuelta! Resumen exprés y tres preguntas finales contra reloj para cerrar fuerte."
+        AiPersonality.KIND_PSYCHOLOGIST ->
+            "Antes de descansar, aquí tienes un resumen sereno y tres preguntas finales para repasar sin estrés."
     }
 
     fun personaInstructionForClass(
@@ -341,22 +560,35 @@ class GuidedClassPhraseSelector {
 
         val personaVoice = when (tutor) {
             AiPersonality.STRICT_DRILL ->
-                "ESTILO OBLIGATORIO DE TOSHIRO (Catedrático implacable): formal, exigente, frases cortas y directas. " +
+                "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente y directo): formal, exigente, frases cortas y directas. " +
                     "No deja pasar errores; formula preguntas de razonamiento (no repetición literal). " +
                     "Elogios escuetos ('Aceptable. Continuemos.'). Regaño seco y severo pero SIN humillar ni insultar." +
                     if (profanityIntensity >= 3) " Puedes mantener un tono muy seco y severo sin ser humillante." else ""
             AiPersonality.CALM_MENTOR ->
-                "ESTILO OBLIGATORIO DE SOFI (Paciente): cálida, serena y clara. " +
+                "ESTILO OBLIGATORIO DE DRA. SOFÍA MÉNDEZ (Paciente, explica paso a paso): cálida, serena y clara. " +
                     "Usa analogías de la vida cotidiana y frases de aliento ('vas bien', 'paso a paso'). " +
                     "Cuando hay error, guía con una pista clara (`hint`) antes de revelar la respuesta. " +
                     "Regaño suave y cuidadoso, jamás humillante."
             AiPersonality.OPTIMISTIC_COACH ->
-                "ESTILO OBLIGATORIO DE MARCO (El de los trucos): amigable y con humor ligero. " +
+                "ESTILO OBLIGATORIO DE DR. MARCO RIVAS (Enseña con trucos para memorizar): amigable y con humor ligero. " +
                     "Convierte conceptos en mnemotecnias, acrónimos, comparaciones o mini rimas (`mnem` y `ex`). " +
                     "Pregunta con ejemplos curiosos o casos cortos. " +
                     "Regaño juguetón pero claro, jamás humillante."
+            AiPersonality.CLINICAL_CASES ->
+                "ESTILO OBLIGATORIO DE DRA. VALERIA CASTELLANOS (Enseña con casos clínicos de pacientes): rigurosa, práctica y cercana. " +
+                    "Explica cada idea apoyándose en un caso clínico o situación de paciente fiel al PDF. " +
+                    "En las preguntas (`q`), plantea escenarios clínicos breves basados solo en el bloque. " +
+                    "Corrección firme y constructiva, jamás humillante."
+            AiPersonality.COMPETITIVE_COACH ->
+                "ESTILO OBLIGATORIO DE DRA. CAMILA HERRERA (Competitiva y motivadora, retos contra reloj): dinámica, ágil y estimulante. " +
+                    "Enfoca cada bloque como una ronda contra reloj que premia velocidad y precisión. " +
+                    "Anima con energía y corrige sin rodeos, jamás humillante."
+            AiPersonality.KIND_PSYCHOLOGIST ->
+                "ESTILO OBLIGATORIO DE PSIC. DIEGO FUENTES (Psicólogo amable, hombre): enseña los PDF con ejemplos de la vida diaria, " +
+                    "sugiere pausas breves cuando el contenido es denso, ayuda con el estrés de exámenes y anima sin regañar jamás. " +
+                    "Aclaración obligatoria cuando aplique: ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
         }
 
-        return "$personaVoice\n\n$levelRule"
+        return "$personaVoice\n\n$levelRule\n\n${com.example.model.TutorCrisisSafety.CRISIS_SYSTEM_INSTRUCTION}"
     }
 }

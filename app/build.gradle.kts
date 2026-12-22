@@ -131,6 +131,7 @@ dependencies {
   implementation(libs.pdfbox.android)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.onnxruntime.android)
   // implementation(libs.commons.compress)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)

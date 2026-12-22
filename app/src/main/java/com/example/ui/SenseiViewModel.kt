@@ -1390,9 +1390,22 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 mode == StudyMode.TUTOR_CHAT ||
                 mode == StudyMode.INFINITE_EXAM ||
                 mode == StudyMode.FLASHCARDS ||
-                mode == StudyMode.SMART_REVIEW
+                mode == StudyMode.SMART_REVIEW ||
+                mode == StudyMode.ACTIVE_STUDY
             if (chosenIds.isEmpty() && !allowsEmptyBank) {
                 showBanner("Primero crea al menos un tema o importa un PDF para estudiar.")
+                return@launch
+            }
+            if (mode == StudyMode.ACTIVE_STUDY) {
+                _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
+                _studyState.value = StudySessionUiState(
+                    isActive = true,
+                    attemptId = UUID.randomUUID().toString(),
+                    mode = StudyMode.ACTIVE_STUDY,
+                    selectedTopicIds = chosenIds,
+                    questions = emptyList(),
+                    currentIndex = 0
+                )
                 return@launch
             }
             if (mode == StudyMode.SMART_REVIEW) {
@@ -1415,7 +1428,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 startNotebookFlashcardsInternal(chosenIds)
                 return@launch
             }
-            val isAnchoredMode = mode == StudyMode.ACTIVE_STUDY || mode == StudyMode.EXAM_SIMULATION
+            val isAnchoredMode = mode == StudyMode.EXAM_SIMULATION
             val sessionQuestions = if (isAnchoredMode) {
                 val targetCount = if (mode == StudyMode.EXAM_SIMULATION) 12 else 15
                 prepareAnchoredSessionQuestions(chosenIds, targetCount)
@@ -1630,22 +1643,37 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val text = when (personality) {
             AiPersonality.STRICT_DRILL -> if (hasPdfs) {
                 when (profanityIntensity.coerceIn(1, 3)) {
-                    3 -> "Soy Toshiro (Nivel 3 sin filtro). Ya tengo tus PDFs de $topicLabel frente a mí. Aquí no vengo a perder el tiempo ni a solapar pendejadas: dime qué no entiendes o qué quieres demostrar, y prepárate porque si dices una mierda te lo voy a decir sin filtro antes de explicártelo al detalle."
-                    2 -> "Soy Toshiro (Nivel 2). Tengo tus PDFs de $topicLabel listos. Pregunta en serio; si contestas tonterías te voy a corregir duro y sin rodeos antes de explicártelo bien."
-                    else -> "Soy Toshiro (Nivel 1). Tengo tus PDFs de $topicLabel listos. Pregunta con seriedad o pon a prueba tu respuesta; si fallas, te lo señalaré de inmediato y luego te daré la explicación exacta."
+                    3 -> "Soy Dr. Toshiro Nakamura (Nivel 3 sin filtro). Ya tengo tus PDFs de $topicLabel frente a mí. Aquí no vengo a perder el tiempo ni a solapar pendejadas: dime qué no entiendes o qué quieres demostrar, y prepárate porque si dices una mierda te lo voy a decir sin filtro antes de explicártelo al detalle."
+                    2 -> "Soy Dr. Toshiro Nakamura (Nivel 2). Tengo tus PDFs de $topicLabel listos. Pregunta en serio; si contestas tonterías te voy a corregir duro y sin rodeos antes de explicártelo bien."
+                    else -> "Soy Dr. Toshiro Nakamura (Nivel 1). Tengo tus PDFs de $topicLabel listos. Pregunta con seriedad o pon a prueba tu respuesta; si fallas, te lo señalaré de inmediato y luego te daré la explicación exacta."
                 }
             } else {
-                "Soy Toshiro. No veo PDFs cargados en $topicLabel todavía. Sube tus documentos primero o dime qué duda puntual tienes y te aviso qué falta en tu material."
+                "Soy Dr. Toshiro Nakamura. No veo PDFs cargados en $topicLabel todavía. Sube tus documentos primero o dime qué duda puntual tienes y te aviso qué falta en tu material."
             }
             AiPersonality.CALM_MENTOR -> if (hasPdfs) {
-                "¡Hola! Soy Sofi. Ya cargué tus PDFs de $topicLabel. Dime qué tema o duda quieres revisar y lo vamos viendo paso a paso, con ejemplos claros y comprobando que todo quede entendido."
+                "¡Hola! Soy la Dra. Sofía Méndez. Ya cargué tus PDFs de $topicLabel. Dime qué tema o duda quieres revisar y lo vamos viendo paso a paso, con ejemplos claros y comprobando que todo quede entendido."
             } else {
-                "¡Hola! Soy Sofi. Aún no veo PDFs cargados en $topicLabel, así que si subes tus documentos podré explicarte paso a paso con ejemplos sacados directo de tus apuntes."
+                "¡Hola! Soy la Dra. Sofía Méndez. Aún no veo PDFs cargados en $topicLabel, así que si subes tus documentos podré explicarte paso a paso con ejemplos sacados directo de tus apuntes."
             }
             AiPersonality.OPTIMISTIC_COACH -> if (hasPdfs) {
-                "Qué tal, soy Marco. Vamos con calma y sin prisa sobre tus PDFs de $topicLabel. Pregúntame lo que necesites; si algo se atora, lo vemos desde otro ángulo hasta que haga clic."
+                "Qué tal, soy el Dr. Marco Rivas. Tengo listos tus PDFs de $topicLabel. Pregúntame lo que necesites y te lo explico con trucos para memorizar, mnemotecnias y comparaciones fáciles."
             } else {
-                "Qué tal, soy Marco. Aún no hay PDFs cargados en $topicLabel, pero cuando los importes los revisamos juntos sin prisa y buscando la mejor forma de explicártelo."
+                "Qué tal, soy el Dr. Marco Rivas. Aún no hay PDFs cargados en $topicLabel, pero cuando los importes armamos trucos para memorizar cada concepto clave."
+            }
+            AiPersonality.CLINICAL_CASES -> if (hasPdfs) {
+                "Hola, soy la Dra. Valeria Castellanos. Ya revisé tus PDFs de $topicLabel. Vamos a dominar el tema con casos clínicos de pacientes y razonamiento aplicado."
+            } else {
+                "Hola, soy la Dra. Valeria Castellanos. Aún no hay PDFs cargados en $topicLabel. Cuando subas tu material, lo trabajamos con casos clínicos de pacientes."
+            }
+            AiPersonality.COMPETITIVE_COACH -> if (hasPdfs) {
+                "¡Listo para competir! Soy la Dra. Camila Herrera. Ya tengo tus PDFs de $topicLabel; dime qué quieres repasar y arrancamos con retos contra reloj para subir tu nivel."
+            } else {
+                "¡Hola! Soy la Dra. Camila Herrera. Cuando subas tus PDFs de $topicLabel, los entrenamos con retos rápidos contra reloj."
+            }
+            AiPersonality.KIND_PSYCHOLOGIST -> if (hasPdfs) {
+                "Hola, soy el Psic. Diego Fuentes. Estoy aquí para acompañarte con tus PDFs de $topicLabel usando ejemplos de la vida diaria, pausas si te sientes agobiado y sin regañarte.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
+            } else {
+                "Hola, soy el Psic. Diego Fuentes. Cuando subas tus PDFs de $topicLabel, los vemos con calma y ejemplos cotidianos.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
             }
         }
         return TutorChatMessage(
@@ -1683,6 +1711,24 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             text = promptText
         )
         val priorHistory = cleanedHistory.filterNot { it.isError }.map { it.isUser to it.text }
+
+        if (com.example.model.TutorCrisisSafety.detectSelfHarmOrSuicide(promptText)) {
+            val crisisReply = TutorChatMessage(
+                id = "safety_${System.currentTimeMillis()}",
+                isUser = false,
+                speakerName = p.personality.characterName,
+                personality = p.personality,
+                text = com.example.model.TutorCrisisSafety.CRISIS_RESPONSE_MESSAGE
+            )
+            _studyState.update {
+                it.copy(
+                    chatMessages = (if (shouldAppendUser) cleanedHistory + userEntry else cleanedHistory) + crisisReply,
+                    chatInput = if (overridePrompt == null && retryErrorMessageId == null) "" else it.chatInput,
+                    isChatReplying = false
+                )
+            }
+            return
+        }
 
         _studyState.update {
             it.copy(
@@ -2014,26 +2060,41 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     val mcComment = when (p.personality) {
                         AiPersonality.STRICT_DRILL -> if (exact) {
                             when (p.profanityIntensity.coerceIn(1, 3)) {
-                                3 -> "Toshiro: Por fin una elección correcta. Así se responde, sin adivinar; sigue así."
-                                2 -> "Toshiro: Correcto. Eso alcanza el nivel exigido; no bajes el ritmo."
-                                else -> "Toshiro: Correcto. Así se responde, sin dudar."
+                                3 -> "Dr. Toshiro Nakamura: Por fin una elección correcta. Así se responde, sin adivinar; sigue así."
+                                2 -> "Dr. Toshiro Nakamura: Correcto. Eso alcanza el nivel exigido; no bajes el ritmo."
+                                else -> "Dr. Toshiro Nakamura: Correcto. Así se responde, sin dudar."
                             }
                         } else {
                             when (p.profanityIntensity.coerceIn(1, 3)) {
-                                3 -> "Toshiro: Qué mierda de elección, no mames. Elegiste '$answer' al azar sin pensar; déjate de pendejadas y memoriza lo correcto:"
-                                2 -> "Toshiro: Qué cagada de elección. No inventes ni elijas al tanteo; corrige esto ahora:"
-                                else -> "Toshiro: Respuesta floja e incorrecta. No dominas la distinción clave de ${question.keyConcept}; revísala:"
+                                3 -> "Dr. Toshiro Nakamura: Qué mierda de elección, no mames. Elegiste '$answer' al azar sin pensar; déjate de pendejadas y memoriza lo correcto:"
+                                2 -> "Dr. Toshiro Nakamura: Qué cagada de elección. No inventes ni elijas al tanteo; corrige esto ahora:"
+                                else -> "Dr. Toshiro Nakamura: Respuesta floja e incorrecta. No dominas la distinción clave de ${question.keyConcept}; revísala:"
                             }
                         }
                         AiPersonality.CALM_MENTOR -> if (exact) {
-                            "Sofi: ¡Muy bien! Elegiste la opción correcta con claridad."
+                            "Dra. Sofía Méndez: ¡Muy bien! Elegiste la opción correcta con claridad."
                         } else {
-                            "Sofi: Tranquilo, vamos paso a paso para ver por qué esa opción no era y fijar un ejemplo claro."
+                            "Dra. Sofía Méndez: Tranquilo, vamos paso a paso para ver por qué esa opción no era y fijar un ejemplo claro."
                         }
                         AiPersonality.OPTIMISTIC_COACH -> if (exact) {
-                            "Marco: ¡Excelente acierto! Vas con seguridad y sin prisa."
+                            "Dr. Marco Rivas: ¡Excelente acierto! Fija ese concepto con un truco mental rápido."
                         } else {
-                            "Marco: ¡Ánimo! Fue un buen intento; vamos a verlo de otra forma para que no se te vuelva a ir."
+                            "Dr. Marco Rivas: ¡Buen intento! Armemos un truco o asociación para que no se te vuelva a ir."
+                        }
+                        AiPersonality.CLINICAL_CASES -> if (exact) {
+                            "Dra. Valeria Castellanos: ¡Buen criterio clínico! Identificaste el punto exacto del caso."
+                        } else {
+                            "Dra. Valeria Castellanos: En un caso clínico real, '$answer' no encajaría. Veamos el dato correcto según tu PDF."
+                        }
+                        AiPersonality.COMPETITIVE_COACH -> if (exact) {
+                            "Dra. Camila Herrera: ¡Punto directo al marcador! Gran velocidad y precisión."
+                        } else {
+                            "Dra. Camila Herrera: Se te escapó este punto en el cronómetro. Fija la correcta y vamos por la revancha."
+                        }
+                        AiPersonality.KIND_PSYCHOLOGIST -> if (exact) {
+                            "Psic. Diego Fuentes: ¡Excelente! Respira y reconoce tu avance en este tema."
+                        } else {
+                            "Psic. Diego Fuentes: No pasa nada equivocarse, sirve para aprender. Hagamos una pausa breve y veámoslo con calma."
                         }
                     }
                     val mcWhy = when (p.personality) {
@@ -2045,18 +2106,36 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         AiPersonality.OPTIMISTIC_COACH -> if (exact) {
                             "Coincide exactamente con ${question.keyConcept} en tu PDF."
                         } else {
-                            "Visto desde otro ángulo: compara tu elección con la idea principal de ${question.keyConcept}; '${question.correctAnswer}' encaja directo con la causa del tema."
+                            "Truco para memorizar: compara tu elección con la idea principal de ${question.keyConcept}; '${question.correctAnswer}' encaja directo con la causa del tema."
                         }
                         AiPersonality.STRICT_DRILL -> if (exact) {
                             "Coincide con el criterio exacto de ${question.keyConcept}."
                         } else {
                             "'$answer' contradice la condición central de ${question.keyConcept} establecida en tu PDF."
                         }
+                        AiPersonality.CLINICAL_CASES -> if (exact) {
+                            "Respalda adecuadamente la presentación de ${question.keyConcept} en un paciente."
+                        } else {
+                            "En el manejo clínico, '$answer' no explica el cuadro descrito para ${question.keyConcept}; la respuesta respaldada es '${question.correctAnswer}'."
+                        }
+                        AiPersonality.COMPETITIVE_COACH -> if (exact) {
+                            "Elegiste con precisión bajo presión el criterio de ${question.keyConcept}."
+                        } else {
+                            "Error rápido en ${question.keyConcept}: descartaste '${question.correctAnswer}' por '$answer'. Memoriza la diferencia para el próximo reto."
+                        }
+                        AiPersonality.KIND_PSYCHOLOGIST -> if (exact) {
+                            "Conectaste muy bien la idea cotidiana con ${question.keyConcept}."
+                        } else {
+                            "Cuando hay prisa o nervios es fácil confundir '$answer' con '${question.correctAnswer}'. Revisa con calma la base de ${question.keyConcept}."
+                        }
                     }
                     val mcFollowUp = when (p.personality) {
                         AiPersonality.CALM_MENTOR -> "Antes de avanzar: ¿por qué descartarías la opción que elegiste al principio?"
-                        AiPersonality.OPTIMISTIC_COACH -> "Dilo con tus propias palabras desde otro ejemplo: ¿qué distingue a '${question.correctAnswer}'?"
+                        AiPersonality.OPTIMISTIC_COACH -> "Crea tu propio truco corto: ¿qué palabra te recuerda a '${question.correctAnswer}'?"
                         AiPersonality.STRICT_DRILL -> "Justifica ahora por qué '${question.correctAnswer}' es la única opción válida."
+                        AiPersonality.CLINICAL_CASES -> "¿Qué hallazgo en un paciente te haría confirmar '${question.correctAnswer}'?"
+                        AiPersonality.COMPETITIVE_COACH -> "Reto exprés (10 s): resume '${question.correctAnswer}' en una frase."
+                        AiPersonality.KIND_PSYCHOLOGIST -> "Sin prisa: ¿con qué situación de la vida diaria relacionas '${question.correctAnswer}'?"
                     }
                     EvaluationFeedback(
                         isCorrect = exact,
@@ -3142,6 +3221,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             AiPersonality.STRICT_DRILL -> TtsVoiceProfile.STRICT_TUTOR
             AiPersonality.CALM_MENTOR -> TtsVoiceProfile.ANALYTIC_REVIEWER
             AiPersonality.OPTIMISTIC_COACH -> TtsVoiceProfile.RAPID_COACH
+            AiPersonality.CLINICAL_CASES -> TtsVoiceProfile.CLINICAL_VOICE
+            AiPersonality.COMPETITIVE_COACH -> TtsVoiceProfile.COMPETITIVE_VOICE
+            AiPersonality.KIND_PSYCHOLOGIST -> TtsVoiceProfile.PSYCHOLOGIST_VOICE
         }
         viewModelScope.launch {
             prefs.setPersonality(personality)
@@ -3154,6 +3236,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             TtsVoiceProfile.STRICT_TUTOR -> AiPersonality.STRICT_DRILL
             TtsVoiceProfile.ANALYTIC_REVIEWER -> AiPersonality.CALM_MENTOR
             TtsVoiceProfile.RAPID_COACH -> AiPersonality.OPTIMISTIC_COACH
+            TtsVoiceProfile.CLINICAL_VOICE -> AiPersonality.CLINICAL_CASES
+            TtsVoiceProfile.COMPETITIVE_VOICE -> AiPersonality.COMPETITIVE_COACH
+            TtsVoiceProfile.PSYCHOLOGIST_VOICE -> AiPersonality.KIND_PSYCHOLOGIST
         }
         viewModelScope.launch {
             prefs.setPersonality(mappedPersonality)
@@ -3279,6 +3364,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         if (playSound && effect != null) {
             playMascotSound(effect)
         }
+    }
+
+    fun notifyPenguinFromFreeRecall(mood: PenguinReactionMood, message: String) {
+        triggerPenguinReaction(mood = mood, message = message)
     }
 
     fun togglePenguinSoundMute() {

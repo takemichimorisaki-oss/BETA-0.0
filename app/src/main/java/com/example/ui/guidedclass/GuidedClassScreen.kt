@@ -311,12 +311,31 @@ private fun GuidedClassContent(
     onOpenLibrary: () -> Unit,
     onExit: () -> Unit
 ) {
+    uiState.safetyCrisisMessage?.let { crisisMsg ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = {
+                Text("Tu bienestar es primero")
+            },
+            text = {
+                Text(crisisMsg)
+            },
+            confirmButton = {
+                Button(
+                    onClick = onExit,
+                    modifier = Modifier.testTag("safety_crisis_exit_btn")
+                ) {
+                    Text("Salir de la clase")
+                }
+            }
+        )
+    }
     uiState.pendingTutorSwitch?.let { pending ->
         val totalSections = uiState.activePlan?.steps?.size?.coerceAtLeast(1) ?: 1
         AlertDialog(
             onDismissRequest = onDismissTutorSwitch,
             title = {
-                Text("Cambiar a Prof. ${pending.newTutor.characterName}")
+                Text("Cambiar a ${pending.newTutor.characterName}")
             },
             text = {
                 Text(
@@ -689,7 +708,7 @@ private fun TopicClassSelectorView(
                     )
                     Text("Aún no hay clases con PDFs", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Sube al menos un PDF a cualquier tema desde Biblioteca para que Prof. ${activeTutor.characterName} pueda impartir la clase.",
+                        "Sube al menos un PDF a cualquier tema desde Biblioteca para que ${activeTutor.characterName} pueda impartir la clase.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -809,7 +828,7 @@ private fun PdfClassPickerView(
                 Column {
                     Text(topic.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "Elige qué documento impartirá Prof. ${activeTutor.characterName}",
+                        "Elige qué documento impartirá ${activeTutor.characterName}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1089,6 +1108,7 @@ private fun GuidedClassLectureView(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -1138,7 +1158,7 @@ private fun GuidedClassLectureView(
                             CharacterAvatarBadge(personality = option, size = 46.dp)
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Prof. ${option.characterName}",
+                                    text = option.characterName,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -1147,6 +1167,15 @@ private fun GuidedClassLectureView(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                if (option == AiPersonality.KIND_PSYCHOLOGIST) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                             if (selected) {
                                 Icon(
@@ -1269,7 +1298,7 @@ private fun GuidedClassLectureView(
                     ) {
                         CharacterAvatarBadge(personality = activeTutor, size = 18.dp)
                         Text(
-                            text = "Prof. ${activeTutor.characterName}",
+                            text = activeTutor.characterName,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -2423,7 +2452,7 @@ private fun LecturerPanel(
                     CharacterAvatarBadge(personality = activeTutor, size = 38.dp)
                     Column {
                         Text(
-                            text = "Prof. ${activeTutor.characterName}",
+                            text = activeTutor.characterName,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -2535,7 +2564,7 @@ private fun PriorKnowledgePromptView(
             ) {
                 CharacterAvatarBadge(personality = activeTutor, size = 68.dp)
                 Text(
-                    text = "Prof. ${activeTutor.characterName}",
+                    text = activeTutor.characterName,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -2663,7 +2692,7 @@ private fun GuidedClassClosingView(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Prof. ${activeTutor.characterName} • ${plan.pdfTitle}",
+                        text = "${activeTutor.characterName} • ${plan.pdfTitle}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

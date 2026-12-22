@@ -4,9 +4,12 @@ import com.example.data.local.ConceptEntity
 import com.example.model.AiPersonality
 
 fun AiPersonality.guidedClassStylePhrase(): String = when (this) {
-    AiPersonality.STRICT_DRILL -> "Catedrático implacable: formal, directo y exigente"
-    AiPersonality.CALM_MENTOR -> "Paciente: analogías cotidianas y pistas para guiarte"
-    AiPersonality.OPTIMISTIC_COACH -> "El de los trucos: mnemotecnias, humor ligero y casos"
+    AiPersonality.STRICT_DRILL -> "Catedrático exigente y directo"
+    AiPersonality.CALM_MENTOR -> "Paciente, explica paso a paso"
+    AiPersonality.OPTIMISTIC_COACH -> "Enseña con trucos para memorizar"
+    AiPersonality.CLINICAL_CASES -> "Enseña con casos clínicos de pacientes"
+    AiPersonality.COMPETITIVE_COACH -> "Competitiva y motivadora, retos contra reloj"
+    AiPersonality.KIND_PSYCHOLOGIST -> "Amable, ejemplos de la vida diaria y sin regañar"
 }
 
 enum class GuidedClassDiagramType(val id: String) {
