@@ -13,10 +13,19 @@ object SupertonicConfig {
     const val MODEL_REPO_BASE_URL = "https://huggingface.co/Supertone/supertonic-3/resolve/main/"
     const val MODELS_DIR_NAME = "supertonic3"
     const val PREFS_NAME = "supertonic_reader_prefs"
+
+    // Ajustes persistidos de Supertonic 3
+    const val KEY_VOICE_ENABLED = "voice_enabled"
     const val KEY_AUTO_READ_ENABLED = "auto_read_enabled"
+    const val KEY_LINK_VOICE_TO_TUTOR = "link_voice_to_tutor"
+    const val KEY_MANUAL_VOICE_ID = "manual_voice_style_id"
+    const val KEY_SPEECH_SPEED = "speech_speed"
+
     const val DEFAULT_LANG = "es"
     const val DEFAULT_TOTAL_STEPS = 5
     const val DEFAULT_SPEED = 1.0f
+    const val MIN_SPEED = 0.75f
+    const val MAX_SPEED = 1.35f
     const val MAX_CHUNK_CHARS = 300
     const val SILENCE_BETWEEN_CHUNKS_SEC = 0.25f
 
@@ -32,50 +41,66 @@ object SupertonicConfig {
         val styleId: String,
         val relativePath: String,
         val isFemale: Boolean,
+        val personality: AiPersonality,
         val displayLabel: String
-    )
+    ) {
+        val genderLabel: String get() = if (isFemale) "Femenina" else "Masculina"
+    }
 
-    /** Voces distintas en español para los 6 tutores (3 femeninas, 3 masculinas). */
-    fun voiceForTutor(personality: AiPersonality): VoiceStyleSpec = when (personality) {
+    val ALL_VOICE_SPECS: List<VoiceStyleSpec> = listOf(
         // Masculinas
-        AiPersonality.STRICT_DRILL -> VoiceStyleSpec(
+        VoiceStyleSpec(
             styleId = "M1",
             relativePath = "voice_styles/M1.json",
             isFemale = false,
+            personality = AiPersonality.STRICT_DRILL,
             displayLabel = "Voz masculina M1 (Dr. Toshiro Nakamura)"
-        )
-        AiPersonality.OPTIMISTIC_COACH -> VoiceStyleSpec(
+        ),
+        VoiceStyleSpec(
             styleId = "M2",
             relativePath = "voice_styles/M2.json",
             isFemale = false,
+            personality = AiPersonality.OPTIMISTIC_COACH,
             displayLabel = "Voz masculina M2 (Dr. Marco Rivas)"
-        )
-        AiPersonality.KIND_PSYCHOLOGIST -> VoiceStyleSpec(
+        ),
+        VoiceStyleSpec(
             styleId = "M3",
             relativePath = "voice_styles/M3.json",
             isFemale = false,
+            personality = AiPersonality.KIND_PSYCHOLOGIST,
             displayLabel = "Voz masculina M3 (Psic. Diego Fuentes)"
-        )
+        ),
         // Femeninas
-        AiPersonality.CALM_MENTOR -> VoiceStyleSpec(
+        VoiceStyleSpec(
             styleId = "F1",
             relativePath = "voice_styles/F1.json",
             isFemale = true,
+            personality = AiPersonality.CALM_MENTOR,
             displayLabel = "Voz femenina F1 (Dra. Sofía Méndez)"
-        )
-        AiPersonality.CLINICAL_CASES -> VoiceStyleSpec(
+        ),
+        VoiceStyleSpec(
             styleId = "F2",
             relativePath = "voice_styles/F2.json",
             isFemale = true,
+            personality = AiPersonality.CLINICAL_CASES,
             displayLabel = "Voz femenina F2 (Dra. Valeria Castellanos)"
-        )
-        AiPersonality.COMPETITIVE_COACH -> VoiceStyleSpec(
+        ),
+        VoiceStyleSpec(
             styleId = "F3",
             relativePath = "voice_styles/F3.json",
             isFemale = true,
+            personality = AiPersonality.COMPETITIVE_COACH,
             displayLabel = "Voz femenina F3 (Dra. Camila Herrera)"
         )
-    }
+    )
+
+    /** Voces distintas en español para los 6 tutores (3 femeninas, 3 masculinas). */
+    fun voiceForTutor(personality: AiPersonality): VoiceStyleSpec =
+        ALL_VOICE_SPECS.first { it.personality == personality }
+
+    fun voiceForStyleId(styleId: String): VoiceStyleSpec =
+        ALL_VOICE_SPECS.firstOrNull { it.styleId.equals(styleId, ignoreCase = true) }
+            ?: voiceForTutor(AiPersonality.STRICT_DRILL)
 
     /** Archivos exactos publicados en huggingface.co/Supertone/supertonic-3. */
     val REQUIRED_ASSETS: List<ModelAsset> = listOf(

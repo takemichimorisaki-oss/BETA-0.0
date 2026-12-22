@@ -3,12 +3,13 @@ package com.example.voice.supertonic
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -30,38 +31,115 @@ sealed class SupertonicDownloadState {
     data class Error(val message: String) : SupertonicDownloadState()
 }
 
+data class SupertonicAssetsReport(
+    val totalRequired: Int,
+    val validCount: Int,
+    val missingOrInvalid: List<String>,
+    val diskUsageMb: Int
+) {
+    val isComplete: Boolean get() = missingOrInvalid.isEmpty() && validCount == totalRequired
+    val summaryLine: String
+        get() = if (isComplete) {
+            "Modelos completos: $validCount/$totalRequired archivos ($diskUsageMb MB)."
+        } else {
+            "Modelos incompletos: $validCount/$totalRequired válidos ($diskUsageMb MB). Faltan o están dañados: ${missingOrInvalid.joinToString(", ")}."
+        }
+}
+
 /**
- * Descarga y verifica los archivos oficiales de Supertonic 3 en filesDir/supertonic3/
- * usando descargas atómicas (.tmp -> rename) para no dejar archivos corruptos si se corta la red.
+ * Descarga y verifica estrictamente los archivos oficiales de Supertonic 3 en filesDir/supertonic3/.
+ * Valida Content-Length, integridad JSON (evita HTML o punteros LFS) y usa .tmp -> rename.
  */
 class SupertonicModelManager(context: Context) {
 
     private val rootDir: File = File(context.applicationContext.filesDir, SupertonicConfig.MODELS_DIR_NAME)
 
-    private val _state = MutableStateFlow(
-        if (areAllAssetsValid()) SupertonicDownloadState.Ready else SupertonicDownloadState.NotDownloaded
-    )
+    private val _state = MutableStateFlow(computeInitialState())
     val state: StateFlow<SupertonicDownloadState> = _state.asStateFlow()
-
-    @Volatile
-    private var activeJob: Job? = null
 
     fun modelFile(relativePath: String): File = File(rootDir, relativePath)
 
     fun modelsRootDir(): File = rootDir
 
+    private fun computeInitialState(): SupertonicDownloadState {
+        return if (areAllAssetsValid()) {
+            SupertonicDownloadState.Ready
+        } else {
+            SupertonicDownloadState.NotDownloaded
+        }
+    }
+
+    fun inspectAssets(): SupertonicAssetsReport {
+        val missingOrInvalid = mutableListOf<String>()
+        var validCount = 0
+        for (asset in SupertonicConfig.REQUIRED_ASSETS) {
+            val file = modelFile(asset.relativePath)
+            val problem = validateAssetFile(file, asset)
+            if (problem == null) {
+                validCount++
+            } else {
+                missingOrInvalid.add("${asset.relativePath} ($problem)")
+            }
+        }
+        return SupertonicAssetsReport(
+            totalRequired = SupertonicConfig.REQUIRED_ASSETS.size,
+            validCount = validCount,
+            missingOrInvalid = missingOrInvalid,
+            diskUsageMb = diskUsageMb()
+        )
+    }
+
     fun areAllAssetsValid(): Boolean {
         return SupertonicConfig.REQUIRED_ASSETS.all { asset ->
-            val file = modelFile(asset.relativePath)
-            file.exists() && file.length() > minValidBytesFor(asset)
+            validateAssetFile(modelFile(asset.relativePath), asset) == null
         }
+    }
+
+    /**
+     * Retorna null si el archivo es válido, o una descripción corta del problema.
+     */
+    private fun validateAssetFile(file: File, asset: SupertonicConfig.ModelAsset): String? {
+        if (!file.exists()) return "no existe"
+        val size = file.length()
+        val minBytes = minValidBytesFor(asset)
+        if (size < minBytes) return "incompleto: ${size / 1024} KB"
+
+        if (asset.relativePath.endsWith(".json")) {
+            return runCatching {
+                val text = file.readText(Charsets.UTF_8).trim()
+                if (text.startsWith("version https://git-lfs", ignoreCase = true)) {
+                    return@runCatching "puntero LFS en vez del archivo real"
+                }
+                if (text.startsWith("<")) {
+                    return@runCatching "respuesta HTML en vez de JSON"
+                }
+                when {
+                    asset.relativePath.endsWith("tts.json") -> {
+                        val obj = JSONObject(text)
+                        if (!obj.has("ae") || !obj.has("ttl")) "JSON tts.json incompleto" else null
+                    }
+                    asset.relativePath.endsWith("unicode_indexer.json") -> {
+                        val arr = JSONArray(text)
+                        if (arr.length() < 100) "índice Unicode demasiado corto (${arr.length()})" else null
+                    }
+                    asset.relativePath.startsWith("voice_styles/") -> {
+                        val obj = JSONObject(text)
+                        if (!obj.has("style_ttl") || !obj.has("style_dp")) "estilo de voz inválido" else null
+                    }
+                    else -> null
+                }
+            }.getOrElse { e ->
+                "JSON corrupto: ${e.message ?: "error de lectura"}"
+            }
+        }
+        return null
     }
 
     private fun minValidBytesFor(asset: SupertonicConfig.ModelAsset): Long {
         return when {
-            asset.relativePath.endsWith(".onnx") -> (asset.approxBytes * 0.5).toLong().coerceAtLeast(100_000L)
-            asset.relativePath.endsWith("tts.json") -> 100L
-            else -> 1_000L
+            asset.relativePath.endsWith(".onnx") -> (asset.approxBytes * 0.80).toLong().coerceAtLeast(100_000L)
+            asset.relativePath.endsWith("tts.json") -> 200L
+            else -> 10_000L
         }
     }
 
@@ -76,7 +154,8 @@ class SupertonicModelManager(context: Context) {
     }
 
     suspend fun downloadAllAssets(): Result<Unit> = withContext(Dispatchers.IO) {
-        if (areAllAssetsValid()) {
+        val preReport = inspectAssets()
+        if (preReport.isComplete) {
             _state.value = SupertonicDownloadState.Ready
             return@withContext Result.success(Unit)
         }
@@ -93,7 +172,7 @@ class SupertonicModelManager(context: Context) {
                 val targetFile = modelFile(asset.relativePath)
                 targetFile.parentFile?.mkdirs()
 
-                if (targetFile.exists() && targetFile.length() > minValidBytesFor(asset)) {
+                if (validateAssetFile(targetFile, asset) == null) {
                     completedBytes += targetFile.length()
                     _state.value = SupertonicDownloadState.Downloading(
                         progressFraction = (completedBytes.toFloat() / totalApprox.toFloat()).coerceIn(0f, 0.99f),
@@ -105,6 +184,9 @@ class SupertonicModelManager(context: Context) {
                     )
                     return@forEachIndexed
                 }
+
+                // Si existe pero está corrupto o incompleto, lo borramos antes de reintentar
+                if (targetFile.exists()) targetFile.delete()
 
                 val tmpFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
                 if (tmpFile.exists()) tmpFile.delete()
@@ -118,7 +200,7 @@ class SupertonicModelManager(context: Context) {
                     totalFiles = assets.size
                 )
 
-                val fileBytes = downloadSingleFileWithRedirects(
+                val (fileBytes, expectedLength) = downloadSingleFileWithRedirects(
                     urlString = asset.downloadUrl,
                     destinationTmp = tmpFile,
                     onProgress = { deltaRead ->
@@ -134,10 +216,19 @@ class SupertonicModelManager(context: Context) {
                     }
                 )
 
-                if (fileBytes <= minValidBytesFor(asset)) {
+                if (expectedLength > 0L && fileBytes != expectedLength) {
                     tmpFile.delete()
-                    throw IllegalStateException("Archivo incompleto: ${asset.label}")
+                    throw IllegalStateException(
+                        "Descarga cortada en ${asset.label}: recibidos $fileBytes de $expectedLength bytes."
+                    )
                 }
+
+                val tmpProblem = validateAssetFile(tmpFile, asset)
+                if (tmpProblem != null) {
+                    tmpFile.delete()
+                    throw IllegalStateException("Archivo inválido (${asset.label}): $tmpProblem")
+                }
+
                 if (targetFile.exists()) targetFile.delete()
                 if (!tmpFile.renameTo(targetFile)) {
                     tmpFile.copyTo(targetFile, overwrite = true)
@@ -145,8 +236,9 @@ class SupertonicModelManager(context: Context) {
                 }
             }
 
-            if (!areAllAssetsValid()) {
-                throw IllegalStateException("La verificación de los modelos de Supertonic 3 falló. Reintenta la descarga.")
+            val finalReport = inspectAssets()
+            if (!finalReport.isComplete) {
+                throw IllegalStateException(finalReport.summaryLine)
             }
             _state.value = SupertonicDownloadState.Ready
             Result.success(Unit)
@@ -171,15 +263,15 @@ class SupertonicModelManager(context: Context) {
         urlString: String,
         destinationTmp: File,
         onProgress: (Long) -> Unit
-    ): Long {
+    ): Pair<Long, Long> {
         var currentUrl = urlString
         var redirects = 0
-        while (redirects < 6) {
+        while (redirects < 8) {
             coroutineContext.ensureActive()
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 connectTimeout = 20_000
-                readTimeout = 45_000
+                readTimeout = 60_000
                 requestMethod = "GET"
                 setRequestProperty("User-Agent", "SenseiPingui-Android-Supertonic3")
             }
@@ -187,15 +279,16 @@ class SupertonicModelManager(context: Context) {
                 val code = conn.responseCode
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")
-                        ?: throw IllegalStateException("Redirección sin destino (HTTP $code)")
+                        ?: throw IllegalStateException("Redirección sin destino (HTTP $code) en $currentUrl")
                     currentUrl = if (location.startsWith("http")) location else URL(URL(currentUrl), location).toString()
                     redirects++
                     continue
                 }
                 if (code !in 200..299) {
-                    throw IllegalStateException("Error HTTP $code al descargar desde Hugging Face")
+                    throw IllegalStateException("Error HTTP $code al descargar $currentUrl")
                 }
 
+                val expectedLen = conn.contentLengthLong
                 var totalWritten = 0L
                 val buffer = ByteArray(32 * 1024)
                 var lastReportMs = 0L
@@ -220,7 +313,7 @@ class SupertonicModelManager(context: Context) {
                         output.flush()
                     }
                 }
-                return totalWritten
+                return totalWritten to expectedLen
             } finally {
                 conn.disconnect()
             }
@@ -238,7 +331,6 @@ class SupertonicModelManager(context: Context) {
     }
 
     fun deleteModels() {
-        activeJob?.cancel()
         if (rootDir.exists()) {
             rootDir.deleteRecursively()
         }

@@ -37,3 +37,8 @@
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn com.gemalto.jp2.JP2Decoder
 -dontwarn com.gemalto.jp2.JP2Encoder
+
+# Keep ONNX Runtime Android JNI classes (used by local Supertonic 3 TTS)
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+
