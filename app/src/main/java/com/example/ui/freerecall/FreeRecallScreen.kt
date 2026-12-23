@@ -174,7 +174,7 @@ fun FreeRecallScreen(
     onExit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    StopSupertonicOnDispose()
+    StopSupertonicOnDispose(ownerId = "free_recall")
 
     BackHandler {
         when (state.phase) {
@@ -960,7 +960,8 @@ private fun ResultsPhaseView(
         supertonicReader?.maybeAutoRead(
             text = readableSummary,
             personality = state.personality,
-            eventKey = "fr_results_${result.documentTitle}_${result.gradeOutOf10}_${result.summaryFeedback.hashCode()}"
+            eventKey = "fr_results_${result.documentTitle}_${result.gradeOutOf10}_${result.summaryFeedback.hashCode()}",
+            ownerId = "free_recall"
         )
     }
 
@@ -1279,7 +1280,8 @@ private fun FollowUpQuestionsPhaseView(
             supertonicReader?.maybeAutoRead(
                 text = activeFollowUpReadableText,
                 personality = state.personality,
-                eventKey = activeFollowUpEventKey
+                eventKey = activeFollowUpEventKey,
+                ownerId = "free_recall"
             )
         } else {
             supertonicReader?.stop()
@@ -1484,7 +1486,8 @@ private fun CompletedPhaseView(
         supertonicReader?.maybeAutoRead(
             text = completedReadableText,
             personality = state.personality,
-            eventKey = "fr_done_${result.gradeOutOf10}_${followUpCorrect}_${state.followUpResults.size}"
+            eventKey = "fr_done_${result.gradeOutOf10}_${followUpCorrect}_${state.followUpResults.size}",
+            ownerId = "free_recall"
         )
     }
 

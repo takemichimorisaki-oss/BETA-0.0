@@ -76,7 +76,7 @@ internal fun NotebookFlashcardSessionView(
     personality: AiPersonality = AiPersonality.CALM_MENTOR,
     modifier: Modifier = Modifier
 ) {
-    StopSupertonicOnDispose()
+    StopSupertonicOnDispose(ownerId = "flashcards")
     val supertonicReader = LocalSupertonicReader.current
     val semantics = LocalSenseiSemanticColors.current
     val cards = studyState.notebookFlashcards
@@ -110,7 +110,8 @@ internal fun NotebookFlashcardSessionView(
             supertonicReader?.maybeAutoRead(
                 text = activeCardText,
                 personality = personality,
-                eventKey = activeCardEventKey
+                eventKey = activeCardEventKey,
+                ownerId = "flashcards"
             )
         } else {
             supertonicReader?.stop()

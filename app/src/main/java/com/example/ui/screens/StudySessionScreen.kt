@@ -315,11 +315,13 @@ fun StudySessionScreen(
     val topicName = topics.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
 
     val supertonicReader = LocalSupertonicReader.current
+    val sessionOwnerId = "study_${studyState.mode.name}"
     val supportsSessionReader = studyState.mode == StudyMode.INFINITE_EXAM ||
         studyState.mode == StudyMode.SMART_REVIEW ||
-        studyState.mode == StudyMode.EXAM_SIMULATION
+        studyState.mode == StudyMode.EXAM_SIMULATION ||
+        studyState.mode == StudyMode.ACTIVE_STUDY
     if (supportsSessionReader) {
-        StopSupertonicOnDispose()
+        StopSupertonicOnDispose(ownerId = sessionOwnerId)
     }
     val sessionReadableText = remember(
         studyState.mode,
@@ -385,7 +387,8 @@ fun StudySessionScreen(
             supertonicReader?.maybeAutoRead(
                 text = sessionReadableText,
                 personality = preferences.personality,
-                eventKey = sessionEventKey
+                eventKey = sessionEventKey,
+                ownerId = sessionOwnerId
             )
         } else if (supportsSessionReader) {
             supertonicReader?.stop()
@@ -1543,7 +1546,7 @@ private fun SessionCompletedSummaryView(
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    StopSupertonicOnDispose()
+    StopSupertonicOnDispose(ownerId = "study_summary")
     val supertonicReader = LocalSupertonicReader.current
     val semantics = LocalSenseiSemanticColors.current
     val mascot = LocalPenguinMascotState.current
@@ -1571,7 +1574,8 @@ private fun SessionCompletedSummaryView(
         supertonicReader?.maybeAutoRead(
             text = summaryReadableText,
             personality = personality,
-            eventKey = "summary_${correctCount}_${totalQuestions}_${scorePercent}_${failedTopicsSummary.hashCode()}"
+            eventKey = "summary_${correctCount}_${totalQuestions}_${scorePercent}_${failedTopicsSummary.hashCode()}",
+            ownerId = "study_summary"
         )
     }
 
@@ -1742,7 +1746,7 @@ private fun TutorChatPanel(
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
 
-    StopSupertonicOnDispose()
+    StopSupertonicOnDispose(ownerId = "tutor_chat")
 
     val lastTutorMsg = remember(studyState.chatMessages) {
         studyState.chatMessages.lastOrNull { !it.isUser && !it.isError && it.text.isNotBlank() }
@@ -1752,7 +1756,8 @@ private fun TutorChatPanel(
             supertonicReader?.maybeAutoRead(
                 text = lastTutorMsg.text,
                 personality = lastTutorMsg.personality,
-                eventKey = "chat_${lastTutorMsg.id}"
+                eventKey = "chat_${lastTutorMsg.id}",
+                ownerId = "tutor_chat"
             )
         }
     }

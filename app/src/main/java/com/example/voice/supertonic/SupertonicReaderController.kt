@@ -64,6 +64,8 @@ data class SupertonicReaderUiState(
     val lastText: String = "",
     val lastTutor: AiPersonality = AiPersonality.STRICT_DRILL,
     val lastEventKey: String = "",
+    val completedEventKey: String = "",
+    val failedEventKey: String = "",
     val showDownloadDialog: Boolean = false,
     val errorMessage: String? = null,
     val lastDiagnostics: SupertonicDiagnostics? = null,
@@ -112,6 +114,8 @@ class SupertonicReaderController(context: Context) {
     private var speakJob: Job? = null
     private var downloadJob: Job? = null
     private var preloadJob: Job? = null
+    private var activeOwnerId: String? = null
+    private var currentRunId: Long = 0L
 
     fun resolveVoice(personality: AiPersonality): SupertonicConfig.VoiceStyleSpec {
         val st = _uiState.value
@@ -241,18 +245,30 @@ class SupertonicReaderController(context: Context) {
     fun testVoice(personality: AiPersonality) {
         val voice = resolveVoice(personality)
         val sampleText = "Hola, soy ${voice.personality.characterName}. Esta es una prueba de voz local con Supertonic tres en español."
-        speak(text = sampleText, personality = personality, eventKey = "test_${System.currentTimeMillis()}", ignoreAutoReadFlag = true)
+        speak(
+            text = sampleText,
+            personality = personality,
+            eventKey = "test_${System.currentTimeMillis()}",
+            ignoreAutoReadFlag = true,
+            ownerId = "voice_panel_test"
+        )
     }
 
     fun speak(
         text: String,
         personality: AiPersonality,
         eventKey: String = "",
-        ignoreAutoReadFlag: Boolean = true
+        ignoreAutoReadFlag: Boolean = true,
+        ownerId: String = ""
     ) {
         val clean = text.trim()
         if (clean.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "No hay texto para leer todavía.") }
+            _uiState.update {
+                it.copy(
+                    errorMessage = "No hay texto para leer todavía.",
+                    failedEventKey = if (eventKey.isNotEmpty()) eventKey else it.failedEventKey
+                )
+            }
             return
         }
 
@@ -262,13 +278,24 @@ class SupertonicReaderController(context: Context) {
                 it.copy(
                     lastText = clean,
                     lastTutor = personality,
-                    errorMessage = "Audio en voz alta apagado. Actívalo en el panel de voz."
+                    errorMessage = "Audio en voz alta apagado. Actívalo en el panel de voz.",
+                    failedEventKey = if (eventKey.isNotEmpty()) eventKey else it.failedEventKey
                 )
             }
             return
         }
 
-        if (!ignoreAutoReadFlag && !current.autoReadEnabled) return
+        if (!ignoreAutoReadFlag && !current.autoReadEnabled) {
+            _uiState.update {
+                it.copy(
+                    lastText = clean,
+                    lastTutor = personality,
+                    errorMessage = "Lector automático apagado. Enciende el interruptor para escuchar automáticamente.",
+                    failedEventKey = if (eventKey.isNotEmpty()) eventKey else it.failedEventKey
+                )
+            }
+            return
+        }
 
         val voiceSpec = resolveVoice(personality)
         val report = modelManager.inspectAssets()
@@ -277,6 +304,8 @@ class SupertonicReaderController(context: Context) {
                 lastText = clean,
                 lastTutor = personality,
                 lastEventKey = if (eventKey.isNotEmpty()) eventKey else it.lastEventKey,
+                completedEventKey = "",
+                failedEventKey = "",
                 assetsReport = report,
                 errorMessage = null
             )
@@ -287,6 +316,8 @@ class SupertonicReaderController(context: Context) {
             _uiState.update {
                 it.copy(
                     showDownloadDialog = true,
+                    lastEventKey = "",
+                    failedEventKey = if (eventKey.isNotEmpty()) eventKey else it.failedEventKey,
                     errorMessage = "Falta descargar: ${report.validCount}/${report.totalRequired} archivos válidos."
                 )
             }
@@ -295,75 +326,150 @@ class SupertonicReaderController(context: Context) {
 
         val speed = _uiState.value.speechSpeed
         stopPlaybackOnly()
+        val runId = engine.nextRunId()
+        currentRunId = runId
+        if (ownerId.isNotEmpty()) {
+            activeOwnerId = ownerId
+        } else {
+            activeOwnerId = null
+        }
+
         speakJob = scope.launch {
-            _uiState.update { it.copy(isSynthesizing = true, isSpeaking = false, errorMessage = null) }
+            if (currentRunId == runId) {
+                _uiState.update {
+                    it.copy(
+                        isSynthesizing = true,
+                        isSpeaking = false,
+                        errorMessage = null,
+                        failedEventKey = ""
+                    )
+                }
+            }
             try {
                 val finalDiag = engine.synthesizeAndPlay(
                     text = clean,
                     styleSpec = voiceSpec,
                     speed = speed,
+                    runId = runId,
                     onDiagnostics = { diag ->
-                        _uiState.update { it.copy(lastDiagnostics = diag) }
+                        if (currentRunId == runId) {
+                            _uiState.update { it.copy(lastDiagnostics = diag) }
+                        }
                     },
                     onSynthesisFinished = {
-                        _uiState.update { it.copy(isSynthesizing = false, isSpeaking = true) }
+                        if (currentRunId == runId) {
+                            _uiState.update { it.copy(isSynthesizing = false, isSpeaking = true) }
+                        }
                     }
                 )
-                _uiState.update { it.copy(lastDiagnostics = finalDiag) }
+                if (currentRunId == runId) {
+                    _uiState.update {
+                        it.copy(
+                            lastDiagnostics = finalDiag,
+                            completedEventKey = if (eventKey.isNotEmpty()) eventKey else it.completedEventKey,
+                            failedEventKey = ""
+                        )
+                    }
+                }
             } catch (_: CancellationException) {
                 // Cancelación normal por usuario o cambio de pantalla
             } catch (e: Exception) {
-                val exactError = e.message?.takeIf { m -> m.isNotBlank() }
-                    ?: "Error desconocido (${e.javaClass.simpleName}) al sintetizar con Supertonic 3."
-                _uiState.update { it.copy(errorMessage = exactError) }
+                if (currentRunId == runId) {
+                    val exactError = e.message?.takeIf { m -> m.isNotBlank() }
+                        ?: "Error desconocido (${e.javaClass.simpleName}) al sintetizar con Supertonic 3."
+                    _uiState.update {
+                        it.copy(
+                            errorMessage = exactError,
+                            lastEventKey = "",
+                            failedEventKey = if (eventKey.isNotEmpty()) eventKey else it.failedEventKey
+                        )
+                    }
+                }
             } finally {
-                _uiState.update { it.copy(isSynthesizing = false, isSpeaking = false) }
+                if (currentRunId == runId) {
+                    _uiState.update { it.copy(isSynthesizing = false, isSpeaking = false) }
+                }
             }
         }
     }
 
     /**
-     * Lee automáticamente solo si audio y "Leer correcciones automáticamente" están encendidos.
-     * Nunca falla en silencio: si faltan modelos o hay error, actualiza el estado visible.
+     * Lee automáticamente usando exactamente el mismo flujo `speak()` que "Probar voz".
+     * Nunca falla en silencio ni envenena `lastEventKey` cuando el lector está apagado o falla.
      */
     fun maybeAutoRead(
         text: String,
         personality: AiPersonality,
-        eventKey: String
+        eventKey: String,
+        ownerId: String = ""
     ) {
         val clean = text.trim()
         if (clean.isEmpty() || eventKey.isEmpty()) return
         val current = _uiState.value
-        if (current.lastEventKey == eventKey) return
-        _uiState.update {
-            it.copy(
-                lastText = clean,
-                lastTutor = personality,
-                lastEventKey = eventKey
-            )
+        if (current.lastEventKey == eventKey &&
+            (current.isSynthesizing || current.isSpeaking || current.completedEventKey == eventKey)
+        ) {
+            return
         }
-        if (!current.voiceEnabled || !current.autoReadEnabled) return
+
+        if (!current.voiceEnabled) {
+            _uiState.update {
+                it.copy(
+                    lastText = clean,
+                    lastTutor = personality,
+                    errorMessage = "Audio en voz alta apagado. Actívalo en el panel de voz.",
+                    failedEventKey = eventKey
+                )
+            }
+            return
+        }
+        if (!current.autoReadEnabled) {
+            _uiState.update {
+                it.copy(
+                    lastText = clean,
+                    lastTutor = personality,
+                    errorMessage = "Lector automático apagado. Enciende el interruptor para escuchar automáticamente.",
+                    failedEventKey = eventKey
+                )
+            }
+            return
+        }
 
         val report = modelManager.inspectAssets()
         if (!report.isComplete) {
             _uiState.update {
                 it.copy(
+                    lastText = clean,
+                    lastTutor = personality,
                     assetsReport = report,
-                    errorMessage = "Falta descargar los modelos de Supertonic 3 para leer automáticamente."
+                    errorMessage = "Falta descargar los modelos de Supertonic 3 (${report.validCount}/${report.totalRequired} válidos).",
+                    failedEventKey = eventKey
                 )
             }
             return
         }
-        speak(clean, personality, eventKey, ignoreAutoReadFlag = false)
+        speak(
+            text = clean,
+            personality = personality,
+            eventKey = eventKey,
+            ignoreAutoReadFlag = true,
+            ownerId = ownerId
+        )
     }
 
-    fun repeat(overridePersonality: AiPersonality? = null) {
+    fun repeat(overridePersonality: AiPersonality? = null, ownerId: String = "") {
         val st = _uiState.value
         if (st.lastText.isBlank()) {
             _uiState.update { it.copy(errorMessage = "Aún no hay una respuesta o corrección para leer.") }
             return
         }
-        speak(st.lastText, overridePersonality ?: st.lastTutor, st.lastEventKey, ignoreAutoReadFlag = true)
+        speak(
+            text = st.lastText,
+            personality = overridePersonality ?: st.lastTutor,
+            eventKey = st.lastEventKey,
+            ignoreAutoReadFlag = true,
+            ownerId = ownerId
+        )
     }
 
     fun statusHeadline(dlState: SupertonicDownloadState, personality: AiPersonality): String {
@@ -391,8 +497,15 @@ class SupertonicReaderController(context: Context) {
     }
 
     fun stop() {
+        activeOwnerId = null
         stopPlaybackOnly()
         _uiState.update { it.copy(isSynthesizing = false, isSpeaking = false) }
+    }
+
+    fun stopIfOwner(ownerId: String) {
+        if (ownerId.isEmpty() || activeOwnerId == ownerId) {
+            stop()
+        }
     }
 
     fun release() {
@@ -404,12 +517,14 @@ class SupertonicReaderController(context: Context) {
 
 val LocalSupertonicReader = staticCompositionLocalOf<SupertonicReaderController?> { null }
 
-/** Detiene automáticamente la lectura al salir de la pantalla donde se coloca. */
+/** Detiene automáticamente la lectura al salir de la pantalla donde se coloca, sin cortar pantallas nuevas. */
 @Composable
-fun StopSupertonicOnDispose() {
+fun StopSupertonicOnDispose(ownerId: String = "") {
     val reader = LocalSupertonicReader.current
-    DisposableEffect(reader) {
-        onDispose { reader?.stop() }
+    DisposableEffect(reader, ownerId) {
+        onDispose {
+            if (ownerId.isEmpty()) reader?.stop() else reader?.stopIfOwner(ownerId)
+        }
     }
 }
 
@@ -473,7 +588,11 @@ fun SupertonicReaderBar(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Supertonic 3 • ${if (ui.voiceEnabled) "Auto-leer" else "Apagado"}",
+                        text = when {
+                            !ui.voiceEnabled -> "Supertonic 3 • Apagado"
+                            !ui.autoReadEnabled -> "Supertonic 3 • Auto-leer apagado"
+                            else -> "Supertonic 3 • Auto-leer activo"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

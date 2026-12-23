@@ -147,7 +147,7 @@ fun GuidedClassHost(
     val topics by vm.availableTopics.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
     val supertonicReader = LocalSupertonicReader.current
-    StopSupertonicOnDispose()
+    StopSupertonicOnDispose(ownerId = "guided_class")
     LaunchedEffect(voiceState.isListening) {
         if (voiceState.isListening) {
             supertonicReader?.stop()
@@ -1263,9 +1263,21 @@ private fun GuidedClassLectureView(
     val hasMoreCheckpoints = checkpoints.indices.any { it != activeQIdx && it !in doneQSet }
 
     val supertonicReader = LocalSupertonicReader.current
+    val supertonicUi = supertonicReader?.uiState?.collectAsStateWithLifecycle()?.value
+    val effectiveTutorSpeaking = isTutorSpeaking ||
+        supertonicUi?.isSpeaking == true ||
+        supertonicUi?.isSynthesizing == true
+
+    val fullStepExplanation = remember(step.index, step.toshiroExplanation, uiState.openingIntroMessage) {
+        if (stepIndex == 0 && uiState.openingIntroMessage.isNotBlank()) {
+            "${uiState.openingIntroMessage.trim()} ${step.toshiroExplanation.trim()}"
+        } else {
+            step.toshiroExplanation.trim()
+        }
+    }
     val lectureReadableText = remember(
         step.index,
-        step.toshiroExplanation,
+        fullStepExplanation,
         uiState.interactionMode,
         activeQText,
         uiState.checkpointEvaluation,
@@ -1291,12 +1303,14 @@ private fun GuidedClassLectureView(
             uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION && uiState.studentQuestionReply != null -> {
                 uiState.studentQuestionReply.answerText
             }
-            else -> step.toshiroExplanation
+            else -> fullStepExplanation
         }
     }
+    val explanationEventKey = "gc_step_${step.index}_${activeTutor.id}_${fullStepExplanation.hashCode()}"
     val lectureEventKey = remember(
         step.index,
         activeTutor.id,
+        explanationEventKey,
         uiState.interactionMode,
         activeQIdx,
         uiState.checkpointEvaluation?.verdict,
@@ -1314,18 +1328,45 @@ private fun GuidedClassLectureView(
             uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION && uiState.studentQuestionReply != null -> {
                 "gc_sq_${step.index}_${uiState.studentQuestionReply.answerText.hashCode()}"
             }
-            else -> "gc_step_${step.index}_${activeTutor.id}"
+            uiState.interactionMode == ClassInteractionMode.STUDENT_QUESTION -> ""
+            else -> explanationEventKey
         }
     }
-    LaunchedEffect(lectureEventKey, lectureReadableText, voiceState.isListening, voiceMuted, isPaused) {
-        if (voiceState.isListening || voiceMuted || isPaused) {
+    val shouldPauseAudioForState = voiceState.isListening ||
+        voiceMuted ||
+        (isPaused && uiState.interactionMode == ClassInteractionMode.NONE)
+
+    LaunchedEffect(lectureEventKey, lectureReadableText, shouldPauseAudioForState) {
+        if (shouldPauseAudioForState) {
             supertonicReader?.stop()
-        } else if (lectureReadableText.isNotBlank()) {
+        } else if (lectureEventKey.isNotEmpty() && lectureReadableText.isNotBlank()) {
             supertonicReader?.maybeAutoRead(
                 text = lectureReadableText,
                 personality = activeTutor,
-                eventKey = lectureEventKey
+                eventKey = lectureEventKey,
+                ownerId = "guided_class"
             )
+        }
+    }
+
+    // Avanza a la pregunta SOLO cuando Supertonic termina de leer TODA la explicación sin errores.
+    LaunchedEffect(
+        supertonicUi?.completedEventKey,
+        supertonicUi?.errorMessage,
+        explanationEventKey,
+        uiState.interactionMode,
+        pendingCheckpointIdx,
+        voiceMuted,
+        isPaused
+    ) {
+        if (uiState.interactionMode == ClassInteractionMode.NONE &&
+            !voiceMuted &&
+            !isPaused &&
+            pendingCheckpointIdx != null &&
+            supertonicUi?.completedEventKey == explanationEventKey &&
+            supertonicUi.errorMessage == null
+        ) {
+            onOpenCheckpointQuestion()
         }
     }
 
@@ -1626,7 +1667,7 @@ private fun GuidedClassLectureView(
                             voiceState = voiceState,
                             typedText = uiState.studentInputText,
                             isEvaluating = uiState.isEvaluatingInteraction,
-                            isTutorSpeaking = isTutorSpeaking,
+                            isTutorSpeaking = effectiveTutorSpeaking,
                             checkpointEvaluation = uiState.checkpointEvaluation,
                             studentQuestionReply = uiState.studentQuestionReply,
                             fishRewardNotice = uiState.fishRewardNotice,
@@ -1658,7 +1699,7 @@ private fun GuidedClassLectureView(
                             step = step,
                             openingIntroMessage = if (stepIndex == 0) uiState.openingIntroMessage else "",
                             isPaused = isPaused,
-                            isSpeaking = isTutorSpeaking,
+                            isSpeaking = effectiveTutorSpeaking,
                             voiceMuted = voiceMuted,
                             pendingCheckpointIndex = pendingCheckpointIdx,
                             totalCheckpoints = checkpoints.size,
@@ -1743,7 +1784,7 @@ private fun GuidedClassLectureView(
                             voiceState = voiceState,
                             typedText = uiState.studentInputText,
                             isEvaluating = uiState.isEvaluatingInteraction,
-                            isTutorSpeaking = isTutorSpeaking,
+                            isTutorSpeaking = effectiveTutorSpeaking,
                             checkpointEvaluation = uiState.checkpointEvaluation,
                             studentQuestionReply = uiState.studentQuestionReply,
                             fishRewardNotice = uiState.fishRewardNotice,
@@ -1795,7 +1836,7 @@ private fun GuidedClassLectureView(
                         step = step,
                         openingIntroMessage = if (stepIndex == 0) uiState.openingIntroMessage else "",
                         isPaused = isPaused,
-                        isSpeaking = isTutorSpeaking,
+                        isSpeaking = effectiveTutorSpeaking,
                         voiceMuted = voiceMuted,
                         pendingCheckpointIndex = pendingCheckpointIdx,
                         totalCheckpoints = checkpoints.size,
@@ -2632,7 +2673,8 @@ private fun PriorKnowledgePromptView(
             supertonicReader?.maybeAutoRead(
                 text = questionText,
                 personality = activeTutor,
-                eventKey = "gc_pk_${topicName}_${activeTutor.id}_${questionText.hashCode()}"
+                eventKey = "gc_pk_${topicName}_${activeTutor.id}_${questionText.hashCode()}",
+                ownerId = "guided_class"
             )
         }
     }
@@ -2821,7 +2863,8 @@ private fun GuidedClassClosingView(
             supertonicReader?.maybeAutoRead(
                 text = closingReadableText,
                 personality = activeTutor,
-                eventKey = closingEventKey
+                eventKey = closingEventKey,
+                ownerId = "guided_class"
             )
         }
     }

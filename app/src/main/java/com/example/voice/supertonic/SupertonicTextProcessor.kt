@@ -118,7 +118,7 @@ internal class SupertonicTextProcessor(indexerFile: File) {
             }
         }
         flushCurrent()
-        return chunks
+        return chunks.filter { chunk -> chunk.any { it.isLetterOrDigit() } }
     }
 
     /**

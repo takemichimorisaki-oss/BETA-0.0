@@ -1679,6 +1679,7 @@ class GuidedClassViewModel(
     private fun startBoardRevealFrom(step: GuidedClassStep, startUnit: Int) {
         val totalUnits = totalBoardUnitsFor(step)
         revealJob?.cancel()
+        checkpointWaitJob?.cancel()
         revealJob = viewModelScope.launch {
             var current = startUnit.coerceAtLeast(1)
             _uiState.update { it.copy(revealedBoardUnits = current) }
@@ -1687,30 +1688,8 @@ class GuidedClassViewModel(
                 current++
                 _uiState.update { it.copy(revealedBoardUnits = current) }
             }
-            scheduleCheckpointAfterStepRevealIfNeeded(step)
-        }
-    }
-
-    private fun scheduleCheckpointAfterStepRevealIfNeeded(step: GuidedClassStep) {
-        val checkpoints = step.effectiveCheckpoints()
-        if (checkpoints.isEmpty()) return
-        val st = _uiState.value
-        if (step.index in st.completedCheckpointSteps || st.interactionMode != ClassInteractionMode.NONE) {
-            return
-        }
-        checkpointWaitJob?.cancel()
-        checkpointWaitJob = viewModelScope.launch {
-            delay(1800L)
-            val current = _uiState.value
-            val pendingIdx = current.currentStepPendingCheckpointIndex
-            if (!current.isPaused &&
-                !current.isClassCompleted &&
-                current.currentStepIndex == step.index &&
-                current.interactionMode == ClassInteractionMode.NONE &&
-                pendingIdx != null
-            ) {
-                openCheckpointQuestionForCurrentStep(questionIndex = pendingIdx)
-            }
+            // No saltar automáticamente a la pregunta por temporizador:
+            // GuidedClassScreen abre la pregunta cuando Supertonic termina de leer TODA la explicación.
         }
     }
 

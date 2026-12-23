@@ -25,6 +25,7 @@ import java.nio.LongBuffer
 import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.Random
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -126,8 +127,9 @@ class SupertonicTtsEngine(
     @Volatile
     private var activeTrack: AudioTrack? = null
 
-    @Volatile
-    private var stopRequested = false
+    private val activeRunId = AtomicLong(0L)
+
+    fun nextRunId(): Long = activeRunId.incrementAndGet()
 
     fun isModelLoaded(): Boolean = synchronized(lock) {
         durationSession != null && textEncoderSession != null &&
@@ -280,7 +282,7 @@ class SupertonicTtsEngine(
     }
 
     fun stopPlayback() {
-        stopRequested = true
+        activeRunId.incrementAndGet()
         val track = activeTrack
         activeTrack = null
         if (track != null) {
@@ -290,6 +292,8 @@ class SupertonicTtsEngine(
             runCatching { track.release() }
         }
     }
+
+    private fun isRunCancelled(runId: Long): Boolean = activeRunId.get() != runId
 
     /**
      * Pipeline en paralelo:
@@ -301,10 +305,11 @@ class SupertonicTtsEngine(
         styleSpec: SupertonicConfig.VoiceStyleSpec,
         speed: Float = SupertonicConfig.DEFAULT_SPEED,
         totalSteps: Int = SupertonicConfig.DEFAULT_TOTAL_STEPS,
+        runId: Long = nextRunId(),
         onDiagnostics: (SupertonicDiagnostics) -> Unit = {},
         onSynthesisFinished: () -> Unit = {}
     ): SupertonicDiagnostics = withContext(Dispatchers.Default) {
-        stopRequested = false
+        if (isRunCancelled(runId)) throw CancellationException("Lectura cancelada")
 
         val (mediaVol, mediaMaxVol) = readMediaVolume()
         if (mediaVol == 0) {
@@ -345,7 +350,7 @@ class SupertonicTtsEngine(
                 try {
                     for (chunk in chunks) {
                         ensureActive()
-                        if (stopRequested) break
+                        if (isRunCancelled(runId)) break
 
                         val cacheKey = "${styleSpec.styleId}|$speedKey|$clampedSteps|$chunk"
                         val cached = getCachedChunk(cacheKey)
@@ -364,7 +369,8 @@ class SupertonicTtsEngine(
                                     styleSpec = styleSpec,
                                     meta = meta,
                                     speed = clampedSpeed,
-                                    totalSteps = clampedSteps
+                                    totalSteps = clampedSteps,
+                                    runId = runId
                                 )
                             }
                             wavFloats = generated.first
@@ -433,7 +439,7 @@ class SupertonicTtsEngine(
                     var idx = 0
                     for (item in channel) {
                         coroutineContext.ensureActive()
-                        if (stopRequested) break
+                        if (isRunCancelled(runId)) break
 
                         lastDiag = lastDiag.copy(
                             predictedDurationSec = item.predictedSec,
@@ -449,6 +455,13 @@ class SupertonicTtsEngine(
                             val opened = openAudioTrack(sampleRate)
                             track = opened.first
                             focusReq = opened.second
+                            if (isRunCancelled(runId)) {
+                                track.release()
+                                track = null
+                                abandonFocus(focusReq)
+                                focusReq = null
+                                break
+                            }
                             activeTrack = track
                             track.play()
                         }
@@ -459,32 +472,37 @@ class SupertonicTtsEngine(
                         }
 
                         val pcm16 = convertToPcm16(item.pcm)
-                        writeAllFrames(track, pcm16)
+                        writeAllFrames(track, pcm16, runId)
                         totalFramesWritten += pcm16.size
 
-                        if (idx < chunks.lastIndex && silencePcm.isNotEmpty() && !stopRequested) {
-                            writeAllFrames(track, silencePcm)
+                        if (idx < chunks.lastIndex && silencePcm.isNotEmpty() && !isRunCancelled(runId)) {
+                            writeAllFrames(track, silencePcm, runId)
                             totalFramesWritten += silencePcm.size
                         }
                         idx++
                     }
 
                     val err = producerError
-                    if (err != null) {
+                    if (err != null && !isRunCancelled(runId)) {
                         throw err
                     }
 
-                    if (track != null && !stopRequested && totalFramesWritten > 0L) {
-                        val expected = totalFramesWritten.toInt()
-                        val remainingMs = ((expected.toLong() * 1000L / sampleRate) + 900L).coerceAtMost(8_000L)
+                    if (track != null && !isRunCancelled(runId) && totalFramesWritten > 0L) {
+                        val expected = totalFramesWritten
+                        val remainingMs = ((expected * 1000L / sampleRate) + 1_500L).coerceAtMost(180_000L)
                         val deadlineMs = System.currentTimeMillis() + remainingMs
-                        while (!stopRequested && System.currentTimeMillis() < deadlineMs) {
-                            val head = runCatching { track.playbackHeadPosition }.getOrDefault(expected)
-                            if (head >= expected - 128) break
+                        while (!isRunCancelled(runId) && System.currentTimeMillis() < deadlineMs) {
+                            val head = runCatching {
+                                track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                            }.getOrDefault(expected)
+                            if (head >= expected - 128L) break
                             Thread.sleep(25L)
                         }
                         lastDiag = lastDiag.copy(audioTrackState = "OK (${sampleRate} Hz)", lastDetail = "AudioTrack: OK (${sampleRate} Hz)")
                         onDiagnostics(lastDiag)
+                    }
+                    if (isRunCancelled(runId)) {
+                        throw CancellationException("Lectura detenida")
                     }
                 } finally {
                     producer.cancel()
@@ -572,10 +590,10 @@ class SupertonicTtsEngine(
         return pcm16
     }
 
-    private suspend fun writeAllFrames(track: AudioTrack, pcm16: ShortArray) {
+    private suspend fun writeAllFrames(track: AudioTrack, pcm16: ShortArray, runId: Long) {
         var offset = 0
         val chunk = 2048
-        while (offset < pcm16.size && !stopRequested) {
+        while (offset < pcm16.size && !isRunCancelled(runId)) {
             coroutineContext.ensureActive()
             val toWrite = minOf(chunk, pcm16.size - offset)
             val written = track.write(pcm16, offset, toWrite)
@@ -595,7 +613,8 @@ class SupertonicTtsEngine(
         styleSpec: SupertonicConfig.VoiceStyleSpec,
         meta: TtsMetadata,
         speed: Float,
-        totalSteps: Int
+        totalSteps: Int,
+        runId: Long
     ): Pair<FloatArray, Float> {
         val ortEnv = env!!
         val proc = textProcessor!!
@@ -683,7 +702,7 @@ class SupertonicTtsEngine(
                                 OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(floatArrayOf(totalSteps.toFloat())), longArrayOf(1L)).use { totalStepTensor ->
                                     // 3. Flujo iterativo en vector_estimator.onnx
                                     for (step in 0 until totalSteps) {
-                                        if (stopRequested) throw CancellationException("Lectura detenida")
+                                        if (isRunCancelled(runId)) throw CancellationException("Lectura detenida")
                                         OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(currentLatent), latentShape).use { noisyTensor ->
                                             OnnxTensor.createTensor(ortEnv, FloatBuffer.wrap(floatArrayOf(step.toFloat())), longArrayOf(1L)).use { curStepTensor ->
                                                 try {
