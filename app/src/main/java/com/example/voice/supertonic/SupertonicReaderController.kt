@@ -47,6 +47,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,7 +77,7 @@ data class SupertonicReaderUiState(
  * Controlador único y desacoplado de lectura en voz alta con Supertonic 3 (ONNX Runtime local).
  * Nunca sustituye por Android TextToSpeech y nunca falla en silencio.
  */
-class SupertonicReaderController(context: Context) {
+class SupertonicReaderController private constructor(context: Context) {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(SupertonicConfig.PREFS_NAME, Context.MODE_PRIVATE)
@@ -84,6 +85,19 @@ class SupertonicReaderController(context: Context) {
 
     val modelManager = SupertonicModelManager(appContext)
     private val engine = SupertonicTtsEngine(appContext, modelManager)
+
+    companion object {
+        @Volatile
+        private var instance: SupertonicReaderController? = null
+
+        fun getInstance(context: Context): SupertonicReaderController {
+            return instance ?: synchronized(this) {
+                instance ?: SupertonicReaderController(context.applicationContext).also {
+                    instance = it
+                }
+            }
+        }
+    }
 
     val downloadState: StateFlow<SupertonicDownloadState> = modelManager.state
 
@@ -135,6 +149,7 @@ class SupertonicReaderController(context: Context) {
             runCatching {
                 engine.preload(voice)
             }.onFailure { err ->
+                SupertonicCrashReporter.recordNonFatal(appContext, "preload", err)
                 _uiState.update {
                     it.copy(errorMessage = err.message ?: "Error al precargar Supertonic 3.")
                 }
@@ -325,25 +340,25 @@ class SupertonicReaderController(context: Context) {
         }
 
         val speed = _uiState.value.speechSpeed
-        stopPlaybackOnly()
+        val previousJob = speakJob
+        engine.stopPlayback()
         val runId = engine.nextRunId()
         currentRunId = runId
-        if (ownerId.isNotEmpty()) {
-            activeOwnerId = ownerId
-        } else {
-            activeOwnerId = null
-        }
+        activeOwnerId = ownerId.ifEmpty { null }
 
         speakJob = scope.launch {
-            if (currentRunId == runId) {
-                _uiState.update {
-                    it.copy(
-                        isSynthesizing = true,
-                        isSpeaking = false,
-                        errorMessage = null,
-                        failedEventKey = ""
-                    )
-                }
+            // Espera a que termine la cancelación de la ejecución anterior para tener un solo proceso de voz activo
+            previousJob?.cancelAndJoin()
+            if (currentRunId != runId) return@launch
+
+            var chunkWarning: String? = null
+            _uiState.update {
+                it.copy(
+                    isSynthesizing = true,
+                    isSpeaking = false,
+                    errorMessage = null,
+                    failedEventKey = ""
+                )
             }
             try {
                 val finalDiag = engine.synthesizeAndPlay(
@@ -356,6 +371,17 @@ class SupertonicReaderController(context: Context) {
                             _uiState.update { it.copy(lastDiagnostics = diag) }
                         }
                     },
+                    onChunkError = { warning ->
+                        chunkWarning = warning
+                        if (currentRunId == runId) {
+                            _uiState.update {
+                                it.copy(
+                                    errorMessage = warning,
+                                    failedEventKey = if (eventKey.isNotEmpty()) eventKey else it.failedEventKey
+                                )
+                            }
+                        }
+                    },
                     onSynthesisFinished = {
                         if (currentRunId == runId) {
                             _uiState.update { it.copy(isSynthesizing = false, isSpeaking = true) }
@@ -366,17 +392,18 @@ class SupertonicReaderController(context: Context) {
                     _uiState.update {
                         it.copy(
                             lastDiagnostics = finalDiag,
-                            completedEventKey = if (eventKey.isNotEmpty()) eventKey else it.completedEventKey,
-                            failedEventKey = ""
+                            completedEventKey = if (chunkWarning == null && eventKey.isNotEmpty()) eventKey else it.completedEventKey,
+                            failedEventKey = if (chunkWarning != null && eventKey.isNotEmpty()) eventKey else ""
                         )
                     }
                 }
             } catch (_: CancellationException) {
                 // Cancelación normal por usuario o cambio de pantalla
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                SupertonicCrashReporter.recordNonFatal(appContext, "speak($eventKey)", t)
                 if (currentRunId == runId) {
-                    val exactError = e.message?.takeIf { m -> m.isNotBlank() }
-                        ?: "Error desconocido (${e.javaClass.simpleName}) al sintetizar con Supertonic 3."
+                    val exactError = t.message?.takeIf { m -> m.isNotBlank() }
+                        ?: "Error (${t.javaClass.simpleName}) al sintetizar con Supertonic 3."
                     _uiState.update {
                         it.copy(
                             errorMessage = exactError,
@@ -475,14 +502,20 @@ class SupertonicReaderController(context: Context) {
     fun statusHeadline(dlState: SupertonicDownloadState, personality: AiPersonality): String {
         val ui = _uiState.value
         val voiceSpec = resolveVoice(personality)
+        val diag = ui.lastDiagnostics
+        val chunkTag = if (diag != null && diag.totalChunks > 1 && diag.currentChunk > 0) {
+            " • Frase ${diag.currentChunk}/${diag.totalChunks}"
+        } else {
+            ""
+        }
         return when {
             !ui.voiceEnabled -> "Audio apagado"
             dlState is SupertonicDownloadState.Downloading -> {
                 val pct = (dlState.progressFraction * 100f).toInt().coerceIn(0, 100)
                 "Descargando ($pct%) • ${dlState.currentFileLabel}"
             }
-            ui.isSynthesizing -> "Generando voz (${voiceSpec.styleId})..."
-            ui.isSpeaking -> "Reproduciendo (${voiceSpec.styleId} • offline)"
+            ui.isSynthesizing -> "Generando voz (${voiceSpec.styleId})$chunkTag..."
+            ui.isSpeaking -> "Reproduciendo (${voiceSpec.styleId}$chunkTag)"
             ui.errorMessage != null -> "Error"
             dlState is SupertonicDownloadState.Error -> "Error de descarga"
             dlState is SupertonicDownloadState.NotDownloaded -> "Falta descargar (~${SupertonicConfig.TOTAL_APPROX_MB} MB)"

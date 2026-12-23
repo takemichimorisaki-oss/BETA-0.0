@@ -10,10 +10,13 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Process
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,9 +25,9 @@ import org.json.JSONObject
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
-import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.Random
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
@@ -44,22 +47,24 @@ data class SupertonicDiagnostics(
     val mediaVolume: Int = -1,
     val mediaMaxVolume: Int = -1,
     val audioTrackState: String = "",
-    val fromCache: Boolean = false,
+    val currentChunk: Int = 0,
+    val totalChunks: Int = 0,
+    val failedChunksCount: Int = 0,
     val lastDetail: String = ""
 ) {
     fun toCompactString(): String {
         if (sampleRateHz == 0 && lastDetail.isBlank()) return ""
         return buildString {
             if (styleId.isNotBlank()) append("Voz $styleId")
+            if (totalChunks > 0) append(" • Frase $currentChunk/$totalChunks")
             if (sampleRateHz > 0) append(" • ${sampleRateHz} Hz")
-            if (generatedSamples > 0) append(" • ${generatedSamples} muestras")
             if (peakAmplitude > 0f) {
                 append(" • pico ${String.format(Locale.US, "%.3f", peakAmplitude)}")
             }
-            if (fromCache) append(" • caché")
             if (mediaVolume >= 0 && mediaMaxVolume > 0) {
                 append(" • vol $mediaVolume/$mediaMaxVolume")
             }
+            if (failedChunksCount > 0) append(" • $failedChunksCount frase(s) con error")
             if (lastDetail.isNotBlank()) append(" • $lastDetail")
         }.trim(' ', '•')
     }
@@ -67,11 +72,13 @@ data class SupertonicDiagnostics(
 
 /**
  * Motor local de síntesis con Supertonic 3 + ONNX Runtime (com.microsoft.onnxruntime).
- * Optimizaciones:
- * - Precarga única en segundo plano al abrir la app (preload).
- * - División en oraciones con pipeline productor/consumidor: reproduce la 1.ª mientras genera la siguiente.
- * - Caché LRU en memoria de fragmentos PCM ya sintetizados.
- * - Pasos de inferencia reducidos (DEFAULT_TOTAL_STEPS = 3).
+ * Estabilidad y rendimiento:
+ * - Un solo hilo de fondo dedicado para ONNX (evita competencia de CPU y bloqueos de UI).
+ * - Modelo cargado una sola vez y reutilizado en toda la app.
+ * - Frases cortas con cola de 3 frases preparadas por adelantado.
+ * - Sin caché PCM gigante: cada audio se convierte por bloques y se libera al terminar de sonar.
+ * - Arena allocator de CPU desactivada para evitar crecimiento de RAM nativa y cierres por OOM.
+ * - Reintento automático por frase si una falla, sin cerrar la app ni cortar el resto de la clase.
  *
  * NO utiliza Android TextToSpeech como reemplazo ni falla en silencio.
  */
@@ -99,17 +106,25 @@ class SupertonicTtsEngine(
         val dpDims: LongArray
     )
 
-    private data class SynthesizedChunk(
-        val pcm: FloatArray,
+    private class SynthesizedChunk(
+        val index: Int,
+        val total: Int,
+        var pcm: FloatArray?,
         val predictedSec: Float,
         val peak: Float,
         val rms: Float,
-        val nanCount: Int,
-        val fromCache: Boolean
+        val nanCount: Int
     )
 
     private val lock = Any()
-    private val cacheLock = Any()
+    private val onnxExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            runnable.run()
+        }, "supertonic-onnx-worker").apply { isDaemon = true }
+    }
+    private val onnxDispatcher = onnxExecutor.asCoroutineDispatcher()
+
     private var env: OrtEnvironment? = null
     private var durationSession: OrtSession? = null
     private var textEncoderSession: OrtSession? = null
@@ -119,10 +134,6 @@ class SupertonicTtsEngine(
     private var textProcessor: SupertonicTextProcessor? = null
     private val voiceStyleCache = mutableMapOf<String, VoiceStyleTensors>()
     private val rng = Random()
-
-    // Caché LRU en memoria (clave = styleId|speed|steps|texto)
-    private val audioCache = LinkedHashMap<String, Pair<FloatArray, Float>>(48, 0.75f, true)
-    private var cacheBytes = 0L
 
     @Volatile
     private var activeTrack: AudioTrack? = null
@@ -144,34 +155,15 @@ class SupertonicTtsEngine(
     }
 
     /** Precarga una sola vez en segundo plano los 4 modelos ONNX y el estilo inicial. */
-    suspend fun preload(initialVoice: SupertonicConfig.VoiceStyleSpec? = null) = withContext(Dispatchers.Default) {
+    suspend fun preload(initialVoice: SupertonicConfig.VoiceStyleSpec? = null) = withContext(onnxDispatcher) {
         synchronized(lock) {
             if (!modelManager.areAllAssetsValid()) return@withContext
+            SupertonicCrashReporter.updateStage("preload ONNX")
             ensureLoadedLocked()
             if (initialVoice != null) {
                 runCatching { loadVoiceStyleLocked(initialVoice) }
             }
-        }
-    }
-
-    private fun getCachedChunk(key: String): Pair<FloatArray, Float>? = synchronized(cacheLock) {
-        audioCache[key]
-    }
-
-    private fun putCachedChunk(key: String, samples: FloatArray, predictedSec: Float) {
-        val entryBytes = samples.size.toLong() * 4L
-        if (entryBytes <= 0L || entryBytes > SupertonicConfig.MAX_CACHE_BYTES / 2) return
-        synchronized(cacheLock) {
-            val prev = audioCache.remove(key)
-            if (prev != null) cacheBytes -= prev.first.size.toLong() * 4L
-            audioCache[key] = samples to predictedSec
-            cacheBytes += entryBytes
-            val it = audioCache.entries.iterator()
-            while (cacheBytes > SupertonicConfig.MAX_CACHE_BYTES && it.hasNext()) {
-                val evicted = it.next()
-                cacheBytes -= evicted.value.first.size.toLong() * 4L
-                it.remove()
-            }
+            SupertonicCrashReporter.updateStage("idle (modelo precargado)")
         }
     }
 
@@ -197,19 +189,25 @@ class SupertonicTtsEngine(
             )
         }
 
-        val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        }
-
+        val optimalThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
         metadata = parseTtsMetadata(modelManager.modelFile("onnx/tts.json"))
         textProcessor = SupertonicTextProcessor(modelManager.modelFile("onnx/unicode_indexer.json"))
 
         try {
-            durationSession = ortEnv.createSession(modelManager.modelFile("onnx/duration_predictor.onnx").absolutePath, opts)
-            textEncoderSession = ortEnv.createSession(modelManager.modelFile("onnx/text_encoder.onnx").absolutePath, opts)
-            vectorEstimatorSession = ortEnv.createSession(modelManager.modelFile("onnx/vector_estimator.onnx").absolutePath, opts)
-            vocoderSession = ortEnv.createSession(modelManager.modelFile("onnx/vocoder.onnx").absolutePath, opts)
+            OrtSession.SessionOptions().use { opts ->
+                opts.setIntraOpNumThreads(optimalThreads)
+                opts.setInterOpNumThreads(1)
+                opts.setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+                opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+                // Evita que el arena allocator nativo de ONNX retenga RAM indefinidamente y cierre la app.
+                opts.setCPUArenaAllocator(false)
+                opts.setMemoryPatternOptimization(false)
+
+                durationSession = ortEnv.createSession(modelManager.modelFile("onnx/duration_predictor.onnx").absolutePath, opts)
+                textEncoderSession = ortEnv.createSession(modelManager.modelFile("onnx/text_encoder.onnx").absolutePath, opts)
+                vectorEstimatorSession = ortEnv.createSession(modelManager.modelFile("onnx/vector_estimator.onnx").absolutePath, opts)
+                vocoderSession = ortEnv.createSession(modelManager.modelFile("onnx/vocoder.onnx").absolutePath, opts)
+            }
         } catch (t: Throwable) {
             releaseSessionsLocked()
             throw IllegalStateException(
@@ -297,8 +295,8 @@ class SupertonicTtsEngine(
 
     /**
      * Pipeline en paralelo:
-     * - Productor (Default): sintetiza la oración i+1 (o la obtiene de la caché en 0 ms).
-     * - Consumidor (IO): reproduce la oración i en un único AudioTrack continuo.
+     * - Productor (hilo único de fondo ONNX): prepara hasta 3 frases cortas por adelantado y reintenta si una falla.
+     * - Consumidor (IO): reproduce cada frase en un único AudioTrack continuo y libera su memoria al instante.
      */
     suspend fun synthesizeAndPlay(
         text: String,
@@ -307,8 +305,9 @@ class SupertonicTtsEngine(
         totalSteps: Int = SupertonicConfig.DEFAULT_TOTAL_STEPS,
         runId: Long = nextRunId(),
         onDiagnostics: (SupertonicDiagnostics) -> Unit = {},
+        onChunkError: (String) -> Unit = {},
         onSynthesisFinished: () -> Unit = {}
-    ): SupertonicDiagnostics = withContext(Dispatchers.Default) {
+    ): SupertonicDiagnostics = withContext(onnxDispatcher) {
         if (isRunCancelled(runId)) throw CancellationException("Lectura cancelada")
 
         val (mediaVol, mediaMaxVol) = readMediaVolume()
@@ -319,6 +318,7 @@ class SupertonicTtsEngine(
         }
 
         val (chunks, meta, sampleRate) = synchronized(lock) {
+            SupertonicCrashReporter.updateStage("cargando modelo (${styleSpec.styleId})")
             ensureLoadedLocked()
             val proc = textProcessor!!
             val m = metadata!!
@@ -331,7 +331,6 @@ class SupertonicTtsEngine(
 
         val clampedSpeed = speed.coerceIn(SupertonicConfig.MIN_SPEED, SupertonicConfig.MAX_SPEED)
         val clampedSteps = totalSteps.coerceIn(2, 12)
-        val speedKey = String.format(Locale.US, "%.2f", clampedSpeed)
         val silenceSamples = (sampleRate * SupertonicConfig.SILENCE_BETWEEN_CHUNKS_SEC).toInt().coerceAtLeast(0)
         val silencePcm = ShortArray(silenceSamples)
 
@@ -339,96 +338,122 @@ class SupertonicTtsEngine(
             sampleRateHz = sampleRate,
             styleId = styleSpec.styleId,
             mediaVolume = mediaVol,
-            mediaMaxVolume = mediaMaxVol
+            mediaMaxVolume = mediaMaxVol,
+            totalChunks = chunks.size
         )
 
-        val channel = Channel<SynthesizedChunk>(capacity = 2)
-        var producerError: Throwable? = null
+        val channel = Channel<SynthesizedChunk>(capacity = SupertonicConfig.PREFETCH_CHUNKS_AHEAD)
+        var failedChunksCount = 0
+        var lastChunkFailureMessage: String? = null
+        var succeededChunksCount = 0
 
         coroutineScope {
-            val producer = launch(Dispatchers.Default) {
+            val producer = launch(onnxDispatcher) {
                 try {
-                    for (chunk in chunks) {
+                    for ((chunkIdx, chunk) in chunks.withIndex()) {
                         ensureActive()
                         if (isRunCancelled(runId)) break
 
-                        val cacheKey = "${styleSpec.styleId}|$speedKey|$clampedSteps|$chunk"
-                        val cached = getCachedChunk(cacheKey)
-                        val wavFloats: FloatArray
-                        val predictedSec: Float
-                        val fromCache: Boolean
+                        var chunkResult: SynthesizedChunk? = null
+                        var lastErr: Throwable? = null
 
-                        if (cached != null) {
-                            wavFloats = cached.first
-                            predictedSec = cached.second
-                            fromCache = true
-                        } else {
-                            val generated = synchronized(lock) {
-                                synthesizeSingleChunkLocked(
-                                    chunk = chunk,
-                                    styleSpec = styleSpec,
-                                    meta = meta,
-                                    speed = clampedSpeed,
-                                    totalSteps = clampedSteps,
-                                    runId = runId
+                        for (attempt in 0..SupertonicConfig.CHUNK_MAX_RETRIES) {
+                            ensureActive()
+                            if (isRunCancelled(runId)) break
+                            try {
+                                SupertonicCrashReporter.updateStage(
+                                    "sintetizando frase ${chunkIdx + 1}/${chunks.size} (${styleSpec.styleId}, intento ${attempt + 1})"
                                 )
+                                val generated = synchronized(lock) {
+                                    synthesizeSingleChunkLocked(
+                                        chunk = chunk,
+                                        styleSpec = styleSpec,
+                                        meta = meta,
+                                        speed = clampedSpeed,
+                                        totalSteps = clampedSteps,
+                                        runId = runId
+                                    )
+                                }
+                                val wavFloats = generated.first
+                                val predictedSec = generated.second
+
+                                var peak = 0f
+                                var sumSq = 0.0
+                                var nanCount = 0
+                                for (s in wavFloats) {
+                                    if (!s.isFinite()) {
+                                        nanCount++
+                                        continue
+                                    }
+                                    val a = abs(s)
+                                    if (a > peak) peak = a
+                                    sumSq += (s * s).toDouble()
+                                }
+                                val rms = if (wavFloats.isNotEmpty()) sqrt(sumSq / wavFloats.size).toFloat() else 0f
+
+                                if (wavFloats.isEmpty()) {
+                                    throw IllegalStateException("ONNX devolvió 0 muestras en frase ${chunkIdx + 1}.")
+                                }
+                                if (nanCount == wavFloats.size) {
+                                    throw IllegalStateException("ONNX generó audio inválido (NaN) en frase ${chunkIdx + 1}.")
+                                }
+                                if (peak < 0.0005f || rms < 0.00005f) {
+                                    throw IllegalStateException(
+                                        "ONNX generó silencio en frase ${chunkIdx + 1} (pico=${String.format(Locale.US, "%.5f", peak)})."
+                                    )
+                                }
+
+                                chunkResult = SynthesizedChunk(
+                                    index = chunkIdx + 1,
+                                    total = chunks.size,
+                                    pcm = wavFloats,
+                                    predictedSec = predictedSec,
+                                    peak = peak,
+                                    rms = rms,
+                                    nanCount = nanCount
+                                )
+                                break
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (t: Throwable) {
+                                lastErr = t
+                                if (t is OutOfMemoryError) {
+                                    System.gc()
+                                }
+                                SupertonicCrashReporter.recordNonFatal(
+                                    appContext,
+                                    "frase ${chunkIdx + 1}/${chunks.size} intento ${attempt + 1}",
+                                    t
+                                )
+                                if (attempt < SupertonicConfig.CHUNK_MAX_RETRIES && !isRunCancelled(runId)) {
+                                    delay(90L)
+                                }
                             }
-                            wavFloats = generated.first
-                            predictedSec = generated.second
-                            fromCache = false
                         }
 
-                        var peak = 0f
-                        var sumSq = 0.0
-                        var nanCount = 0
-                        for (s in wavFloats) {
-                            if (!s.isFinite()) {
-                                nanCount++
-                                continue
-                            }
-                            val a = abs(s)
-                            if (a > peak) peak = a
-                            sumSq += (s * s).toDouble()
-                        }
-                        val rms = if (wavFloats.isNotEmpty()) sqrt(sumSq / wavFloats.size).toFloat() else 0f
+                        if (isRunCancelled(runId)) break
 
-                        if (wavFloats.isEmpty()) {
-                            throw IllegalStateException("ONNX (vocoder) devolvió 0 muestras de audio para la voz ${styleSpec.styleId}.")
+                        if (chunkResult != null) {
+                            succeededChunksCount++
+                            channel.send(chunkResult)
+                        } else {
+                            failedChunksCount++
+                            val detail = lastErr?.message?.takeIf { it.isNotBlank() }
+                                ?: lastErr?.javaClass?.simpleName
+                                ?: "error desconocido"
+                            val warning = "Error en frase ${chunkIdx + 1}/${chunks.size} tras ${SupertonicConfig.CHUNK_MAX_RETRIES + 1} intentos: $detail"
+                            lastChunkFailureMessage = warning
+                            onChunkError(warning)
                         }
-                        if (nanCount == wavFloats.size) {
-                            throw IllegalStateException("ONNX generó audio inválido (todo NaN/Infinito) para la voz ${styleSpec.styleId}.")
-                        }
-                        if (peak < 0.0005f || rms < 0.00005f) {
-                            throw IllegalStateException(
-                                "ONNX generó silencio (pico=${String.format(Locale.US, "%.5f", peak)}, rms=${String.format(Locale.US, "%.5f", rms)}, muestras=${wavFloats.size}, ${sampleRate} Hz)."
-                            )
-                        }
-
-                        if (!fromCache) {
-                            putCachedChunk(cacheKey, wavFloats, predictedSec)
-                        }
-
-                        channel.send(
-                            SynthesizedChunk(
-                                pcm = wavFloats,
-                                predictedSec = predictedSec,
-                                peak = peak,
-                                rms = rms,
-                                nanCount = nanCount,
-                                fromCache = fromCache
-                            )
-                        )
                     }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (t: Throwable) {
-                    producerError = t
                 } finally {
                     channel.close()
                 }
             }
 
-            // Consumidor: abre AudioTrack una sola vez y reproduce la 1.ª oración mientras se genera la siguiente
+            // Consumidor: reproduce en AudioTrack y libera cada FloatArray apenas termina de escribirse
             withContext(Dispatchers.IO) {
                 var track: AudioTrack? = null
                 var focusReq: AudioFocusRequest? = null
@@ -436,18 +461,23 @@ class SupertonicTtsEngine(
                 var totalFramesWritten = 0L
 
                 try {
-                    var idx = 0
                     for (item in channel) {
                         coroutineContext.ensureActive()
-                        if (isRunCancelled(runId)) break
+                        if (isRunCancelled(runId)) {
+                            item.pcm = null
+                            break
+                        }
 
+                        val samples = item.pcm ?: continue
                         lastDiag = lastDiag.copy(
                             predictedDurationSec = item.predictedSec,
-                            generatedSamples = item.pcm.size,
+                            generatedSamples = samples.size,
                             peakAmplitude = item.peak,
                             rmsAmplitude = item.rms,
-                            fromCache = item.fromCache,
-                            lastDetail = if (item.nanCount > 0) "${item.nanCount} muestras NaN" else "PCM generado"
+                            currentChunk = item.index,
+                            totalChunks = item.total,
+                            failedChunksCount = failedChunksCount,
+                            lastDetail = "Frase ${item.index}/${item.total}"
                         )
                         onDiagnostics(lastDiag)
 
@@ -456,6 +486,7 @@ class SupertonicTtsEngine(
                             track = opened.first
                             focusReq = opened.second
                             if (isRunCancelled(runId)) {
+                                item.pcm = null
                                 track.release()
                                 track = null
                                 abandonFocus(focusReq)
@@ -471,20 +502,21 @@ class SupertonicTtsEngine(
                             onSynthesisFinished()
                         }
 
-                        val pcm16 = convertToPcm16(item.pcm)
-                        writeAllFrames(track, pcm16, runId)
-                        totalFramesWritten += pcm16.size
+                        SupertonicCrashReporter.updateStage("reproduciendo frase ${item.index}/${item.total} (${styleSpec.styleId})")
+                        // Convierte y escribe en bloques de 4096 muestras para no duplicar todo el audio en RAM
+                        val writtenFrames = streamFloatChunkToTrack(track, samples, runId)
+                        totalFramesWritten += writtenFrames
+                        // Libera inmediatamente el audio recién reproducido
+                        item.pcm = null
 
-                        if (idx < chunks.lastIndex && silencePcm.isNotEmpty() && !isRunCancelled(runId)) {
+                        if (item.index < item.total && silencePcm.isNotEmpty() && !isRunCancelled(runId)) {
                             writeAllFrames(track, silencePcm, runId)
                             totalFramesWritten += silencePcm.size
                         }
-                        idx++
                     }
 
-                    val err = producerError
-                    if (err != null && !isRunCancelled(runId)) {
-                        throw err
+                    if (!isRunCancelled(runId) && succeededChunksCount == 0 && lastChunkFailureMessage != null) {
+                        throw IllegalStateException(lastChunkFailureMessage)
                     }
 
                     if (track != null && !isRunCancelled(runId) && totalFramesWritten > 0L) {
@@ -498,7 +530,15 @@ class SupertonicTtsEngine(
                             if (head >= expected - 128L) break
                             Thread.sleep(25L)
                         }
-                        lastDiag = lastDiag.copy(audioTrackState = "OK (${sampleRate} Hz)", lastDetail = "AudioTrack: OK (${sampleRate} Hz)")
+                        lastDiag = lastDiag.copy(
+                            audioTrackState = "OK (${sampleRate} Hz)",
+                            failedChunksCount = failedChunksCount,
+                            lastDetail = if (failedChunksCount > 0) {
+                                "Terminado con $failedChunksCount frase(s) con error"
+                            } else {
+                                "AudioTrack: OK (${sampleRate} Hz)"
+                            }
+                        )
                         onDiagnostics(lastDiag)
                     }
                     if (isRunCancelled(runId)) {
@@ -506,12 +546,18 @@ class SupertonicTtsEngine(
                     }
                 } finally {
                     producer.cancel()
+                    // Drena cualquier chunk pendiente para liberar sus referencias inmediatamente
+                    while (true) {
+                        val leftover = channel.tryReceive().getOrNull() ?: break
+                        leftover.pcm = null
+                    }
                     if (track != null) {
                         if (activeTrack === track) activeTrack = null
                         runCatching { track.stop() }
                         runCatching { track.release() }
                     }
                     abandonFocus(focusReq)
+                    SupertonicCrashReporter.updateStage("idle")
                 }
             }
         }
@@ -572,8 +618,8 @@ class SupertonicTtsEngine(
         return track to focusReq
     }
 
-    private fun convertToPcm16(samples: FloatArray): ShortArray {
-        val pcm16 = ShortArray(samples.size)
+    /** Convierte y escribe FloatArray -> PCM16 por bloques pequeños para evitar picos de memoria. */
+    private suspend fun streamFloatChunkToTrack(track: AudioTrack, samples: FloatArray, runId: Long): Long {
         var peak = 0f
         for (s in samples) {
             if (s.isFinite()) {
@@ -582,12 +628,36 @@ class SupertonicTtsEngine(
             }
         }
         val gain = if (peak in 0.001f..0.35f) (0.75f / peak).coerceAtMost(6.0f) else 1.0f
-        for (i in samples.indices) {
-            val raw = samples[i]
-            val clamped = if (raw.isFinite()) (raw * gain).coerceIn(-1.0f, 1.0f) else 0f
-            pcm16[i] = (clamped * 32767.0f).toInt().toShort()
+        val sliceSize = 4096
+        val sliceBuf = ShortArray(sliceSize)
+        var pos = 0
+        var totalWritten = 0L
+
+        while (pos < samples.size && !isRunCancelled(runId)) {
+            coroutineContext.ensureActive()
+            val count = minOf(sliceSize, samples.size - pos)
+            for (i in 0 until count) {
+                val raw = samples[pos + i]
+                val clamped = if (raw.isFinite()) (raw * gain).coerceIn(-1.0f, 1.0f) else 0f
+                sliceBuf[i] = (clamped * 32767.0f).toInt().toShort()
+            }
+            var offset = 0
+            while (offset < count && !isRunCancelled(runId)) {
+                coroutineContext.ensureActive()
+                val written = track.write(sliceBuf, offset, count - offset)
+                if (written < 0) {
+                    throw IllegalStateException("AudioTrack.write falló (código=$written, ${audioTrackErrorLabel(written)}).")
+                }
+                if (written == 0) {
+                    Thread.sleep(10L)
+                    continue
+                }
+                offset += written
+            }
+            pos += count
+            totalWritten += offset
         }
-        return pcm16
+        return totalWritten
     }
 
     private suspend fun writeAllFrames(track: AudioTrack, pcm16: ShortArray, runId: Long) {
@@ -809,10 +879,6 @@ class SupertonicTtsEngine(
         vectorEstimatorSession = null
         vocoderSession = null
         voiceStyleCache.clear()
-        synchronized(cacheLock) {
-            audioCache.clear()
-            cacheBytes = 0L
-        }
     }
 
     fun release() {

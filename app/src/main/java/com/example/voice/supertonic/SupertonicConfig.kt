@@ -23,17 +23,18 @@ object SupertonicConfig {
     const val KEY_SPEECH_SPEED = "speech_speed"
 
     const val DEFAULT_LANG = "es"
-    // 3 pasos reduce notablemente la latencia inicial manteniendo buena inteligibilidad en español.
+    // 3 pasos: mejor equilibrio entre velocidad en CPU móvil y claridad en español.
     const val DEFAULT_TOTAL_STEPS = 3
     const val DEFAULT_SPEED = 1.0f
     const val MIN_SPEED = 0.75f
     const val MAX_SPEED = 1.35f
 
-    // Primer fragmento corto para empezar a hablar más rápido; siguientes un poco más largos para fluidez.
-    const val FIRST_CHUNK_MAX_CHARS = 110
-    const val MAX_CHUNK_CHARS = 210
-    const val SILENCE_BETWEEN_CHUNKS_SEC = 0.14f
-    const val MAX_CACHE_BYTES = 24 * 1024 * 1024 // 24 MB de caché PCM en memoria
+    // Frases cortas para iniciar rápido, reducir RAM nativa en ONNX y evitar pausas.
+    const val FIRST_CHUNK_MAX_CHARS = 85
+    const val MAX_CHUNK_CHARS = 135
+    const val PREFETCH_CHUNKS_AHEAD = 3
+    const val CHUNK_MAX_RETRIES = 2
+    const val SILENCE_BETWEEN_CHUNKS_SEC = 0.12f
 
     data class ModelAsset(
         val relativePath: String,

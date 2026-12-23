@@ -80,6 +80,8 @@ import com.example.ui.screens.StudySessionScreen
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SenseiPinguiTheme
 import com.example.voice.supertonic.LocalSupertonicReader
+import com.example.voice.supertonic.SupertonicCrashDialog
+import com.example.voice.supertonic.SupertonicCrashReporter
 import com.example.voice.supertonic.SupertonicDownloadDialog
 import com.example.voice.supertonic.SupertonicReaderController
 
@@ -101,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SupertonicCrashReporter.install(applicationContext)
 
         // Configure Firebase App Check with launch intent before rendering UI or creating ViewModels.
         configureAppCheck(this, intent)
@@ -183,12 +186,12 @@ private fun SenseiPinguiApp(
     val smartReviewReminderSettings by viewModel.smartReviewReminderSettings.collectAsStateWithLifecycle()
 
     val appContext = LocalContext.current
-    val supertonicReader = remember(appContext) { SupertonicReaderController(appContext) }
+    val supertonicReader = remember(appContext) { SupertonicReaderController.getInstance(appContext) }
     LaunchedEffect(supertonicReader) {
         supertonicReader.preloadIfReady(preferences.personality)
     }
     DisposableEffect(supertonicReader) {
-        onDispose { supertonicReader.release() }
+        onDispose { supertonicReader.stop() }
     }
     LaunchedEffect(studyState.mode) {
         if (studyState.mode == StudyMode.LIVE_ORAL_EXAM) {
@@ -237,6 +240,7 @@ private fun SenseiPinguiApp(
         LocalSupertonicReader provides supertonicReader
     ) {
         SupertonicDownloadDialog(reader = supertonicReader)
+        SupertonicCrashDialog()
 
         if (showPenguinWardrobe) {
             PenguinWardrobeSheet(onDismiss = { showPenguinWardrobe = false })
