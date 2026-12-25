@@ -362,7 +362,7 @@ fun LiveOralExamPanel(
                             AiPersonality.COMPETITIVE_COACH ->
                                 "Dra. Camila Herrera: competitiva y motivadora; te reta contra reloj con rondas ágiles basadas en tus PDFs."
                             AiPersonality.KIND_PSYCHOLOGIST ->
-                                "Psic. Diego Fuentes: ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}. Ejemplos cotidianos, pausas y apoyo sin regañar."
+                                "Psicólogo Diego: ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}. Apoyo cálido con TCC, respiración, pausas y pasos concretos sin regañar."
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

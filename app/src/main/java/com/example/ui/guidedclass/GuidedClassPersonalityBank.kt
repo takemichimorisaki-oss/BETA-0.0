@@ -43,7 +43,7 @@ enum class PriorKnowledgeLevel(
  * Dr. Marco Rivas: enseña con trucos para memorizar.
  * Dra. Valeria Castellanos: enseña con casos clínicos de pacientes.
  * Dra. Camila Herrera: competitiva y motivadora, con retos contra reloj.
- * Psic. Diego Fuentes: psicólogo amable, ejemplos cotidianos, pausas y ánimo sin regañar.
+ * Psicólogo Diego: psicólogo de apoyo cálido y profesional (TCC, respiración, organización, TDAH/autismo sin pedir diagnóstico, sin regañar).
  */
 class GuidedClassPhraseSelector {
 
@@ -317,17 +317,29 @@ class GuidedClassPhraseSelector {
     fun wrongReaction(
         tutor: AiPersonality,
         retryAttempt: Int,
-        isFinalReveal: Boolean
+        isFinalReveal: Boolean,
+        profanityIntensity: Int = 1
     ): String {
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         if (isFinalReveal) {
             return when (tutor) {
-                AiPersonality.STRICT_DRILL -> pickNonRepeating(
-                    "reveal_toshiro",
-                    listOf(
-                        "Se agotaron los reintentos. No deje este vacío sin corregir: esta es la respuesta exacta según el documento.",
-                        "Tras dos reintentos, queda evidente que debe reforzar este punto. Revise la respuesta correcta con atención."
+                AiPersonality.STRICT_DRILL -> if (effectiveLevel >= 3) {
+                    pickNonRepeating(
+                        "reveal_toshiro_l3",
+                        listOf(
+                            "Se acabaron los reintentos, carajo. Déjate de pendejadas y grábate la respuesta exacta del documento:",
+                            "No mames, tras dos reintentos sigues fallando esto. Revisa la respuesta exacta y corrige ese vacío ahora:"
+                        )
                     )
-                )
+                } else {
+                    pickNonRepeating(
+                        "reveal_toshiro",
+                        listOf(
+                            "Se agotaron los reintentos. No deje este vacío sin corregir: esta es la respuesta exacta según el documento.",
+                            "Tras dos reintentos, queda evidente que debe reforzar este punto. Revise la respuesta correcta con atención."
+                        )
+                    )
+                }
                 AiPersonality.CALM_MENTOR -> pickNonRepeating(
                     "reveal_sofi",
                     listOf(
@@ -366,7 +378,26 @@ class GuidedClassPhraseSelector {
             }
         }
         return when (tutor) {
-            AiPersonality.STRICT_DRILL -> if (retryAttempt == 0) {
+            AiPersonality.STRICT_DRILL -> if (effectiveLevel >= 3) {
+                if (retryAttempt == 0) {
+                    pickNonRepeating(
+                        "bad1_toshiro_l3",
+                        listOf(
+                            "Qué mierda de respuesta, no mames. Lee este otro ejemplo y contesta con rigor.",
+                            "Déjate de pendejadas, eso está mal. Analiza este segundo ejemplo del mismo principio y corrige.",
+                            "Está del carajo ese fallo. Revisa este ejemplo diferente e inténtalo de nuevo."
+                        )
+                    )
+                } else {
+                    pickNonRepeating(
+                        "bad2_toshiro_l3",
+                        listOf(
+                            "Sigues fallando, carajo. Último reintento: lee el ejemplo nuevo y responde con exactitud.",
+                            "No mames, todavía falla el punto central. Piensa con rigor antes de este último intento."
+                        )
+                    )
+                }
+            } else if (retryAttempt == 0) {
                 pickNonRepeating(
                     "bad1_toshiro",
                     listOf(
@@ -537,33 +568,49 @@ class GuidedClassPhraseSelector {
             "Antes de descansar, aquí tienes un resumen sereno y tres preguntas finales para repasar sin estrés."
     }
 
+    fun priorKnowledgeRuleForClass(
+        priorKnowledge: PriorKnowledgeLevel,
+        tutor: AiPersonality
+    ): String = when (priorKnowledge) {
+        PriorKnowledgeLevel.NOT_READ -> if (tutor == AiPersonality.KIND_PSYCHOLOGIST) {
+            "NIVEL DE CONOCIMIENTO PREVIO: NO LO HA LEÍDO. " +
+                "Recibe al estudiante con calidez y validación (NUNCA lo regañes por no haber leído). " +
+                "Después enseña desde cero con estructura clara, pasos cortos y concretos, ejemplos cotidianos y ritmo tranquilo (adaptable a TDAH o autismo sin pedir diagnóstico). " +
+                "Genera exactamente 3 preguntas cortas de atención que evalúen SOLO lo recién explicado en este bloque."
+        } else {
+            "NIVEL DE CONOCIMIENTO PREVIO: NO LO HA LEÍDO. " +
+                "Al inicio incluye un regaño breve de 1 a 2 frases acorde a tu carácter y nivel asignado. " +
+                "Después enseña desde cero como un docente de alto nivel: lenguaje claro, analogías útiles, conceptos en orden lógico y un ejemplo por cada idea importante. " +
+                "Genera exactamente 3 preguntas cortas de atención que evalúen SOLO lo recién explicado en este bloque."
+        }
+        PriorKnowledgeLevel.SKIMMED ->
+            "NIVEL DE CONOCIMIENTO PREVIO: LO LEYÓ POR ENCIMA. " +
+                "Explica lo esencial, repasa los puntos clave y profundiza en los conceptos más difíciles de este bloque. " +
+                "Genera entre 2 y 3 preguntas cortas de atención que evalúen SOLO lo recién explicado en este bloque."
+        PriorKnowledgeLevel.ALREADY_STUDIED ->
+            "NIVEL DE CONOCIMIENTO PREVIO: SÍ, LO ESTUDIÓ. " +
+                "Omite lo básico y ve directo a matices, relaciones, aplicaciones y casos más exigentes. " +
+                "Genera exactamente 2 preguntas de atención MÁS EXIGENTES (razonamiento, aplicación o caso, no memoria literal) que evalúen SOLO este bloque."
+    }
+
     fun personaInstructionForClass(
         tutor: AiPersonality,
         priorKnowledge: PriorKnowledgeLevel,
         profanityIntensity: Int
     ): String {
-        val levelRule = when (priorKnowledge) {
-            PriorKnowledgeLevel.NOT_READ ->
-                "NIVEL DE CONOCIMIENTO PREVIO: NO LO HA LEÍDO. " +
-                    "Al inicio incluye un regaño breve de 1 a 2 frases (acorde a tu carácter, serio/firme pero SIN humillar jamás). " +
-                    "Después enseña desde cero como un docente de alto nivel: lenguaje claro, analogías útiles, conceptos en orden lógico y un ejemplo por cada idea importante. " +
-                    "Genera exactamente 3 preguntas cortas de atención que evalúen SOLO lo recién explicado en este bloque."
-            PriorKnowledgeLevel.SKIMMED ->
-                "NIVEL DE CONOCIMIENTO PREVIO: LO LEYÓ POR ENCIMA. " +
-                    "Explica lo esencial, repasa los puntos clave y profundiza en los conceptos más difíciles de este bloque. " +
-                    "Genera entre 2 y 3 preguntas cortas de atención que evalúen SOLO lo recién explicado en este bloque."
-            PriorKnowledgeLevel.ALREADY_STUDIED ->
-                "NIVEL DE CONOCIMIENTO PREVIO: SÍ, LO ESTUDIÓ. " +
-                    "Omite lo básico y ve directo a matices, relaciones, aplicaciones y casos más exigentes. " +
-                    "Genera exactamente 2 preguntas de atención MÁS EXIGENTES (razonamiento, aplicación o caso, no memoria literal) que evalúen SOLO este bloque."
-        }
+        val levelRule = priorKnowledgeRuleForClass(priorKnowledge, tutor)
+        val effectiveLevel = profanityIntensity.coerceIn(1, 3)
 
         val personaVoice = when (tutor) {
-            AiPersonality.STRICT_DRILL ->
-                "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente y directo): formal, exigente, frases cortas y directas. " +
-                    "No deja pasar errores; formula preguntas de razonamiento (no repetición literal). " +
-                    "Elogios escuetos ('Aceptable. Continuemos.'). Regaño seco y severo pero SIN humillar ni insultar." +
-                    if (profanityIntensity >= 3) " Puedes mantener un tono muy seco y severo sin ser humillante." else ""
+            AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
+                3 -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente, nivel 3 el más duro y sin filtro): " +
+                    "usa groserías reales, libres y directas en español contra el error o la falta de estudio, manteniendo autoridad docente y explicación rigurosa. " +
+                    "Jamás uses insultos discriminatorios ni amenazas."
+                2 -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente, nivel 2 duro): " +
+                    "sé duro y frontal contra el error, SIN groserías. Explica paso a paso con rigor y precisión."
+                else -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente, nivel 1 firme): " +
+                    "sé firme, cortante y tajante contra el error, SIN groserías. Explica paso a paso con rigor y precisión."
+            }
             AiPersonality.CALM_MENTOR ->
                 "ESTILO OBLIGATORIO DE DRA. SOFÍA MÉNDEZ (Paciente, explica paso a paso): cálida, serena y clara. " +
                     "Usa analogías de la vida cotidiana y frases de aliento ('vas bien', 'paso a paso'). " +
@@ -584,8 +631,11 @@ class GuidedClassPhraseSelector {
                     "Enfoca cada bloque como una ronda contra reloj que premia velocidad y precisión. " +
                     "Anima con energía y corrige sin rodeos, jamás humillante."
             AiPersonality.KIND_PSYCHOLOGIST ->
-                "ESTILO OBLIGATORIO DE PSIC. DIEGO FUENTES (Psicólogo amable, hombre): enseña los PDF con ejemplos de la vida diaria, " +
-                    "sugiere pausas breves cuando el contenido es denso, ayuda con el estrés de exámenes y anima sin regañar jamás. " +
+                "ESTILO OBLIGATORIO DE PSICÓLOGO DIEGO (Psicólogo de apoyo cálido y profesional, hombre, tutor de IA): " +
+                    "escucha, valida, haz una sola pregunta a la vez y propón pasos concretos. Usa técnicas con respaldo (TCC, respiración, organización del estudio, manejo de ansiedad y estrés), " +
+                    "adáptate a personas con TDAH o autismo sin pedir diagnóstico, no diagnostiques ni recetes y aclara cuando haga falta que eres una IA. " +
+                    "Si hay riesgo de hacerse daño o crisis, deja el estudio, responde con calma y anima a contactar ya a una persona de confianza y ayuda profesional (911 en El Salvador). " +
+                    "Nunca regañes, nunca digas groserías ni uses la intensidad de Dr. Toshiro. " +
                     "Aclaración obligatoria cuando aplique: ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
         }
 

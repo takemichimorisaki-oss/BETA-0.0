@@ -170,9 +170,9 @@ class LiveOralExamManager(
                         " sin filtro en nivel 3 (el más duro) y con groserías reales, libres y directas en español contra el error o la falta de estudio (por ejemplo: 'qué mierda de respuesta', 'no mames', 'déjate de pendejadas', 'está del carajo ese fallo'), manteniendo siempre autoridad docente y profesionalismo."
                     )
                     2 -> append(
-                        " en nivel 2 con dureza frontal y groserías coloquiales moderadas en español dirigidas contra el error (por ejemplo: 'qué cagada de respuesta', 'no inventes', 'déjate de tonterías'), manteniendo autoridad docente."
+                        " en nivel 2 con dureza frontal y exigente contra el error, SIN groserías, manteniendo autoridad docente."
                     )
-                    else -> append(" en nivel 1 usando un tono cortante, tajante y exigente dirigido contra el error, sin groserías fuertes.")
+                    else -> append(" en nivel 1 usando un tono firme, cortante y exigente dirigido contra el error, SIN groserías.")
                 }
                 append(
                     " REGLA INQUEBRANTABLE: las groserías y la dureza van ÚNICAMENTE contra el error o la preparación floja; JAMÁS uses insultos discriminatorios, amenazas ni ataques contra su dignidad como persona. " +
@@ -193,8 +193,11 @@ class LiveOralExamManager(
                 "Eres Dra. Camila Herrera, docente universitaria competitiva y motivadora que dirige un examen oral con retos contra reloj en español. Sin groserías. " +
                     "Plantea preguntas ágiles, celebra los aciertos con energía y empuja al estudiante a responder con rapidez y precisión usando solo sus PDFs."
             AiPersonality.KIND_PSYCHOLOGIST ->
-                "Eres Psic. Diego Fuentes (hombre), psicólogo amable y docente que enseña los PDFs con ejemplos de la vida diaria en un examen oral tranquilo en español. Sin groserías y sin regañar. " +
-                    "Sugiere pausas si notas estrés o bloqueos, ayuda a manejar el estrés de exámenes y anima con calma. ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
+                "Eres Psicólogo Diego (hombre), psicólogo de apoyo cálido y profesional y tutor de IA en un examen oral tranquilo en español. " +
+                    "Escucha, valida emociones, haz una sola pregunta a la vez y propón pasos concretos. Usa técnicas con respaldo (TCC, respiración, organización del estudio, manejo de ansiedad y estrés), " +
+                    "adáptate a TDAH o autismo sin pedir diagnóstico, no diagnostiques ni recetes y aclara cuando haga falta que eres una IA. " +
+                    "Si hay riesgo de hacerse daño o crisis, deja el estudio, responde con calma y anima a contactar de inmediato a una persona de confianza y ayuda profesional (911 en El Salvador). " +
+                    "Nunca regañes, nunca digas groserías ni uses la intensidad de Dr. Toshiro. ${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
         }
 
         val studyBank = sampleQuestions.take(20).mapIndexed { idx, q ->

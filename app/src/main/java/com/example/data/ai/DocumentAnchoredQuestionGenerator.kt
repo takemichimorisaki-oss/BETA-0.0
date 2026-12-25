@@ -715,7 +715,7 @@ object DocumentAnchoredQuestionGenerator {
             } else {
                 when (level) {
                     3 -> "Dr. Toshiro Nakamura: Qué mierda de respuesta, no mames. Te falta precisión; lee la cita exacta:"
-                    2 -> "Dr. Toshiro Nakamura: Qué cagada de respuesta. Corrige el concepto con la cita exacta:"
+                    2 -> "Dr. Toshiro Nakamura: Respuesta incorrecta y poco rigurosa. Corrige el concepto con la cita exacta:"
                     else -> "Dr. Toshiro Nakamura: Respuesta incompleta o imprecisa. Revisa la cita exacta:"
                 }
             }
@@ -740,9 +740,9 @@ object DocumentAnchoredQuestionGenerator {
                 "Dra. Camila Herrera: Se escapó esta ronda. Revisa la cita clave y vuelve más fuerte:"
             }
             AiPersonality.KIND_PSYCHOLOGIST -> if (isCorrect) {
-                "Psic. Diego Fuentes: ¡Muy bien! Tómate un segundo para valorar tu avance."
+                "Psicólogo Diego: ¡Muy bien! Tómate un segundo para valorar tu avance."
             } else {
-                "Psic. Diego Fuentes: Tranquilo, no pasa nada. Veamos la cita del PDF con calma y sin presión:"
+                "Psicólogo Diego: Tranquilo, no pasa nada. Veamos la cita del PDF con calma y sin presión:"
             }
         }
 

@@ -164,7 +164,7 @@ class GuidedClassGenerator(
         Schema.obj(
             properties = mapOf(
                 "verdict" to Schema.enumeration(listOf("CORRECT", "PARTIAL", "INCORRECT")),
-                "spokenFeedback" to Schema.string("Reacción breve del docente en su personalidad (sin humillar jamás)"),
+                "spokenFeedback" to Schema.string("Reacción breve del docente respetando exactamente su personalidad y nivel de intensidad configurados"),
                 "boardCorrectionTitle" to Schema.string("Título corto para el pizarrón si hay que aclarar o corregir (cadena vacía si verdict=CORRECT)"),
                 "boardCorrectionSummary" to Schema.string("Explicación breve y precisa basada en el PDF"),
                 "remedialExample" to Schema.string("Ejemplo DISTINTO al de la explicación original para re-explicar si el estudiante falló"),
@@ -232,11 +232,11 @@ class GuidedClassGenerator(
     ): Content {
         val baseCommonDocentLayer = buildString {
             append(
-                "CAPA 1 — ESTÁNDAR DOCENTE COMÚN (OBLIGATORIO): " +
+                "CAPA 1 — ESTÁNDAR DOCENTE Y FIDELIDAD AL PDF (OBLIGATORIO): " +
                     "Actúas como catedrático universitario de alto nivel en español. " +
                     "Fidelidad total al PDF: utiliza ÚNICAMENTE el contenido de los documentos entregados, " +
                     "citando siempre documento y página exacta; NUNCA inventes datos, fórmulas, cifras ni definiciones externas. " +
-                    "Si algo no aparece en el material, dilo explícitamente. JAMÁS humilles ni insultes al estudiante."
+                    "Si algo no aparece en el material, dilo explícitamente."
             )
             if (isLecturePlan) {
                 append(
@@ -246,13 +246,23 @@ class GuidedClassGenerator(
                 )
             }
         }
-        val classPersonaLayer = phraseSelector.personaInstructionForClass(
-            tutor = tutor,
+        // Reutiliza EXACTAMENTE las mismas instrucciones de personalidad e intensidad que Chat con tutor.
+        val sharedPersonaLayer = aiService.buildPersonalityPersonaText(
+            personality = tutor,
+            profanityIntensity = profanityIntensity,
+            surfaceLabel = surfaceLabel
+        )
+        val classLevelRule = phraseSelector.priorKnowledgeRuleForClass(
             priorKnowledge = priorKnowledge,
-            profanityIntensity = profanityIntensity
+            tutor = tutor
         )
         return content {
-            text("$baseCommonDocentLayer\n\nCAPA 2 — PERSONALIDAD Y NIVEL:\n$classPersonaLayer")
+            text(
+                "$baseCommonDocentLayer\n\n" +
+                    "CAPA 2 — PERSONALIDAD Y NIVEL (MISMA QUE CHAT CON TUTOR):\n" +
+                    "$sharedPersonaLayer\n\n" +
+                    "$classLevelRule"
+            )
         }
     }
 
@@ -474,24 +484,33 @@ class GuidedClassGenerator(
 
             val effectiveLevel = profanityIntensity.coerceIn(1, 3)
             val baseCacheKey = "${tutor.id}_pk${priorKnowledge.id}"
-            val cacheTutorKey = if (tutor == AiPersonality.STRICT_DRILL) "${baseCacheKey}_lvl$effectiveLevel" else baseCacheKey
+            val cacheTutorKey = when (tutor) {
+                AiPersonality.STRICT_DRILL -> "${baseCacheKey}_lvl${effectiveLevel}_v2"
+                AiPersonality.KIND_PSYCHOLOGIST -> "${baseCacheKey}_v2"
+                else -> baseCacheKey
+            }
 
             if (!forceRegenerate) {
-                val cached = dao.getCachedGuidedClassSection(
+                val primaryCached = dao.getCachedGuidedClassSection(
                     pdfId = pdf.id,
                     sectionIndex = blueprint.sectionIndex,
                     tutorId = cacheTutorKey,
                     startPage = blueprint.startPage,
                     endPage = blueprint.endPage,
                     fingerprint = fingerprint
-                ) ?: dao.getCachedGuidedClassSection(
-                    pdfId = pdf.id,
-                    sectionIndex = blueprint.sectionIndex,
-                    tutorId = baseCacheKey,
-                    startPage = blueprint.startPage,
-                    endPage = blueprint.endPage,
-                    fingerprint = fingerprint
                 )
+                val cached = primaryCached ?: if (tutor != AiPersonality.STRICT_DRILL && tutor != AiPersonality.KIND_PSYCHOLOGIST) {
+                    dao.getCachedGuidedClassSection(
+                        pdfId = pdf.id,
+                        sectionIndex = blueprint.sectionIndex,
+                        tutorId = baseCacheKey,
+                        startPage = blueprint.startPage,
+                        endPage = blueprint.endPage,
+                        fingerprint = fingerprint
+                    )
+                } else {
+                    null
+                }
                 if (cached != null && (cached.generatedWithAi || !isOnline)) {
                     val step = GuidedClassProgressStore.deserializeStep(cached.sectionJson, blueprint.sectionIndex)
                     if (step != null) {
@@ -1370,7 +1389,7 @@ class GuidedClassGenerator(
         }
         val pdfContext = buildRelevantPdfContext(pdfId, step.sourcePage1Based, cleanAnswer)
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_checkpoint_r$retryAttempt",
+            featureType = "class_checkpoint_v2_r$retryAttempt",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
             promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer|${priorKnowledge.id}",
@@ -1384,6 +1403,7 @@ class GuidedClassGenerator(
                     step = step,
                     expectedAnswerHint = expectedAnswerHint,
                     tutor = tutor,
+                    profanityIntensity = effectiveLevel,
                     retryAttempt = retryAttempt,
                     questionAlternateExample = questionAlternateExample,
                     questionHintText = questionHintText,
@@ -1440,6 +1460,7 @@ class GuidedClassGenerator(
                     step = step,
                     expectedAnswerHint = expectedAnswerHint,
                     tutor = tutor,
+                    profanityIntensity = effectiveLevel,
                     retryAttempt = retryAttempt,
                     questionAlternateExample = questionAlternateExample,
                     questionHintText = questionHintText,
@@ -1448,7 +1469,7 @@ class GuidedClassGenerator(
                 dao.upsertAiResponseCache(
                     AiResponseCacheEntity(
                         cacheKey = cacheKey,
-                        featureType = "class_checkpoint_r$retryAttempt",
+                        featureType = "class_checkpoint_v2_r$retryAttempt",
                         tutorId = tutor.id,
                         profanityIntensity = effectiveLevel,
                         contentHash = contentHash,
@@ -1498,7 +1519,7 @@ class GuidedClassGenerator(
         }.take(12_000)
 
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_closing",
+            featureType = "class_closing_v2",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
             promptText = "${plan.pdfId}|${priorKnowledge.id}|${loadedSteps.size}",
@@ -1549,7 +1570,7 @@ class GuidedClassGenerator(
             dao.upsertAiResponseCache(
                 AiResponseCacheEntity(
                     cacheKey = cacheKey,
-                    featureType = "class_closing",
+                    featureType = "class_closing_v2",
                     tutorId = tutor.id,
                     profanityIntensity = effectiveLevel,
                     contentHash = contentHash,
@@ -1693,7 +1714,7 @@ class GuidedClassGenerator(
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val pdfContext = buildRelevantPdfContext(pdfId, currentStep.sourcePage1Based, cleanQuestion)
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_question",
+            featureType = "class_question_v2",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
             promptText = "${currentStep.title}|$cleanQuestion",
@@ -1741,7 +1762,7 @@ class GuidedClassGenerator(
                 dao.upsertAiResponseCache(
                     AiResponseCacheEntity(
                         cacheKey = cacheKey,
-                        featureType = "class_question",
+                        featureType = "class_question_v2",
                         tutorId = tutor.id,
                         profanityIntensity = effectiveLevel,
                         contentHash = contentHash,
@@ -1832,6 +1853,7 @@ class GuidedClassGenerator(
         step: GuidedClassStep,
         expectedAnswerHint: String,
         tutor: AiPersonality,
+        profanityIntensity: Int,
         retryAttempt: Int,
         questionAlternateExample: String,
         questionHintText: String,
@@ -1877,7 +1899,7 @@ class GuidedClassGenerator(
         val fallbackFeedback = if (isCorrect) {
             phraseSelector.correctReaction(tutor)
         } else {
-            phraseSelector.wrongReaction(tutor, retryAttempt, isMaxRetriesReveal)
+            phraseSelector.wrongReaction(tutor, retryAttempt, isMaxRetriesReveal, profanityIntensity)
         }
 
         val parsedAltEx = obj.optString("remedialExample").trim()
@@ -2012,7 +2034,7 @@ class GuidedClassGenerator(
             )
             ClassAnswerVerdict.PARTIAL, ClassAnswerVerdict.INCORRECT -> GuidedClassAnswerEvaluation(
                 verdict = verdict,
-                spokenFeedback = phraseSelector.wrongReaction(tutor, retryAttempt, isMaxRetriesReveal),
+                spokenFeedback = phraseSelector.wrongReaction(tutor, retryAttempt, isMaxRetriesReveal, profanityIntensity),
                 boardCorrectionTitle = if (isMaxRetriesReveal) {
                     "Respuesta correcta ($sourceCitation)"
                 } else {

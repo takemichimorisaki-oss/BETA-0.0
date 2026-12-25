@@ -1671,9 +1671,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 "¡Hola! Soy la Dra. Camila Herrera. Cuando subas tus PDFs de $topicLabel, los entrenamos con retos rápidos contra reloj."
             }
             AiPersonality.KIND_PSYCHOLOGIST -> if (hasPdfs) {
-                "Hola, soy el Psic. Diego Fuentes. Estoy aquí para acompañarte con tus PDFs de $topicLabel usando ejemplos de la vida diaria, pausas si te sientes agobiado y sin regañarte.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
+                "Hola, soy Psicólogo Diego. Estoy aquí para escucharte y acompañarte con tus PDFs de $topicLabel con calma, pasos concretos y técnicas prácticas de estudio.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
             } else {
-                "Hola, soy el Psic. Diego Fuentes. Cuando subas tus PDFs de $topicLabel, los vemos con calma y ejemplos cotidianos.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
+                "Hola, soy Psicólogo Diego. Cuando subas tus PDFs de $topicLabel, los vemos con calma, sin presión y paso a paso.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
             }
         }
         return TutorChatMessage(
@@ -2067,7 +2067,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         } else {
                             when (p.profanityIntensity.coerceIn(1, 3)) {
                                 3 -> "Dr. Toshiro Nakamura: Qué mierda de elección, no mames. Elegiste '$answer' al azar sin pensar; déjate de pendejadas y memoriza lo correcto:"
-                                2 -> "Dr. Toshiro Nakamura: Qué cagada de elección. No inventes ni elijas al tanteo; corrige esto ahora:"
+                                2 -> "Dr. Toshiro Nakamura: Elección incorrecta. No inventes ni elijas al tanteo; corrige esto ahora:"
                                 else -> "Dr. Toshiro Nakamura: Respuesta floja e incorrecta. No dominas la distinción clave de ${question.keyConcept}; revísala:"
                             }
                         }
@@ -2092,9 +2092,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                             "Dra. Camila Herrera: Se te escapó este punto en el cronómetro. Fija la correcta y vamos por la revancha."
                         }
                         AiPersonality.KIND_PSYCHOLOGIST -> if (exact) {
-                            "Psic. Diego Fuentes: ¡Excelente! Respira y reconoce tu avance en este tema."
+                            "Psicólogo Diego: ¡Excelente! Respira y reconoce tu avance en este tema."
                         } else {
-                            "Psic. Diego Fuentes: No pasa nada equivocarse, sirve para aprender. Hagamos una pausa breve y veámoslo con calma."
+                            "Psicólogo Diego: No pasa nada equivocarse, sirve para aprender. Hagamos una pausa breve y veámoslo con calma."
                         }
                     }
                     val mcWhy = when (p.personality) {

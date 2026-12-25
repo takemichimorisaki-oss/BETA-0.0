@@ -54,7 +54,7 @@ object TutorExplanationTemplates {
             } else {
                 when (effectiveLevel) {
                     3 -> "Dr. Toshiro Nakamura: Qué mierda de fallo, no mames. Respondiste '$cleanUser' sin revisar bien el concepto. Déjate de pendejadas y grábate la explicación real:"
-                    2 -> "Dr. Toshiro Nakamura: Qué cagada de error. '$cleanUser' no cuadra con tu material. Pon atención y corrígelo ahora:"
+                    2 -> "Dr. Toshiro Nakamura: Error claro. '$cleanUser' no cuadra con tu material. Pon atención y corrígelo ahora:"
                     else -> "Dr. Toshiro Nakamura: Incorrecto. '$cleanUser' no corresponde a lo establecido en $pageLabel. Revisa la corrección con rigor:"
                 }
             }
@@ -79,9 +79,9 @@ object TutorExplanationTemplates {
                 "Dra. Camila Herrera: ¡Falló el cronómetro esta vez! Ajusta el dato clave de $pageLabel y ve por la revancha."
             }
             AiPersonality.KIND_PSYCHOLOGIST -> if (isCorrect) {
-                "Psic. Diego Fuentes: ¡Qué bien! Respira tranquilo, ese esfuerzo constante sí da frutos."
+                "Psicólogo Diego: ¡Qué bien! Respira tranquilo, ese esfuerzo constante sí da frutos."
             } else {
-                "Psic. Diego Fuentes: No pasa nada y no hay razón para regañarte. Equivocarse es parte de aprender; revisémoslo con un ejemplo cotidiano."
+                "Psicólogo Diego: No pasa nada y no hay razón para regañarte. Equivocarse es parte de aprender; revisémoslo con un ejemplo cotidiano."
             }
         }
 

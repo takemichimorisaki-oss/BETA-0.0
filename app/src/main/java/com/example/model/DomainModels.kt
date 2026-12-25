@@ -14,7 +14,7 @@ enum class AiPersonality(
         characterName = "Dr. Toshiro Nakamura",
         title = "Dr. Toshiro Nakamura • Catedrático exigente y directo",
         shortRole = "Catedrático exigente y directo",
-        subtitle = "Catedrático universitario exigente y directo: explica por pasos con ejemplos precisos y comprueba que entendiste. Niveles 1 a 3: en nivel 3 corrige errores sin filtro con groserías directas y autoridad, siempre profesional y explicando bien, sin insultos discriminatorios ni amenazas.",
+        subtitle = "Catedrático universitario exigente y directo: explica por pasos con ejemplos precisos y comprueba que entendiste. Niveles 1 y 2: exigente y duro sin groserías; nivel 3: corrige errores sin filtro con groserías directas contra el error y autoridad profesional, sin insultos discriminatorios ni amenazas.",
         badgeText = "Dr. Toshiro",
         voiceGenderLabel = "Voz Masculina 1"
     ),
@@ -56,11 +56,11 @@ enum class AiPersonality(
     ),
     KIND_PSYCHOLOGIST(
         id = "KIND_PSYCHOLOGIST",
-        characterName = "Psic. Diego Fuentes",
-        title = "Psic. Diego Fuentes • Psicólogo amable",
-        shortRole = "Psicólogo amable • ejemplos y pausas",
-        subtitle = "Tutor de IA. No diagnostica ni reemplaza a un profesional de salud mental. Enseña tus PDFs con ejemplos de la vida diaria, sugiere pausas, ayuda con el estrés de exámenes y anima sin regañar.",
-        badgeText = "Psic. Diego",
+        characterName = "Psicólogo Diego",
+        title = "Psicólogo Diego • Psicólogo de apoyo",
+        shortRole = "Psicólogo de apoyo • calma, TCC y pausas",
+        subtitle = "Tutor de IA. No diagnostica ni receta, ni reemplaza a un profesional de salud mental. Escucha, valida y apoya con TCC, respiración, organización del estudio y manejo de ansiedad/estrés; se adapta a TDAH o autismo sin pedir diagnóstico. Nunca regaña ni dice groserías.",
+        badgeText = "Psicólogo Diego",
         voiceGenderLabel = "Voz Masculina 3"
     );
 
@@ -113,8 +113,8 @@ enum class TtsVoiceProfile(
     ),
     PSYCHOLOGIST_VOICE(
         id = "PSYCHOLOGIST_VOICE",
-        characterName = "Psic. Diego Fuentes",
-        title = "Psic. Diego Fuentes • Voz Masculina 3 (Amable)",
+        characterName = "Psicólogo Diego",
+        title = "Psicólogo Diego • Voz Masculina 3 (Amable)",
         subtitle = "Timbre masculino sereno, empático y tranquilizador",
         liveVoiceName = "Charon"
     );

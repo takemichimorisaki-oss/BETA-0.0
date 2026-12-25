@@ -428,8 +428,8 @@ fun PersonalityAndVoiceSheet(
                         val activeLevel = preferences.profanityIntensity.coerceIn(1, 3)
                         val intensityLabel = when (activeLevel) {
                             3 -> "Nivel 3 (por defecto): Sin filtro — el más duro, groserías directas contra el error y explicación profesional completa"
-                            2 -> "Nivel 2: Duro — exigente con groserías moderadas contra el error y explicación clara"
-                            else -> "Nivel 1: Firme — cortante y tajante contra el error, sin groserías fuertes"
+                            2 -> "Nivel 2: Duro — exigente y frontal contra el error, sin groserías, con explicación clara"
+                            else -> "Nivel 1: Firme — cortante y tajante contra el error, sin groserías"
                         }
                         Text("Intensidad de Dr. Toshiro Nakamura (Nivel $activeLevel)", style = MaterialTheme.typography.titleMedium)
                         Text(intensityLabel, style = MaterialTheme.typography.bodySmall)
