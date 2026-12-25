@@ -1797,6 +1797,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val canUseMarcoWaterJoke = p.personality == AiPersonality.OPTIMISTIC_COACH &&
                     p.marcoWaterJokeEnabled &&
                     !marcoWaterJokeUsedInChat
+                val streamingBotId = "bot_${System.currentTimeMillis()}"
                 val reply = ai.chatWithTutor(
                     userMessage = promptText,
                     recentHistory = priorHistory,
@@ -1809,7 +1810,25 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     pdfTitlesById = pdfTitlesById,
                     preferredPage = preferredPage,
                     allowMarcoWaterJoke = canUseMarcoWaterJoke,
-                    topicWeakErrorsContext = topicWeakErrorsContext
+                    topicWeakErrorsContext = topicWeakErrorsContext,
+                    onPartialReplyText = { partialText ->
+                        val partialEntry = TutorChatMessage(
+                            id = streamingBotId,
+                            isUser = false,
+                            speakerName = p.personality.characterName,
+                            personality = p.personality,
+                            text = partialText
+                        )
+                        _studyState.update { cur ->
+                            val idx = cur.chatMessages.indexOfFirst { it.id == streamingBotId }
+                            val updated = if (idx >= 0) {
+                                cur.chatMessages.toMutableList().apply { set(idx, partialEntry) }
+                            } else {
+                                cur.chatMessages + partialEntry
+                            }
+                            cur.copy(chatMessages = updated)
+                        }
+                    }
                 )
                 if (canUseMarcoWaterJoke &&
                     (reply.text.contains("atragant", ignoreCase = true) ||
@@ -1818,7 +1837,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     marcoWaterJokeUsedInChat = true
                 }
                 val botEntry = TutorChatMessage(
-                    id = "bot_${System.currentTimeMillis()}",
+                    id = streamingBotId,
                     isUser = false,
                     speakerName = p.personality.characterName,
                     personality = p.personality,
@@ -1828,9 +1847,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     citedPdfId = reply.citedPdfId,
                     citedPage = reply.citedPage
                 )
-                _studyState.update {
-                    it.copy(
-                        chatMessages = it.chatMessages + botEntry,
+                _studyState.update { cur ->
+                    val idx = cur.chatMessages.indexOfFirst { it.id == streamingBotId }
+                    val updated = if (idx >= 0) {
+                        cur.chatMessages.toMutableList().apply { set(idx, botEntry) }
+                    } else {
+                        cur.chatMessages + botEntry
+                    }
+                    cur.copy(
+                        chatMessages = updated,
                         isChatReplying = false,
                         activePdfContextSummary = formatRetrievedContextSummary(retrieved, topicNames),
                         activePdfContextShortSummary = formatRetrievedContextShortSummary(retrieved)
@@ -1851,7 +1876,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 )
                 _studyState.update {
                     it.copy(
-                        chatMessages = it.chatMessages + errorEntry,
+                        chatMessages = it.chatMessages.filterNot { m -> m.id.startsWith("bot_") && m.text.isBlank() } + errorEntry,
                         isChatReplying = false
                     )
                 }

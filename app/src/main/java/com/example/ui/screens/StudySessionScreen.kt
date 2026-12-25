@@ -1829,8 +1829,18 @@ private fun TutorChatPanel(
     }
     val lastTutorEventKey = lastTutorMsg?.let { "chat_${it.id}" }.orEmpty()
     val isLastGreeting = lastTutorMsg?.id?.startsWith("welcome_") == true
-    LaunchedEffect(lastTutorEventKey, geminiTtsUi.autoReadEnabled) {
+    val lastTutorSpeechText = remember(lastTutorMsg?.id, lastTutorMsg?.text, lastTutorMsg?.personality, preferences.profanityIntensity) {
+        val msg = lastTutorMsg ?: return@remember null
+        if (isLastGreeting) {
+            GeminiTtsService.defaultGreetingText(msg.personality, preferences.profanityIntensity)
+        } else {
+            msg.text
+        }
+    }
+    LaunchedEffect(lastTutorEventKey, studyState.isChatReplying, geminiTtsUi.autoReadEnabled) {
         val msg = lastTutorMsg ?: return@LaunchedEffect
+        val speechText = lastTutorSpeechText ?: return@LaunchedEffect
+        if (studyState.isChatReplying) return@LaunchedEffect
         if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
         val curUi = geminiTts.uiState.value
         if (curUi.activeEventKey == lastTutorEventKey && (curUi.isGenerating || curUi.isPlaying)) {
@@ -1840,7 +1850,7 @@ private fun TutorChatPanel(
             return@LaunchedEffect
         }
         geminiTts.speak(
-            text = msg.text,
+            text = speechText,
             personality = msg.personality,
             eventKey = lastTutorEventKey,
             isGreeting = isLastGreeting,
@@ -2074,7 +2084,7 @@ private fun TutorChatPanel(
         GeminiTtsBar(
             service = geminiTts,
             personality = lastTutorMsg?.personality ?: preferences.personality,
-            currentText = lastTutorMsg?.text,
+            currentText = lastTutorSpeechText,
             currentEventKey = lastTutorEventKey,
             isCurrentGreeting = isLastGreeting
         )
@@ -2223,8 +2233,13 @@ private fun TutorChatPanel(
                                                 if (isThisMsgActive) {
                                                     geminiTts.stop()
                                                 } else {
+                                                    val msgSpeechText = if (isMsgGreeting) {
+                                                        GeminiTtsService.defaultGreetingText(msg.personality, preferences.profanityIntensity)
+                                                    } else {
+                                                        msg.text
+                                                    }
                                                     geminiTts.speak(
-                                                        text = msg.text,
+                                                        text = msgSpeechText,
                                                         personality = msg.personality,
                                                         eventKey = msgEventKey,
                                                         isGreeting = isMsgGreeting,

@@ -1379,7 +1379,8 @@ class SenseiAiService(
         pdfTitlesById: Map<Long, String> = emptyMap(),
         preferredPage: Int? = null,
         allowMarcoWaterJoke: Boolean = false,
-        topicWeakErrorsContext: String = ""
+        topicWeakErrorsContext: String = "",
+        onPartialReplyText: ((String) -> Unit)? = null
     ): TutorChatReply {
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val (cacheKey, contentHash) = buildCacheKey(
@@ -1455,9 +1456,19 @@ class SenseiAiService(
             val (primary, _) = getChatModels(personality, effectiveLevel, allowMarcoWaterJoke)
             val jsonStr = runSingleCall(primary, "Chat con ${personality.characterName}") { model ->
                 val sb = StringBuilder()
+                var lastPublishedLen = 0
                 model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) sb.append(delta)
+                    if (!delta.isNullOrEmpty()) {
+                        sb.append(delta)
+                        if (onPartialReplyText != null) {
+                            val partial = extractPartialJsonReplyText(sb.toString())
+                            if (partial != null && partial.length > lastPublishedLen) {
+                                lastPublishedLen = partial.length
+                                onPartialReplyText(partial)
+                            }
+                        }
+                    }
                 }
                 sb.toString()
             }
@@ -1504,6 +1515,73 @@ class SenseiAiService(
                 localChunks, pdfTitlesById, preferredPage, quotaUnavailable = quotaHit
             )
         }
+    }
+
+    /**
+     * Extrae de forma incremental el campo `"replyText"` desde un JSON que aún se está
+     * recibiendo en streaming, para mostrar el texto de inmediato sin esperar al audio ni al cierre.
+     */
+    private fun extractPartialJsonReplyText(rawJson: String): String? {
+        val keyIdx = rawJson.indexOf("\"replyText\"")
+        if (keyIdx < 0) return null
+        val colonIdx = rawJson.indexOf(':', startIndex = keyIdx + 11)
+        if (colonIdx < 0) return null
+        val openQuoteIdx = rawJson.indexOf('"', startIndex = colonIdx + 1)
+        if (openQuoteIdx < 0) return null
+
+        val out = StringBuilder(rawJson.length - openQuoteIdx)
+        var i = openQuoteIdx + 1
+        while (i < rawJson.length) {
+            val c = rawJson[i]
+            if (c == '"') break
+            if (c == '\\') {
+                if (i + 1 >= rawJson.length) break
+                when (val next = rawJson[i + 1]) {
+                    'n' -> {
+                        out.append('\n')
+                        i += 2
+                    }
+                    'r' -> {
+                        i += 2
+                    }
+                    't' -> {
+                        out.append('\t')
+                        i += 2
+                    }
+                    '"', '\\', '/' -> {
+                        out.append(next)
+                        i += 2
+                    }
+                    'b' -> {
+                        out.append('\b')
+                        i += 2
+                    }
+                    'f' -> {
+                        out.append('\u000C')
+                        i += 2
+                    }
+                    'u' -> {
+                        if (i + 5 >= rawJson.length) break
+                        val hex = rawJson.substring(i + 2, i + 6)
+                        val code = hex.toIntOrNull(16)
+                        if (code != null) {
+                            out.append(code.toChar())
+                            i += 6
+                        } else {
+                            break
+                        }
+                    }
+                    else -> {
+                        out.append(next)
+                        i += 2
+                    }
+                }
+            } else {
+                out.append(c)
+                i++
+            }
+        }
+        return out.toString()
     }
 
     private fun buildLocalChatReply(

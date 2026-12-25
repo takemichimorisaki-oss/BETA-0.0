@@ -42,6 +42,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,7 +63,9 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 data class GeminiVoiceSpec(
@@ -100,8 +103,8 @@ class GeminiTtsService private constructor(context: Context) {
     companion object {
         private const val TAG = "GeminiTtsService"
 
-        // Modelo oficial de Gemini TTS vigente sin facturación requerida (plan gratuito).
-        const val MODEL_ID = "gemini-3.1-flash-tts-preview"
+        // Modelo de Gemini TTS de baja latencia con soporte de streaming PCM en tiempo real.
+        const val MODEL_ID = "gemini-3.8-flash-lite-tts"
 
         private const val PREFS_NAME = "gemini_tts_service_prefs"
         private const val KEY_AUTO_READ = "auto_read_enabled"
@@ -109,7 +112,9 @@ class GeminiTtsService private constructor(context: Context) {
         private const val MAX_NON_INTRO_FILES = 80
         private const val MAX_CACHE_BYTES = 48L * 1024L * 1024L
         private const val DEFAULT_PCM_SAMPLE_RATE = 24_000
-        private const val REQUEST_TIMEOUT_MS = 30_000L
+        private const val FIRST_CHUNK_TIMEOUT_MS = 20_000L
+        private const val CHUNK_STALL_TIMEOUT_MS = 25_000L
+        private const val STREAM_PREBUFFER_BYTES = 9_600 // ~200 ms a 24 kHz mono 16-bit
         private const val MAX_CHUNK_CHARS = 1_800
         private const val MAX_TEXT_CHARS = 12_000
 
@@ -174,6 +179,30 @@ class GeminiTtsService private constructor(context: Context) {
         fun getInstance(context: Context): GeminiTtsService {
             return instance ?: synchronized(this) {
                 instance ?: GeminiTtsService(context.applicationContext).also { instance = it }
+            }
+        }
+
+        /**
+         * Saludo estable de cada tutor para guardar su audio una sola vez en el teléfono
+         * y reutilizarlo sin gastar cuota aunque cambien los PDFs o temas activos.
+         */
+        fun defaultGreetingText(personality: AiPersonality, profanityIntensity: Int = 1): String {
+            return when (personality) {
+                AiPersonality.STRICT_DRILL -> when (profanityIntensity.coerceIn(1, 3)) {
+                    3 -> "Soy Dr. Toshiro Nakamura. Vamos directo al punto: aquí no solapo excusas ni respuestas mediocres; si fallas te lo diré sin filtro y con sarcasmo antes de explicártelo con precisión. A ver, demuestra qué sabes."
+                    2 -> "Soy Dr. Toshiro Nakamura. Aquí no venimos a pasear: espero respuestas precisas y fundamentadas; si fallas, seré duro y directo antes de corregirte paso a paso. ¿Qué quieres atacar primero?"
+                    else -> "Soy Dr. Toshiro Nakamura. Vamos con buena actitud, pero con estándar alto: sin rodeos, dime qué duda tienes o ponte a prueba y yo me aseguro de que lo domines."
+                }
+                AiPersonality.CALM_MENTOR ->
+                    "¡Hola! Qué gusto estudiar contigo, soy la Dra. Sofía Méndez. Vamos paso a paso y sin prisas: dime qué parte quieres revisar y nos aseguramos juntos de que todo quede clarísimo."
+                AiPersonality.OPTIMISTIC_COACH ->
+                    "¡Qué tal! Soy el Dr. Marco Rivas. Dime qué te cuesta fijar y lo volvemos inolvidable con trucos de memoria y comparaciones sencillas."
+                AiPersonality.CLINICAL_CASES ->
+                    "Hola, soy la Dra. Valeria Castellanos. Pasemos visita: elige un tema y lo aterrizamos con un caso clínico inventado fiel a tu material."
+                AiPersonality.COMPETITIVE_COACH ->
+                    "¡En sus marcas! Soy la Dra. Camila Herrera. Vamos a buscar precisión en cada detalle y a superar tu marca personal. ¿Por qué tema arrancamos?"
+                AiPersonality.KIND_PSYCHOLOGIST ->
+                    "Hola, me alegra acompañarte hoy. Soy Psicólogo Diego. Vamos a estudiar con calma, ejemplos claros y pausas cuando lo necesites."
             }
         }
     }
@@ -306,10 +335,13 @@ class GeminiTtsService private constructor(context: Context) {
                     return@launch
                 }
 
-                val audioResult = try {
-                    withTimeout(REQUEST_TIMEOUT_MS) {
-                        synthesizeWithGemini(cleaned, spec)
-                    }
+                val streamOutcome = try {
+                    streamAndPlayWithGemini(
+                        text = cleaned,
+                        spec = spec,
+                        cacheFile = cacheFile,
+                        runId = runId
+                    )
                 } catch (ce: CancellationException) {
                     if (ce is TimeoutCancellationException) {
                         coroutineContext.ensureActive()
@@ -320,8 +352,9 @@ class GeminiTtsService private constructor(context: Context) {
                     }
                     throw ce
                 } catch (t: Throwable) {
+                    if (currentRunId != runId) return@launch
                     val notice = classifyFallbackReason(t)
-                    Log.e(TAG, "Gemini TTS falló (${spec.voiceName}): ${t.message}", t)
+                    Log.e(TAG, "Gemini TTS streaming falló (${spec.voiceName}): ${t.message}", t)
                     AppDiagnosticLogger.warn(TAG, "Gemini TTS respaldo Android (${spec.voiceName}): ${t.message}")
                     speakWithAndroidTtsFallback(cleaned, spec, runId, eventKey, notice)
                     return@launch
@@ -329,22 +362,21 @@ class GeminiTtsService private constructor(context: Context) {
 
                 if (currentRunId != runId) return@launch
 
-                val savedFile = withContext(Dispatchers.IO) {
-                    persistAudioToCache(cacheFile, audioResult.bytes, audioResult.mimeType)
+                if (streamOutcome.savedFile != null) {
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            isPlaying = false,
+                            playingFromCache = false,
+                            usingAndroidFallback = false,
+                            cachedClipsCount = countCachedFiles(),
+                            completedEventKey = if (eventKey.isNotEmpty()) eventKey else it.completedEventKey,
+                            statusText = "Listo • guardado (${spec.voiceName})"
+                        )
+                    }
+                } else if (streamOutcome.playedAudio) {
+                    markCompleted(runId, eventKey, "Listo (${spec.voiceName})")
                 }
-                _uiState.update {
-                    it.copy(
-                        isGenerating = false,
-                        isPlaying = true,
-                        playingFromCache = false,
-                        usingAndroidFallback = false,
-                        cachedClipsCount = countCachedFiles(),
-                        statusText = "Reproduciendo Gemini (${spec.voiceName})"
-                    )
-                }
-
-                playAudioFile(savedFile, runId)
-                markCompleted(runId, eventKey, "Listo • guardado (${spec.voiceName})")
             } catch (_: CancellationException) {
                 // Cancelación normal por usuario o cambio de mensaje/pantalla
             } catch (t: Throwable) {
@@ -460,74 +492,341 @@ class GeminiTtsService private constructor(context: Context) {
         }
     }
 
-    private data class RawGeminiAudio(val bytes: ByteArray, val mimeType: String)
+    private data class StreamPlayOutcome(
+        val playedAudio: Boolean,
+        val savedFile: File?
+    )
 
-    private suspend fun synthesizeWithGemini(text: String, spec: GeminiVoiceSpec): RawGeminiAudio =
-        withContext(Dispatchers.IO) {
-            ensureFirebaseReady()
-            val model = getOrCreateModel(spec.voiceName)
-            val chunks = splitIntoTtsChunks(text, MAX_CHUNK_CHARS)
-            if (chunks.isEmpty()) {
-                throw IllegalStateException("No hay texto para sintetizar.")
+    private class StreamStallException(message: String) : Exception(message)
+
+    /**
+     * Genera audio con `gemini-3.8-flash-lite-tts` en streaming (`generateContentStream`)
+     * y empieza a reproducir por `AudioTrack` apenas llega el primer bloque de PCM,
+     * guardando al final el WAV completo en caché local sin gastar cuota en repeticiones.
+     */
+    private suspend fun streamAndPlayWithGemini(
+        text: String,
+        spec: GeminiVoiceSpec,
+        cacheFile: File,
+        runId: Long
+    ): StreamPlayOutcome = withContext(Dispatchers.IO) {
+        ensureFirebaseReady()
+        val model = getOrCreateModel(spec.voiceName)
+        val chunks = splitIntoTtsChunks(text, MAX_CHUNK_CHARS)
+        if (chunks.isEmpty()) {
+            throw IllegalStateException("No hay texto para sintetizar.")
+        }
+
+        val pcmAccumulator = ByteArrayOutputStream()
+        val nonPcmAccumulator = ByteArrayOutputStream()
+        val prebuffer = ByteArrayOutputStream()
+        var pendingByte: Byte? = null
+        var detectedRate = DEFAULT_PCM_SAMPLE_RATE
+        var detectedMime = "audio/L16;codec=pcm;rate=$DEFAULT_PCM_SAMPLE_RATE"
+        var nonPcmMode = false
+        var formatDetected = false
+        var track: AudioTrack? = null
+        var focusReq: AudioFocusRequest? = null
+        var totalPcmWritten = 0L
+        var trackStarted = false
+        var receivedAnyAudio = false
+
+        fun ensureTrackInitialized(sampleRate: Int): AudioTrack {
+            track?.let { return it }
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(4096)
+            val bufferBytes = maxOf(minBuf * 4, sampleRate * 2) // ~1 s de margen para evitar cortes
+            val audioAttrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build()
+            focusReq = requestTransientAudioFocus(audioAttrs)
+            val created = AudioTrack.Builder()
+                .setAudioAttributes(audioAttrs)
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (created.state != AudioTrack.STATE_INITIALIZED) {
+                created.release()
+                abandonFocus(focusReq)
+                focusReq = null
+                throw IllegalStateException("No se pudo inicializar AudioTrack ($sampleRate Hz).")
+            }
+            activeTrack = created
+            track = created
+            return created
+        }
+
+        fun writeAlignedPcmToTrack(rawChunk: ByteArray, startOffset: Int, endOffset: Int) {
+            if (startOffset >= endOffset || currentRunId != runId) return
+            val rawLen = endOffset - startOffset
+            val combinedLen = rawLen + if (pendingByte != null) 1 else 0
+            val buf = ByteArray(combinedLen)
+            var writePos = 0
+            pendingByte?.let {
+                buf[0] = it
+                writePos = 1
+                pendingByte = null
+            }
+            System.arraycopy(rawChunk, startOffset, buf, writePos, rawLen)
+
+            val alignedLen = if (buf.size % 2 != 0) {
+                pendingByte = buf[buf.lastIndex]
+                buf.size - 1
+            } else {
+                buf.size
+            }
+            if (alignedLen <= 0) return
+
+            pcmAccumulator.write(buf, 0, alignedLen)
+
+            val t = ensureTrackInitialized(detectedRate)
+            if (!trackStarted) {
+                prebuffer.write(buf, 0, alignedLen)
+                if (prebuffer.size() >= STREAM_PREBUFFER_BYTES) {
+                    if (currentRunId != runId) return
+                    val initialBytes = prebuffer.toByteArray()
+                    prebuffer.reset()
+                    t.play()
+                    trackStarted = true
+                    _uiState.update {
+                        it.copy(
+                            isGenerating = false,
+                            isPlaying = true,
+                            playingFromCache = false,
+                            usingAndroidFallback = false,
+                            statusText = "Reproduciendo Gemini en streaming (${spec.voiceName})"
+                        )
+                    }
+                    var off = 0
+                    while (off < initialBytes.size && currentRunId == runId) {
+                        val w = t.write(initialBytes, off, minOf(4096, initialBytes.size - off))
+                        if (w < 0) break
+                        if (w == 0) {
+                            Thread.sleep(8L)
+                            continue
+                        }
+                        off += w
+                        totalPcmWritten += w
+                    }
+                }
+                return
             }
 
-            if (chunks.size == 1) {
-                return@withContext synthesizeSingleChunk(model, chunks.first())
+            var off = 0
+            while (off < alignedLen && currentRunId == runId) {
+                val w = t.write(buf, off, minOf(4096, alignedLen - off))
+                if (w < 0) break
+                if (w == 0) {
+                    Thread.sleep(8L)
+                    continue
+                }
+                off += w
+                totalPcmWritten += w
             }
+        }
 
-            // Textos largos (ej. explicaciones completas de Dar la clase): sintetiza en orden y une PCM/WAV
-            val mergedPcm = ByteArrayOutputStream()
-            var detectedRate = DEFAULT_PCM_SAMPLE_RATE
-            for ((idx, chunk) in chunks.withIndex()) {
+        try {
+            for (chunkText in chunks) {
                 coroutineContext.ensureActive()
-                _uiState.update {
-                    it.copy(statusText = "Generando voz Gemini (${spec.voiceName} • parte ${idx + 1}/${chunks.size})...")
-                }
-                val partAudio = synthesizeSingleChunk(model, chunk)
-                val lowerMime = partAudio.mimeType.lowercase(Locale.ROOT)
-                val isRiff = partAudio.bytes.size >= 44 &&
-                    partAudio.bytes[0] == 'R'.code.toByte() &&
-                    partAudio.bytes[1] == 'I'.code.toByte() &&
-                    partAudio.bytes[2] == 'F'.code.toByte() &&
-                    partAudio.bytes[3] == 'F'.code.toByte()
-                if (isRiff) {
-                    if (idx == 0) {
-                        detectedRate = ByteBuffer.wrap(partAudio.bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                            .takeIf { it in 8_000..48_000 } ?: DEFAULT_PCM_SAMPLE_RATE
+                if (currentRunId != runId) break
+                val prompt = "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$chunkText"
+                val chunkStartAt = System.currentTimeMillis()
+                val lastAudioAt = AtomicLong(chunkStartAt)
+                val chunkReceivedAudio = AtomicBoolean(false)
+                val stalledReason = AtomicReference<String?>(null)
+
+                coroutineScope {
+                    val collectJob = launch {
+                        model.generateContentStream(prompt).collect { response ->
+                            coroutineContext.ensureActive()
+                            if (currentRunId != runId) return@collect
+
+                            val audioParts = response.inlineDataParts.filter { part ->
+                                part.inlineData.isNotEmpty() &&
+                                    (part.mimeType.isBlank() || part.mimeType.startsWith("audio/", ignoreCase = true))
+                            }
+                            for (part in audioParts) {
+                                val bytes = part.inlineData
+                                if (bytes.isEmpty()) continue
+                                receivedAnyAudio = true
+                                chunkReceivedAudio.set(true)
+                                lastAudioAt.set(System.currentTimeMillis())
+
+                                val lowerMime = part.mimeType.lowercase(Locale.ROOT)
+                                val isRiff = bytes.size >= 44 &&
+                                    bytes[0] == 'R'.code.toByte() &&
+                                    bytes[1] == 'I'.code.toByte() &&
+                                    bytes[2] == 'F'.code.toByte() &&
+                                    bytes[3] == 'F'.code.toByte()
+
+                                if (!formatDetected) {
+                                    formatDetected = true
+                                    val isCompressed = lowerMime.contains("mpeg") ||
+                                        lowerMime.contains("mp3") ||
+                                        lowerMime.contains("ogg") ||
+                                        lowerMime.contains("aac") ||
+                                        lowerMime.contains("opus")
+                                    if (isCompressed) {
+                                        nonPcmMode = true
+                                        detectedMime = part.mimeType
+                                    } else {
+                                        nonPcmMode = false
+                                        detectedRate = if (isRiff) {
+                                            ByteBuffer.wrap(bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                                                .takeIf { it in 8_000..48_000 } ?: DEFAULT_PCM_SAMPLE_RATE
+                                        } else {
+                                            extractSampleRate(lowerMime)
+                                        }
+                                        detectedMime = "audio/L16;codec=pcm;rate=$detectedRate"
+                                    }
+                                }
+
+                                if (nonPcmMode) {
+                                    nonPcmAccumulator.write(bytes)
+                                } else {
+                                    val dataStart = if (isRiff) findWavDataOffset(bytes) else 0
+                                    writeAlignedPcmToTrack(bytes, dataStart, bytes.size)
+                                }
+                            }
+                        }
                     }
-                    val offset = findWavDataOffset(partAudio.bytes)
-                    if (offset < partAudio.bytes.size) {
-                        mergedPcm.write(partAudio.bytes, offset, partAudio.bytes.size - offset)
+
+                    val watchdogJob = launch {
+                        while (collectJob.isActive && currentRunId == runId) {
+                            delay(500L)
+                            val elapsed = System.currentTimeMillis() - lastAudioAt.get()
+                            val limit = if (!chunkReceivedAudio.get()) FIRST_CHUNK_TIMEOUT_MS else CHUNK_STALL_TIMEOUT_MS
+                            if (elapsed >= limit) {
+                                val reason = if (!chunkReceivedAudio.get()) {
+                                    "Gemini TTS tardó demasiado en iniciar el audio."
+                                } else {
+                                    "La conexión de audio se detuvo durante la lectura."
+                                }
+                                stalledReason.set(reason)
+                                collectJob.cancel(CancellationException(reason))
+                                break
+                            }
+                        }
                     }
-                } else {
-                    if (idx == 0) {
-                        detectedRate = extractSampleRate(lowerMime)
+
+                    try {
+                        collectJob.join()
+                    } finally {
+                        watchdogJob.cancel()
                     }
-                    mergedPcm.write(partAudio.bytes)
+                    stalledReason.get()?.let { throw StreamStallException(it) }
                 }
             }
-            RawGeminiAudio(mergedPcm.toByteArray(), "audio/L16;codec=pcm;rate=$detectedRate")
-        }
 
-    private suspend fun synthesizeSingleChunk(model: GenerativeModel, text: String): RawGeminiAudio {
-        val prompt = "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$text"
-        val response = model.generateContent(prompt)
+            if (currentRunId != runId) {
+                return@withContext StreamPlayOutcome(playedAudio = trackStarted, savedFile = null)
+            }
+            if (!receivedAnyAudio) {
+                throw IllegalStateException("Gemini TTS no devolvió datos de audio.")
+            }
 
-        val audioParts = response.inlineDataParts.filter { part ->
-            part.mimeType.startsWith("audio/", ignoreCase = true) || part.inlineData.isNotEmpty()
+            if (nonPcmMode) {
+                val saved = persistAudioToCache(cacheFile, nonPcmAccumulator.toByteArray(), detectedMime)
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        isPlaying = true,
+                        playingFromCache = false,
+                        usingAndroidFallback = false,
+                        cachedClipsCount = countCachedFiles(),
+                        statusText = "Reproduciendo Gemini (${spec.voiceName})"
+                    )
+                }
+                playAudioFile(saved, runId)
+                return@withContext StreamPlayOutcome(playedAudio = true, savedFile = saved)
+            }
+
+            // Si el audio fue muy corto y no alcanzó el prebuffer, reproducirlo ahora sin perder ni una muestra.
+            val t = track
+            if (t != null && !trackStarted && prebuffer.size() > 0 && currentRunId == runId) {
+                val remainingBytes = prebuffer.toByteArray()
+                prebuffer.reset()
+                t.play()
+                trackStarted = true
+                _uiState.update {
+                    it.copy(
+                        isGenerating = false,
+                        isPlaying = true,
+                        playingFromCache = false,
+                        usingAndroidFallback = false,
+                        statusText = "Reproduciendo Gemini (${spec.voiceName})"
+                    )
+                }
+                var off = 0
+                while (off < remainingBytes.size && currentRunId == runId) {
+                    val w = t.write(remainingBytes, off, minOf(4096, remainingBytes.size - off))
+                    if (w < 0) break
+                    if (w == 0) {
+                        Thread.sleep(8L)
+                        continue
+                    }
+                    off += w
+                    totalPcmWritten += w
+                }
+            }
+
+            // Persistimos el WAV completo mientras AudioTrack termina de drenar el último buffer.
+            val savedFile = if (pcmAccumulator.size() > 0 && currentRunId == runId) {
+                runCatching {
+                    persistAudioToCache(cacheFile, pcmAccumulator.toByteArray(), detectedMime)
+                }.onFailure { err ->
+                    Log.w(TAG, "No se pudo guardar audio Gemini en caché: ${err.message}")
+                }.getOrNull()
+            } else {
+                null
+            }
+
+            if (t != null && trackStarted && currentRunId == runId) {
+                val expectedFrames = totalPcmWritten / 2L
+                val maxWaitMs = ((expectedFrames * 1000L / detectedRate) + 1_500L).coerceAtMost(180_000L)
+                val deadline = System.currentTimeMillis() + maxWaitMs
+                while (currentRunId == runId && System.currentTimeMillis() < deadline) {
+                    coroutineContext.ensureActive()
+                    val head = runCatching { t.playbackHeadPosition.toLong() and 0xFFFFFFFFL }
+                        .getOrDefault(expectedFrames)
+                    if (head >= expectedFrames - 128L) break
+                    delay(25L)
+                }
+            }
+
+            StreamPlayOutcome(playedAudio = trackStarted, savedFile = savedFile)
+        } catch (t: Throwable) {
+            // Si ya empezó a sonar en streaming y falló a mitad, no duplicamos con Android TTS encima.
+            if (trackStarted && t !is CancellationException && currentRunId == runId) {
+                Log.w(TAG, "Corte durante streaming Gemini TTS: ${t.message}", t)
+                _uiState.update {
+                    it.copy(
+                        noticeMessage = "Audio interrumpido: ${t.message ?: "conexión inestable"}",
+                        statusText = "Audio interrumpido"
+                    )
+                }
+                return@withContext StreamPlayOutcome(playedAudio = true, savedFile = null)
+            }
+            throw t
+        } finally {
+            track?.let { active ->
+                if (activeTrack === active) activeTrack = null
+                runCatching { active.stop() }
+                runCatching { active.release() }
+            }
+            focusReq?.let { abandonFocus(it) }
         }
-        if (audioParts.isEmpty()) {
-            throw IllegalStateException("Gemini TTS no devolvió datos de audio.")
-        }
-        val firstMime = audioParts.first().mimeType.ifBlank { "audio/L16;codec=pcm;rate=$DEFAULT_PCM_SAMPLE_RATE" }
-        if (audioParts.size == 1) {
-            return RawGeminiAudio(audioParts.first().inlineData, firstMime)
-        }
-        val out = ByteArrayOutputStream()
-        for (part in audioParts) {
-            out.write(part.inlineData)
-        }
-        return RawGeminiAudio(out.toByteArray(), firstMime)
     }
 
     private fun splitIntoTtsChunks(text: String, maxChars: Int): List<String> {
