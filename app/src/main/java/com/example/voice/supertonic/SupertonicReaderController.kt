@@ -530,6 +530,7 @@ class SupertonicReaderController private constructor(context: Context) {
     }
 
     fun stop() {
+        currentRunId = engine.nextRunId()
         activeOwnerId = null
         stopPlaybackOnly()
         _uiState.update { it.copy(isSynthesizing = false, isSpeaking = false) }
@@ -569,6 +570,8 @@ fun StopSupertonicOnDispose(ownerId: String = "") {
 fun SupertonicReaderBar(
     personality: AiPersonality,
     currentReadableText: String? = null,
+    currentEventKey: String = "",
+    ownerId: String = "",
     modifier: Modifier = Modifier
 ) {
     val reader = LocalSupertonicReader.current ?: return
@@ -686,9 +689,15 @@ fun SupertonicReaderBar(
                         onClick = {
                             val candidate = currentReadableText?.trim().orEmpty()
                             if (candidate.isNotEmpty()) {
-                                reader.speak(candidate, personality)
+                                reader.speak(
+                                    text = candidate,
+                                    personality = personality,
+                                    eventKey = currentEventKey,
+                                    ignoreAutoReadFlag = true,
+                                    ownerId = ownerId
+                                )
                             } else {
-                                reader.repeat(personality)
+                                reader.repeat(overridePersonality = personality, ownerId = ownerId)
                             }
                         },
                         enabled = canRepeat,

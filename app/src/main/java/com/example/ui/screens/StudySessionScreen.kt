@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -84,11 +86,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.LiveOralExamUiState
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.TopicEntity
@@ -117,7 +121,9 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.voice.supertonic.LocalSupertonicReader
 import com.example.voice.supertonic.StopSupertonicOnDispose
+import com.example.voice.supertonic.SupertonicDownloadState
 import com.example.voice.supertonic.SupertonicReaderBar
+import com.example.voice.supertonic.SupertonicReaderController
 import kotlin.math.roundToInt
 
 @Composable
@@ -1740,7 +1746,11 @@ private fun TutorChatPanel(
     modifier: Modifier = Modifier
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    val appContext = LocalContext.current
     val supertonicReader = LocalSupertonicReader.current
+        ?: remember(appContext) { SupertonicReaderController.getInstance(appContext) }
+    val supertonicUi by supertonicReader.uiState.collectAsStateWithLifecycle()
+    val supertonicDownload by supertonicReader.downloadState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var showContextDetails by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
@@ -1748,18 +1758,32 @@ private fun TutorChatPanel(
 
     StopSupertonicOnDispose(ownerId = "tutor_chat")
 
+    LaunchedEffect(supertonicReader) {
+        supertonicReader.refreshDiagnostics()
+    }
+
     val lastTutorMsg = remember(studyState.chatMessages) {
         studyState.chatMessages.lastOrNull { !it.isUser && !it.isError && it.text.isNotBlank() }
     }
-    LaunchedEffect(lastTutorMsg?.id) {
-        if (lastTutorMsg != null) {
-            supertonicReader?.maybeAutoRead(
-                text = lastTutorMsg.text,
-                personality = lastTutorMsg.personality,
-                eventKey = "chat_${lastTutorMsg.id}",
-                ownerId = "tutor_chat"
-            )
+    val lastTutorEventKey = lastTutorMsg?.let { "chat_${it.id}" }.orEmpty()
+    val autoReadActive = supertonicUi.voiceEnabled && supertonicUi.autoReadEnabled
+    val modelsReady = supertonicDownload is SupertonicDownloadState.Ready
+    LaunchedEffect(lastTutorEventKey, autoReadActive, modelsReady) {
+        val msg = lastTutorMsg ?: return@LaunchedEffect
+        val curUi = supertonicReader.uiState.value
+        if (curUi.lastEventKey == lastTutorEventKey &&
+            (curUi.isSynthesizing || curUi.isSpeaking || curUi.completedEventKey == lastTutorEventKey)
+        ) {
+            return@LaunchedEffect
         }
+        // Usa exactamente la misma función speak() y el mismo singleton compartido que "Probar voz"
+        supertonicReader.speak(
+            text = msg.text,
+            personality = msg.personality,
+            eventKey = lastTutorEventKey,
+            ignoreAutoReadFlag = false,
+            ownerId = "tutor_chat"
+        )
     }
 
     val totalScrollItems = studyState.chatMessages.size + if (studyState.isChatReplying) 1 else 0
@@ -1987,7 +2011,9 @@ private fun TutorChatPanel(
 
         SupertonicReaderBar(
             personality = lastTutorMsg?.personality ?: preferences.personality,
-            currentReadableText = lastTutorMsg?.text
+            currentReadableText = lastTutorMsg?.text,
+            currentEventKey = lastTutorEventKey,
+            ownerId = "tutor_chat"
         )
 
         // Scrollable messages area taking ALL remaining space
@@ -2111,7 +2137,11 @@ private fun TutorChatPanel(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    val msgEventKey = "chat_${msg.id}"
+                                    val isThisMsgActive = supertonicUi.lastEventKey == msgEventKey &&
+                                        (supertonicUi.isSynthesizing || supertonicUi.isSpeaking)
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
@@ -2121,8 +2151,32 @@ private fun TutorChatPanel(
                                             fontFamily = PlusJakartaFontFamily,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f)
                                         )
+                                        IconButton(
+                                            onClick = {
+                                                if (isThisMsgActive) {
+                                                    supertonicReader.stop()
+                                                } else {
+                                                    supertonicReader.speak(
+                                                        text = msg.text,
+                                                        personality = msg.personality,
+                                                        eventKey = msgEventKey,
+                                                        ignoreAutoReadFlag = true,
+                                                        ownerId = "tutor_chat"
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("chat_speak_msg_${msg.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isThisMsgActive) Icons.Default.Stop else Icons.Default.VolumeUp,
+                                                contentDescription = if (isThisMsgActive) "Detener lectura" else "Escuchar respuesta",
+                                                tint = if (isThisMsgActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = msg.text,

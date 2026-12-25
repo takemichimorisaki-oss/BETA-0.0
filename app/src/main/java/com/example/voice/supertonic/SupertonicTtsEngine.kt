@@ -282,12 +282,10 @@ class SupertonicTtsEngine(
     fun stopPlayback() {
         activeRunId.incrementAndGet()
         val track = activeTrack
-        activeTrack = null
         if (track != null) {
             runCatching { track.pause() }
             runCatching { track.flush() }
             runCatching { track.stop() }
-            runCatching { track.release() }
         }
     }
 
@@ -524,11 +522,12 @@ class SupertonicTtsEngine(
                         val remainingMs = ((expected * 1000L / sampleRate) + 1_500L).coerceAtMost(180_000L)
                         val deadlineMs = System.currentTimeMillis() + remainingMs
                         while (!isRunCancelled(runId) && System.currentTimeMillis() < deadlineMs) {
+                            coroutineContext.ensureActive()
                             val head = runCatching {
                                 track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                             }.getOrDefault(expected)
                             if (head >= expected - 128L) break
-                            Thread.sleep(25L)
+                            delay(25L)
                         }
                         lastDiag = lastDiag.copy(
                             audioTrackState = "OK (${sampleRate} Hz)",
@@ -649,7 +648,7 @@ class SupertonicTtsEngine(
                     throw IllegalStateException("AudioTrack.write falló (código=$written, ${audioTrackErrorLabel(written)}).")
                 }
                 if (written == 0) {
-                    Thread.sleep(10L)
+                    delay(10L)
                     continue
                 }
                 offset += written
@@ -671,7 +670,7 @@ class SupertonicTtsEngine(
                 throw IllegalStateException("AudioTrack.write falló (código=$written, ${audioTrackErrorLabel(written)}).")
             }
             if (written == 0) {
-                Thread.sleep(10L)
+                delay(10L)
                 continue
             }
             offset += written
