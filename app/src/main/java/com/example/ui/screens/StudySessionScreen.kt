@@ -71,6 +71,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -119,11 +120,11 @@ import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.parseOptionsJson
 import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.ui.theme.PlusJakartaFontFamily
+import com.example.voice.gemini.GeminiTtsBar
+import com.example.voice.gemini.GeminiTtsService
 import com.example.voice.supertonic.LocalSupertonicReader
 import com.example.voice.supertonic.StopSupertonicOnDispose
-import com.example.voice.supertonic.SupertonicDownloadState
 import com.example.voice.supertonic.SupertonicReaderBar
-import com.example.voice.supertonic.SupertonicReaderController
 import kotlin.math.roundToInt
 
 @Composable
@@ -1747,42 +1748,45 @@ private fun TutorChatPanel(
 ) {
     val semantics = LocalSenseiSemanticColors.current
     val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val supertonicReader = LocalSupertonicReader.current
-        ?: remember(appContext) { SupertonicReaderController.getInstance(appContext) }
-    val supertonicUi by supertonicReader.uiState.collectAsStateWithLifecycle()
-    val supertonicDownload by supertonicReader.downloadState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     var showContextDetails by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
 
-    StopSupertonicOnDispose(ownerId = "tutor_chat")
-
-    LaunchedEffect(supertonicReader) {
-        supertonicReader.refreshDiagnostics()
+    // Evita que Supertonic de otra pantalla hable encima de Gemini TTS al entrar al chat.
+    LaunchedEffect(Unit) {
+        supertonicReader?.stop()
+    }
+    DisposableEffect(geminiTts) {
+        onDispose {
+            geminiTts.stop()
+        }
     }
 
     val lastTutorMsg = remember(studyState.chatMessages) {
         studyState.chatMessages.lastOrNull { !it.isUser && !it.isError && it.text.isNotBlank() }
     }
     val lastTutorEventKey = lastTutorMsg?.let { "chat_${it.id}" }.orEmpty()
-    val autoReadActive = supertonicUi.voiceEnabled && supertonicUi.autoReadEnabled
-    val modelsReady = supertonicDownload is SupertonicDownloadState.Ready
-    LaunchedEffect(lastTutorEventKey, autoReadActive, modelsReady) {
+    val isLastGreeting = lastTutorMsg?.id?.startsWith("welcome_") == true
+    LaunchedEffect(lastTutorEventKey, geminiTtsUi.autoReadEnabled) {
         val msg = lastTutorMsg ?: return@LaunchedEffect
-        val curUi = supertonicReader.uiState.value
-        if (curUi.lastEventKey == lastTutorEventKey &&
-            (curUi.isSynthesizing || curUi.isSpeaking || curUi.completedEventKey == lastTutorEventKey)
-        ) {
+        if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+        val curUi = geminiTts.uiState.value
+        if (curUi.activeEventKey == lastTutorEventKey && (curUi.isGenerating || curUi.isPlaying)) {
             return@LaunchedEffect
         }
-        // Usa exactamente la misma función speak() y el mismo singleton compartido que "Probar voz"
-        supertonicReader.speak(
+        if (curUi.completedEventKey == lastTutorEventKey) {
+            return@LaunchedEffect
+        }
+        geminiTts.speak(
             text = msg.text,
             personality = msg.personality,
             eventKey = lastTutorEventKey,
-            ignoreAutoReadFlag = false,
-            ownerId = "tutor_chat"
+            isGreeting = isLastGreeting,
+            ignoreAutoReadFlag = false
         )
     }
 
@@ -2009,11 +2013,12 @@ private fun TutorChatPanel(
             }
         }
 
-        SupertonicReaderBar(
+        GeminiTtsBar(
+            service = geminiTts,
             personality = lastTutorMsg?.personality ?: preferences.personality,
-            currentReadableText = lastTutorMsg?.text,
+            currentText = lastTutorMsg?.text,
             currentEventKey = lastTutorEventKey,
-            ownerId = "tutor_chat"
+            isCurrentGreeting = isLastGreeting
         )
 
         // Scrollable messages area taking ALL remaining space
@@ -2138,8 +2143,9 @@ private fun TutorChatPanel(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     val msgEventKey = "chat_${msg.id}"
-                                    val isThisMsgActive = supertonicUi.lastEventKey == msgEventKey &&
-                                        (supertonicUi.isSynthesizing || supertonicUi.isSpeaking)
+                                    val isMsgGreeting = msg.id.startsWith("welcome_")
+                                    val isThisMsgActive = geminiTtsUi.activeEventKey == msgEventKey &&
+                                        (geminiTtsUi.isGenerating || geminiTtsUi.isPlaying)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -2157,14 +2163,14 @@ private fun TutorChatPanel(
                                         IconButton(
                                             onClick = {
                                                 if (isThisMsgActive) {
-                                                    supertonicReader.stop()
+                                                    geminiTts.stop()
                                                 } else {
-                                                    supertonicReader.speak(
+                                                    geminiTts.speak(
                                                         text = msg.text,
                                                         personality = msg.personality,
                                                         eventKey = msgEventKey,
-                                                        ignoreAutoReadFlag = true,
-                                                        ownerId = "tutor_chat"
+                                                        isGreeting = isMsgGreeting,
+                                                        ignoreAutoReadFlag = true
                                                     )
                                                 }
                                             },
