@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -36,7 +37,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ai.configureAppCheck
 import com.example.data.local.UserStudyPreferences
@@ -79,11 +79,9 @@ import com.example.ui.screens.StudyPlanScreen
 import com.example.ui.screens.StudySessionScreen
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SenseiPinguiTheme
-import com.example.voice.supertonic.LocalSupertonicReader
-import com.example.voice.supertonic.SupertonicCrashDialog
-import com.example.voice.supertonic.SupertonicCrashReporter
-import com.example.voice.supertonic.SupertonicDownloadDialog
-import com.example.voice.supertonic.SupertonicReaderController
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 private enum class AppTab(
     val route: String,
@@ -103,7 +101,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        SupertonicCrashReporter.install(applicationContext)
+        cleanupLegacySupertonicModelsAsync(applicationContext)
 
         // Configure Firebase App Check with launch intent before rendering UI or creating ViewModels.
         configureAppCheck(this, intent)
@@ -125,6 +123,32 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         preferences = preferences
                     )
+                }
+            }
+        }
+    }
+
+    private fun cleanupLegacySupertonicModelsAsync(appContext: Context) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                val modelsDir = File(appContext.filesDir, "supertonic3")
+                if (modelsDir.exists()) {
+                    modelsDir.deleteRecursively()
+                }
+                val legacyCrashFile = File(appContext.filesDir, "last_crash_report.txt")
+                if (legacyCrashFile.exists()) {
+                    legacyCrashFile.delete()
+                }
+                val legacyPrefs = listOf(
+                    "supertonic_reader_prefs",
+                    "supertonic_crash_reporter_prefs"
+                )
+                legacyPrefs.forEach { prefsName ->
+                    appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                        .edit()
+                        .clear()
+                        .apply()
+                    appContext.deleteSharedPreferences(prefsName)
                 }
             }
         }
@@ -185,20 +209,6 @@ private fun SenseiPinguiApp(
     val smartReviewSummaries by viewModel.smartReviewSummaries.collectAsStateWithLifecycle()
     val smartReviewReminderSettings by viewModel.smartReviewReminderSettings.collectAsStateWithLifecycle()
 
-    val appContext = LocalContext.current
-    val supertonicReader = remember(appContext) { SupertonicReaderController.getInstance(appContext) }
-    LaunchedEffect(supertonicReader) {
-        supertonicReader.preloadIfReady(preferences.personality)
-    }
-    DisposableEffect(supertonicReader) {
-        onDispose { supertonicReader.stop() }
-    }
-    LaunchedEffect(studyState.mode) {
-        if (studyState.mode == StudyMode.LIVE_ORAL_EXAM) {
-            supertonicReader.stop()
-        }
-    }
-
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage
@@ -236,12 +246,8 @@ private fun SenseiPinguiApp(
 
     CompositionLocalProvider(
         LocalPenguinMascotState provides penguinState,
-        LocalPenguinMascotActions provides mascotActions,
-        LocalSupertonicReader provides supertonicReader
+        LocalPenguinMascotActions provides mascotActions
     ) {
-        SupertonicDownloadDialog(reader = supertonicReader)
-        SupertonicCrashDialog()
-
         if (showPenguinWardrobe) {
             PenguinWardrobeSheet(onDismiss = { showPenguinWardrobe = false })
         }

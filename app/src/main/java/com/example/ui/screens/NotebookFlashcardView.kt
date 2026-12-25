@@ -63,7 +63,6 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.voice.gemini.GeminiTtsBar
 import com.example.voice.gemini.GeminiTtsService
 import com.example.voice.gemini.StopGeminiTtsOnDispose
-import com.example.voice.supertonic.LocalSupertonicReader
 
 @Composable
 internal fun NotebookFlashcardSessionView(
@@ -82,8 +81,6 @@ internal fun NotebookFlashcardSessionView(
     val appContext = LocalContext.current
     val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
     val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
-    val supertonicReader = LocalSupertonicReader.current
-    LaunchedEffect(Unit) { supertonicReader?.stop() }
     StopGeminiTtsOnDispose(ownerId = "flashcards")
     val semantics = LocalSenseiSemanticColors.current
     val cards = studyState.notebookFlashcards

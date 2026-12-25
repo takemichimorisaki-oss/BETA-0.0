@@ -121,7 +121,6 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.voice.gemini.GeminiTtsBar
 import com.example.voice.gemini.GeminiTtsService
 import com.example.voice.gemini.StopGeminiTtsOnDispose
-import com.example.voice.supertonic.LocalSupertonicReader
 
 private enum class PortraitLecturePane {
     CHALKBOARD,
@@ -147,9 +146,7 @@ fun GuidedClassHost(
     val voiceState by vm.voiceState.collectAsStateWithLifecycle()
     val topics by vm.availableTopics.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
-    val supertonicReader = LocalSupertonicReader.current
     val geminiTts = remember(context) { GeminiTtsService.getInstance(context) }
-    LaunchedEffect(Unit) { supertonicReader?.stop() }
     StopGeminiTtsOnDispose(ownerId = "guided_class")
     LaunchedEffect(voiceState.isListening) {
         if (voiceState.isListening) {

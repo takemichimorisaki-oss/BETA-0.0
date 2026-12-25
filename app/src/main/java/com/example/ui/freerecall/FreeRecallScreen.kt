@@ -90,7 +90,6 @@ import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.voice.gemini.GeminiTtsBar
 import com.example.voice.gemini.GeminiTtsService
 import com.example.voice.gemini.StopGeminiTtsOnDispose
-import com.example.voice.supertonic.LocalSupertonicReader
 
 @Composable
 fun FreeRecallHost(
@@ -176,8 +175,6 @@ fun FreeRecallScreen(
     onExit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val supertonicReader = LocalSupertonicReader.current
-    LaunchedEffect(Unit) { supertonicReader?.stop() }
     StopGeminiTtsOnDispose(ownerId = "free_recall")
 
     BackHandler {

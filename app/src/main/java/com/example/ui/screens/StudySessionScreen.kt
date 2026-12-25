@@ -123,7 +123,6 @@ import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.voice.gemini.GeminiTtsBar
 import com.example.voice.gemini.GeminiTtsService
 import com.example.voice.gemini.StopGeminiTtsOnDispose
-import com.example.voice.supertonic.LocalSupertonicReader
 import kotlin.math.roundToInt
 
 @Composable
@@ -323,14 +322,12 @@ fun StudySessionScreen(
     val appContext = LocalContext.current
     val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
     val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
-    val supertonicReader = LocalSupertonicReader.current
     val sessionOwnerId = "study_${studyState.mode.name}"
     val supportsSessionReader = studyState.mode == StudyMode.INFINITE_EXAM ||
         studyState.mode == StudyMode.SMART_REVIEW ||
         studyState.mode == StudyMode.EXAM_SIMULATION ||
         studyState.mode == StudyMode.ACTIVE_STUDY
     if (supportsSessionReader) {
-        LaunchedEffect(Unit) { supertonicReader?.stop() }
         StopGeminiTtsOnDispose(ownerId = sessionOwnerId)
     }
     val sessionReadableText = remember(
@@ -1567,8 +1564,6 @@ private fun SessionCompletedSummaryView(
     val appContext = LocalContext.current
     val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
     val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
-    val supertonicReader = LocalSupertonicReader.current
-    LaunchedEffect(Unit) { supertonicReader?.stop() }
     StopGeminiTtsOnDispose(ownerId = "study_summary")
     val semantics = LocalSenseiSemanticColors.current
     val mascot = LocalPenguinMascotState.current
@@ -1774,16 +1769,11 @@ private fun TutorChatPanel(
     val appContext = LocalContext.current
     val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
     val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
-    val supertonicReader = LocalSupertonicReader.current
     val listState = rememberLazyListState()
     var showContextDetails by remember { mutableStateOf(false) }
     var showOptionsMenu by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
 
-    // Evita que Supertonic de otra pantalla hable encima de Gemini TTS al entrar al chat.
-    LaunchedEffect(Unit) {
-        supertonicReader?.stop()
-    }
     DisposableEffect(geminiTts) {
         onDispose {
             geminiTts.stop()

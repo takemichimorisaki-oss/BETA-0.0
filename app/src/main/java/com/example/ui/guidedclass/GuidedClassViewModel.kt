@@ -1689,7 +1689,7 @@ class GuidedClassViewModel(
                 _uiState.update { it.copy(revealedBoardUnits = current) }
             }
             // No saltar automáticamente a la pregunta por temporizador:
-            // GuidedClassScreen abre la pregunta cuando Supertonic termina de leer TODA la explicación.
+            // GuidedClassScreen abre la pregunta cuando la voz termina de leer TODA la explicación.
         }
     }
 

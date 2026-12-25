@@ -28,12 +28,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -49,14 +47,12 @@ import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -69,8 +65,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,10 +80,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
-import com.example.voice.supertonic.LocalSupertonicReader
-import com.example.voice.supertonic.SupertonicConfig
-import com.example.voice.supertonic.SupertonicDownloadState
-import java.util.Locale
+import com.example.voice.gemini.GeminiTtsService
 import com.example.model.CountryTheme
 import com.example.model.TtsVoiceProfile
 import com.example.model.TutorCrisisSafety
@@ -338,19 +329,7 @@ fun PersonalityAndVoiceSheet(
     onSetSyncVoice: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val reader = LocalSupertonicReader.current
-    val readerUiState = reader?.uiState?.collectAsState()?.value
-    val dlState = reader?.downloadState?.collectAsState()?.value
-    val semantics = LocalSenseiSemanticColors.current
-
-    LaunchedEffect(reader) {
-        reader?.refreshDiagnostics()
-    }
-
-    ModalBottomSheet(onDismissRequest = {
-        reader?.stop()
-        onDismiss()
-    }) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -360,17 +339,17 @@ fun PersonalityAndVoiceSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Psychology, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Tutores y Voz Supertonic 3", style = MaterialTheme.typography.headlineSmall)
+                Text("Tutores y Voz", style = MaterialTheme.typography.headlineSmall)
             }
             Text(
-                text = "Elige cualquiera de los 6 tutores. La lectura en voz alta funciona 100% local con Supertonic 3 (ONNX Runtime), sin usar la voz de Android.",
+                text = "Elige cualquiera de los 6 tutores. Cada tutor conserva su estilo, sus chats y su propia voz.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
             AiPersonality.entries.forEach { profile ->
                 val selected = preferences.personality == profile
-                val voiceSpec = SupertonicConfig.voiceForTutor(profile)
+                val voiceSpec = GeminiTtsService.VOICE_SPECS[profile]
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -399,17 +378,19 @@ fun PersonalityAndVoiceSheet(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.secondaryContainer,
-                                        shape = MaterialTheme.shapes.extraSmall
-                                    ) {
-                                        Text(
-                                            text = "${voiceSpec.genderLabel} • ${voiceSpec.styleId}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
+                                    if (voiceSpec != null) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = MaterialTheme.shapes.extraSmall
+                                        ) {
+                                            Text(
+                                                text = "${voiceSpec.genderLabel} • ${voiceSpec.voiceName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -473,312 +454,35 @@ fun PersonalityAndVoiceSheet(
 
             SeigaihaWaveDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-            // Panel completo de voz local Supertonic 3 (sin Android TTS)
-            if (reader != null && readerUiState != null && dlState != null) {
-                val activeVoice = reader.resolveVoice(preferences.personality)
-                val statusHeadline = reader.statusHeadline(dlState, preferences.personality)
-                val statusAccent = when {
-                    readerUiState.errorMessage != null || dlState is SupertonicDownloadState.Error -> MaterialTheme.colorScheme.error
-                    readerUiState.isSpeaking || readerUiState.isSynthesizing -> MaterialTheme.colorScheme.primary
-                    dlState is SupertonicDownloadState.Ready -> semantics.success
-                    else -> MaterialTheme.colorScheme.tertiary
-                }
-
-                Card(
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("supertonic_voice_panel_card"),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.55f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.RecordVoiceOver,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Panel de voz (Supertonic 3 local)",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Voz activa: ${activeVoice.styleId} • ${activeVoice.genderLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        // Estado visible y errores exactos (nunca falla en silencio)
-                        Surface(
-                            color = statusAccent.copy(alpha = 0.12f),
-                            shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Estado: $statusHeadline",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = statusAccent,
-                                    modifier = Modifier.testTag("voice_panel_status_text")
-                                )
-                                if (dlState is SupertonicDownloadState.Downloading) {
-                                    LinearProgressIndicator(
-                                        progress = { dlState.progressFraction },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                                readerUiState.assetsReport?.let { report ->
-                                    Text(
-                                        text = report.summaryLine,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (report.isComplete) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
-                                    )
-                                }
-                                readerUiState.lastDiagnostics?.let { diag ->
-                                    val diagStr = diag.toCompactString()
-                                    if (diagStr.isNotBlank()) {
-                                        Text(
-                                            text = "Diagnóstico: $diagStr",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (diag.mediaVolume == 0) {
-                                        Text(
-                                            text = "Aviso: el volumen multimedia del teléfono está en 0.",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    }
-                                }
-                                val err = readerUiState.errorMessage ?: (dlState as? SupertonicDownloadState.Error)?.message
-                                if (!err.isNullOrBlank()) {
-                                    Text(
-                                        text = err,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.testTag("voice_panel_error_text")
-                                    )
-                                }
-                            }
-                        }
-
-                        // Audio en voz alta (encender/apagar)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Audio en voz alta", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    "Enciende o apaga la voz local Supertonic.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerUiState.voiceEnabled,
-                                onCheckedChange = { reader.setVoiceEnabled(it) },
-                                modifier = Modifier.testTag("voice_panel_enabled_switch")
-                            )
-                        }
-
-                        // Leer correcciones automáticamente
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Leer correcciones automáticamente", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    "Lee la respuesta tras responder o voltear la tarjeta.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerUiState.autoReadEnabled,
-                                enabled = readerUiState.voiceEnabled,
-                                onCheckedChange = { reader.setAutoReadEnabled(it) },
-                                modifier = Modifier.testTag("voice_panel_auto_read_switch")
-                            )
-                        }
-
-                        // Vincular voz al personaje elegido
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Vincular voz al personaje elegido", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    "Si lo apagas, eliges manualmente cualquiera de las 6 voces.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = readerUiState.linkVoiceToTutor,
-                                onCheckedChange = {
-                                    reader.setLinkVoiceToTutor(it)
-                                    onSetSyncVoice(it)
-                                },
-                                modifier = Modifier.testTag("voice_panel_link_switch")
-                            )
-                        }
-
-                        // Selector manual de voz cuando "Vincular voz al personaje elegido" está apagado
-                        if (!readerUiState.linkVoiceToTutor) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "Elige una voz fija (Supertonic 3):",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    SupertonicConfig.ALL_VOICE_SPECS.forEach { spec ->
-                                        val isSelected = readerUiState.manualVoiceStyleId.equals(spec.styleId, ignoreCase = true)
-                                        val shortName = spec.personality.characterName
-                                            .removePrefix("Dra. ")
-                                            .removePrefix("Dr. ")
-                                            .removePrefix("Psic. ")
-                                            .substringBefore(' ')
-                                        FilterChip(
-                                            selected = isSelected,
-                                            onClick = { reader.setManualVoiceStyleId(spec.styleId) },
-                                            label = {
-                                                Text(
-                                                    "${spec.styleId} • $shortName (${if (spec.isFemale) "F" else "M"})",
-                                                    maxLines = 1
-                                                )
-                                            },
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("voice_manual_chip_${spec.styleId}")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Velocidad de lectura
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            val speedLabel = String.format(Locale.US, "%.2fx", readerUiState.speechSpeed)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Velocidad de lectura", style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    speedLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            Slider(
-                                value = readerUiState.speechSpeed,
-                                onValueChange = { reader.setSpeechSpeed(it) },
-                                valueRange = SupertonicConfig.MIN_SPEED..SupertonicConfig.MAX_SPEED,
-                                modifier = Modifier.testTag("voice_panel_speed_slider")
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("0.75x Lenta", style = MaterialTheme.typography.labelSmall)
-                                Text("1.00x Normal", style = MaterialTheme.typography.labelSmall)
-                                Text("1.35x Rápida", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-
-                        // Botones Probar voz / Descargar / Detener
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (dlState !is SupertonicDownloadState.Ready) {
-                                Button(
-                                    onClick = { reader.openDownloadDialog() },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("voice_panel_download_btn")
-                                ) {
-                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (dlState is SupertonicDownloadState.Downloading) "Progreso..." else "Descargar voz")
-                                }
-                            } else {
-                                Button(
-                                    onClick = { reader.testVoice(preferences.personality) },
-                                    enabled = !readerUiState.isSynthesizing,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("voice_panel_test_btn")
-                                ) {
-                                    if (readerUiState.isSynthesizing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    } else {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (readerUiState.isSynthesizing) "Generando..." else "Probar voz")
-                                }
-                            }
-
-                            if (readerUiState.isSpeaking || readerUiState.isSynthesizing) {
-                                OutlinedButton(
-                                    onClick = { reader.stop() },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("voice_panel_stop_btn")
-                                ) {
-                                    Icon(Icons.Default.Stop, contentDescription = "Detener", modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Detener")
-                                }
-                            }
-                        }
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Vincular voz al personaje elegido", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Cada tutor usa automáticamente su voz asignada.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    Switch(
+                        checked = preferences.syncVoiceWithPersonality,
+                        onCheckedChange = onSetSyncVoice,
+                        modifier = Modifier.testTag("voice_panel_link_switch")
+                    )
                 }
             }
 
             TextButton(
-                onClick = {
-                    reader?.stop()
-                    onDismiss()
-                },
+                onClick = onDismiss,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
