@@ -1670,7 +1670,11 @@ private fun SessionCompletedSummaryView(
                     scarf = mascot.equippedScarf,
                     happinessLevel = mascot.happinessLevel,
                     hungerLevel = mascot.hungerLevel,
-                    mood = if (gradeValue >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.SAD_GENTLE,
+                    mood = when {
+                        gradeValue >= 7.0f -> PenguinReactionMood.CELEBRATING
+                        gradeValue >= 1.0f -> PenguinReactionMood.CRYING
+                        else -> PenguinReactionMood.SAD_GENTLE
+                    },
                     reactionNonce = mascot.reactionNonce + 1L,
                     animationsEnabled = mascot.animationsEnabled,
                     size = 90.dp,

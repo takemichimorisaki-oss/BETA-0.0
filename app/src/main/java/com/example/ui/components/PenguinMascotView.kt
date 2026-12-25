@@ -1,6 +1,8 @@
 package com.example.ui.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -16,12 +18,14 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -66,6 +70,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,11 +87,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -95,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.model.CountryTheme
 import com.example.model.PenguinAccessory
 import com.example.model.PenguinHat
@@ -104,6 +115,7 @@ import com.example.model.PenguinReactionMood
 import com.example.model.PenguinScarf
 import com.example.ui.theme.LocalCountryTheme
 import com.example.ui.theme.LocalSenseiSemanticColors
+import com.example.voice.gemini.GeminiTtsService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -179,8 +191,22 @@ fun PenguinMascotCanvas(
     size: Dp = 88.dp,
     onTap: (() -> Unit)? = null,
     onPet: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useLegacyVectorArt: Boolean = false
 ) {
+    if (!useLegacyVectorArt) {
+        PenguinSpriteMascotView(
+            mood = mood,
+            reactionNonce = reactionNonce,
+            animationsEnabled = animationsEnabled,
+            size = size,
+            onTap = onTap,
+            onPet = onPet,
+            modifier = modifier
+        )
+        return
+    }
+
     val semantics = LocalSenseiSemanticColors.current
     val country = LocalCountryTheme.current
     val ringColor = MaterialTheme.colorScheme.primary
@@ -200,10 +226,13 @@ fun PenguinMascotCanvas(
         PenguinReactionMood.CLAPPING,
         PenguinReactionMood.JUMPING -> semantics.success
         PenguinReactionMood.ENCOURAGING, PenguinReactionMood.WAKING_UP -> semantics.gold
-        PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.SAD_GENTLE -> MaterialTheme.colorScheme.tertiary
+        PenguinReactionMood.STUDY_REMINDER,
+        PenguinReactionMood.SAD_GENTLE,
+        PenguinReactionMood.CRYING -> MaterialTheme.colorScheme.tertiary
         PenguinReactionMood.TAPPED,
         PenguinReactionMood.HAPPY_PETTED,
-        PenguinReactionMood.GREETING -> semantics.sakuraAccent
+        PenguinReactionMood.GREETING,
+        PenguinReactionMood.TALKING -> semantics.sakuraAccent
         PenguinReactionMood.FOCUSED -> MaterialTheme.colorScheme.primary
         PenguinReactionMood.YAWNING, PenguinReactionMood.SLEEPING -> MaterialTheme.colorScheme.secondary
         PenguinReactionMood.IDLE, PenguinReactionMood.WALKING, PenguinReactionMood.LOOKING_AT_USER -> ringColor
@@ -370,8 +399,12 @@ fun PenguinMascotCanvas(
             PenguinReactionMood.FOCUSED -> -0.01f
             PenguinReactionMood.SLEEPING,
             PenguinReactionMood.YAWNING,
-            PenguinReactionMood.SAD_GENTLE -> 0.02f
-            PenguinReactionMood.IDLE, PenguinReactionMood.WALKING, PenguinReactionMood.LOOKING_AT_USER -> 0f
+            PenguinReactionMood.SAD_GENTLE,
+            PenguinReactionMood.CRYING -> 0.02f
+            PenguinReactionMood.IDLE,
+            PenguinReactionMood.WALKING,
+            PenguinReactionMood.LOOKING_AT_USER,
+            PenguinReactionMood.TALKING -> 0f
         }
         val targetScale = when (effectiveMood) {
             PenguinReactionMood.CELEBRATING,
@@ -1264,7 +1297,10 @@ fun PenguinCompanionReactionBanner(
             PenguinReactionMood.HAPPY_PETTED, PenguinReactionMood.TAPPED -> semantics.sakuraAccent
             PenguinReactionMood.ENCOURAGING -> semantics.gold
             PenguinReactionMood.FOCUSED -> MaterialTheme.colorScheme.primary
-            PenguinReactionMood.STUDY_REMINDER, PenguinReactionMood.SAD_GENTLE -> MaterialTheme.colorScheme.tertiary
+            PenguinReactionMood.STUDY_REMINDER,
+            PenguinReactionMood.SAD_GENTLE,
+            PenguinReactionMood.CRYING -> MaterialTheme.colorScheme.tertiary
+            PenguinReactionMood.TALKING -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.primary
         }
         Card(
@@ -2063,3 +2099,468 @@ private fun WardrobeItemCard(
         }
     }
 }
+
+private const val PENGUIN_IDLE_SLEEP_TIMEOUT_MS = 120_000L
+private const val PENGUIN_STAND_UP_INTERVAL_MS = 14_000L
+private const val PENGUIN_STAND_UP_DURATION_MS = 3_600L
+
+private enum class PenguinSpritePose(
+    @DrawableRes val drawableRes: Int,
+    val description: String,
+    val autoResetMs: Long? = null
+) {
+    SENTADO(R.drawable.pinguino_sentado, "Pingüinito sentado en reposo"),
+    DE_PIE(R.drawable.pinguino_de_pie, "Pingüinito de pie"),
+    HABLANDO(R.drawable.pinguino_hablando, "Pingüinito hablando"),
+    RIENDO(R.drawable.pinguino_riendo, "Pingüinito riendo", autoResetMs = 2_600L),
+    ACARICIADO(R.drawable.pinguino_acariciado, "Pingüinito acariciado", autoResetMs = 3_000L),
+    COMIENDO(R.drawable.pinguino_comiendo, "Pingüinito comiendo", autoResetMs = 3_500L),
+    TRISTE(R.drawable.pinguino_triste, "Pingüinito triste", autoResetMs = 3_500L),
+    LLORANDO(R.drawable.pinguino_llorando, "Pingüinito llorando", autoResetMs = 4_000L),
+    CELEBRANDO(R.drawable.pinguino_celebrando, "Pingüinito celebrando", autoResetMs = 3_800L),
+    DURMIENDO(R.drawable.pinguino_durmiendo, "Pingüinito durmiendo")
+}
+
+private fun moodToSpritePose(mood: PenguinReactionMood): PenguinSpritePose? = when (mood) {
+    PenguinReactionMood.CELEBRATING,
+    PenguinReactionMood.DANCING,
+    PenguinReactionMood.CLAPPING,
+    PenguinReactionMood.JUMPING -> PenguinSpritePose.CELEBRANDO
+    PenguinReactionMood.CRYING -> PenguinSpritePose.LLORANDO
+    PenguinReactionMood.SAD_GENTLE -> PenguinSpritePose.TRISTE
+    PenguinReactionMood.FED -> PenguinSpritePose.COMIENDO
+    PenguinReactionMood.HAPPY_PETTED -> PenguinSpritePose.ACARICIADO
+    PenguinReactionMood.TAPPED,
+    PenguinReactionMood.GREETING,
+    PenguinReactionMood.WAKING_UP -> PenguinSpritePose.RIENDO
+    PenguinReactionMood.TALKING -> PenguinSpritePose.HABLANDO
+    PenguinReactionMood.SLEEPING -> PenguinSpritePose.DURMIENDO
+    PenguinReactionMood.IDLE,
+    PenguinReactionMood.FOCUSED,
+    PenguinReactionMood.ENCOURAGING,
+    PenguinReactionMood.STUDY_REMINDER,
+    PenguinReactionMood.YAWNING,
+    PenguinReactionMood.WALKING,
+    PenguinReactionMood.LOOKING_AT_USER -> null
+}
+
+@Composable
+private fun PenguinSpriteMascotView(
+    mood: PenguinReactionMood,
+    reactionNonce: Long,
+    animationsEnabled: Boolean,
+    size: Dp,
+    onTap: (() -> Unit)?,
+    onPet: (() -> Unit)?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val ttsService = remember(context) { GeminiTtsService.getInstance(context) }
+    val ttsUiState by ttsService.uiState.collectAsState()
+    val globalMascotState = LocalPenguinMascotState.current
+    val isAudioPlaying = ttsUiState.isPlaying || globalMascotState.isAudioSpeaking
+    val scope = rememberCoroutineScope()
+
+    var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var localIdleSleeping by remember { mutableStateOf(false) }
+    var localWokeFromSleep by remember { mutableStateOf(false) }
+    var standingIdle by remember { mutableStateOf(false) }
+    var localOverridePose by remember { mutableStateOf<PenguinSpritePose?>(null) }
+    var localOverrideNonce by remember { mutableLongStateOf(0L) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPetSent by remember { mutableStateOf(false) }
+
+    val dragOffsetX = remember { Animatable(0f) }
+    val dragOffsetY = remember { Animatable(0f) }
+    val actionBounceY = remember { Animatable(0f) }
+    val actionScaleX = remember { Animatable(1f) }
+    val actionScaleY = remember { Animatable(1f) }
+
+    // Clear wake override when upstream mood stops requesting SLEEPING
+    LaunchedEffect(mood) {
+        if (mood != PenguinReactionMood.SLEEPING) {
+            localWokeFromSleep = false
+        }
+    }
+
+    // Trigger transient sprite reactions from ViewModel/screen moods, then return to rest
+    LaunchedEffect(mood, reactionNonce) {
+        val mapped = moodToSpritePose(mood) ?: return@LaunchedEffect
+        if (mapped == PenguinSpritePose.DURMIENDO || mapped == PenguinSpritePose.HABLANDO) return@LaunchedEffect
+        if (reactionNonce == 0L && mood == PenguinReactionMood.IDLE) return@LaunchedEffect
+        lastInteractionMs = System.currentTimeMillis()
+        localIdleSleeping = false
+        standingIdle = false
+        localOverridePose = mapped
+        localOverrideNonce++
+    }
+
+    // Auto-return to resting pose (pinguino_sentado) after each transient action completes
+    LaunchedEffect(localOverridePose, localOverrideNonce, isDragging) {
+        val currentPose = localOverridePose ?: return@LaunchedEffect
+        val resetMs = currentPose.autoResetMs ?: return@LaunchedEffect
+        if (isDragging) return@LaunchedEffect
+        delay(resetMs)
+        if (localOverridePose == currentPose && !isDragging) {
+            localOverridePose = null
+        }
+    }
+
+    // Fall asleep after 2 minutes (120_000 ms) without touch/interaction while no audio plays
+    LaunchedEffect(lastInteractionMs, isAudioPlaying, localOverridePose) {
+        if (isAudioPlaying) {
+            localIdleSleeping = false
+            return@LaunchedEffect
+        }
+        val elapsed = (System.currentTimeMillis() - lastInteractionMs).coerceAtLeast(0L)
+        val remaining = PENGUIN_IDLE_SLEEP_TIMEOUT_MS - elapsed
+        if (remaining > 0L) {
+            delay(remaining)
+        }
+        if (!isAudioPlaying && localOverridePose == null && !isDragging) {
+            localIdleSleeping = true
+            standingIdle = false
+        }
+    }
+
+    val activePose = when {
+        localOverridePose != null -> localOverridePose!!
+        isAudioPlaying || mood == PenguinReactionMood.TALKING -> PenguinSpritePose.HABLANDO
+        (localIdleSleeping || mood == PenguinReactionMood.SLEEPING) && !localWokeFromSleep -> PenguinSpritePose.DURMIENDO
+        standingIdle -> PenguinSpritePose.DE_PIE
+        else -> PenguinSpritePose.SENTADO
+    }
+
+    // Stand up occasionally while resting (disabled when reducing animations)
+    LaunchedEffect(animationsEnabled, activePose) {
+        if (!animationsEnabled) {
+            standingIdle = false
+            return@LaunchedEffect
+        }
+        if (activePose != PenguinSpritePose.SENTADO && activePose != PenguinSpritePose.DE_PIE) {
+            standingIdle = false
+            return@LaunchedEffect
+        }
+        if (activePose == PenguinSpritePose.SENTADO) {
+            delay(PENGUIN_STAND_UP_INTERVAL_MS)
+            standingIdle = true
+        } else {
+            delay(PENGUIN_STAND_UP_DURATION_MS)
+            standingIdle = false
+        }
+    }
+
+    // One-shot spring bounce / jump when tapping, celebrating, or entering an action
+    LaunchedEffect(activePose, localOverrideNonce, animationsEnabled) {
+        if (!animationsEnabled) {
+            actionBounceY.snapTo(0f)
+            actionScaleX.snapTo(1f)
+            actionScaleY.snapTo(1f)
+            return@LaunchedEffect
+        }
+        when (activePose) {
+            PenguinSpritePose.RIENDO -> {
+                launch {
+                    actionBounceY.animateTo(
+                        -0.18f,
+                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                    )
+                    actionBounceY.animateTo(
+                        0f,
+                        spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessLow)
+                    )
+                }
+                launch {
+                    actionScaleX.animateTo(1.08f, tween(110))
+                    actionScaleX.animateTo(0.96f, tween(100))
+                    actionScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+                launch {
+                    actionScaleY.animateTo(0.92f, tween(90))
+                    actionScaleY.animateTo(1.10f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                    actionScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+            }
+            PenguinSpritePose.CELEBRANDO -> {
+                launch {
+                    repeat(2) {
+                        actionBounceY.animateTo(
+                            -0.24f,
+                            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                        )
+                        actionBounceY.animateTo(
+                            0f,
+                            spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                }
+                launch {
+                    actionScaleX.animateTo(1.06f, tween(140))
+                    actionScaleX.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+                launch {
+                    actionScaleY.animateTo(1.12f, tween(140))
+                    actionScaleY.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                }
+            }
+            else -> {
+                actionBounceY.animateTo(0f, tween(180))
+                actionScaleX.animateTo(1f, tween(180))
+                actionScaleY.animateTo(1f, tween(180))
+            }
+        }
+    }
+
+    // Subtle continuous pose motion (strictly disabled when animationsEnabled == false)
+    val motionPhase: Float
+    val chewPhase: Float
+    val tremblePhase: Float
+
+    if (animationsEnabled) {
+        val infinite = rememberInfiniteTransition(label = "penguin_sprite_motion")
+        val phaseAnim by infinite.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(
+                    durationMillis = when (activePose) {
+                        PenguinSpritePose.HABLANDO -> 420
+                        PenguinSpritePose.ACARICIADO -> 680
+                        PenguinSpritePose.RIENDO -> 360
+                        PenguinSpritePose.CELEBRANDO -> 460
+                        PenguinSpritePose.DURMIENDO -> 2_600
+                        PenguinSpritePose.TRISTE -> 2_200
+                        PenguinSpritePose.LLORANDO -> 1_400
+                        PenguinSpritePose.COMIENDO -> 520
+                        PenguinSpritePose.DE_PIE -> 1_750
+                        PenguinSpritePose.SENTADO -> 1_900
+                    },
+                    easing = FastOutSlowInEasing
+                ),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sprite_phase"
+        )
+        val chewAnim by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sprite_chew"
+        )
+        val trembleAnim by infinite.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 120, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "sprite_tremble"
+        )
+        motionPhase = phaseAnim
+        chewPhase = chewAnim
+        tremblePhase = trembleAnim
+    } else {
+        motionPhase = 0f
+        chewPhase = 0f
+        tremblePhase = 0f
+    }
+
+    val motionScaleX: Float
+    val motionScaleY: Float
+    val motionRotationZ: Float
+    val motionTranslateXFraction: Float
+    val motionTranslateYFraction: Float
+
+    if (!animationsEnabled) {
+        motionScaleX = 1f
+        motionScaleY = 1f
+        motionRotationZ = 0f
+        motionTranslateXFraction = 0f
+        motionTranslateYFraction = 0f
+    } else {
+        when (activePose) {
+            PenguinSpritePose.SENTADO -> {
+                motionScaleX = 1f - motionPhase * 0.014f
+                motionScaleY = 1f + motionPhase * 0.028f
+                motionRotationZ = motionPhase * 2.4f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = -kotlin.math.abs(motionPhase) * 0.012f
+            }
+            PenguinSpritePose.DE_PIE -> {
+                motionScaleX = 1f - motionPhase * 0.010f
+                motionScaleY = 1f + motionPhase * 0.024f
+                motionRotationZ = motionPhase * 1.4f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = -0.022f - motionPhase * 0.010f
+            }
+            PenguinSpritePose.HABLANDO -> {
+                motionScaleX = 1f - motionPhase * 0.018f
+                motionScaleY = 1f + motionPhase * 0.042f
+                motionRotationZ = motionPhase * 1.8f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = -kotlin.math.abs(motionPhase) * 0.025f
+            }
+            PenguinSpritePose.RIENDO -> {
+                motionScaleX = 1f - motionPhase * 0.020f
+                motionScaleY = 1f + motionPhase * 0.032f
+                motionRotationZ = motionPhase * 3.0f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = -kotlin.math.abs(motionPhase) * 0.03f
+            }
+            PenguinSpritePose.ACARICIADO -> {
+                motionScaleX = 1f + motionPhase * 0.024f
+                motionScaleY = 1f + kotlin.math.abs(motionPhase) * 0.028f
+                motionRotationZ = motionPhase * 4.8f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = -kotlin.math.abs(motionPhase) * 0.015f
+            }
+            PenguinSpritePose.COMIENDO -> {
+                motionScaleX = 1f + (chewPhase - 0.5f) * 0.055f
+                motionScaleY = 1f - (chewPhase - 0.5f) * 0.070f
+                motionRotationZ = motionPhase * 1.6f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = chewPhase * 0.022f
+            }
+            PenguinSpritePose.TRISTE -> {
+                motionScaleX = 1f + motionPhase * 0.008f
+                motionScaleY = 1f - motionPhase * 0.016f
+                motionRotationZ = -3.2f + motionPhase * 0.8f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = 0.022f
+            }
+            PenguinSpritePose.LLORANDO -> {
+                motionScaleX = 1f - motionPhase * 0.010f
+                motionScaleY = 1f + motionPhase * 0.016f
+                motionRotationZ = -2.0f + tremblePhase * 0.9f
+                motionTranslateXFraction = tremblePhase * 0.022f
+                motionTranslateYFraction = 0.020f
+            }
+            PenguinSpritePose.CELEBRANDO -> {
+                motionScaleX = 1f - motionPhase * 0.022f
+                motionScaleY = 1f + motionPhase * 0.040f
+                motionRotationZ = motionPhase * 3.8f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = -kotlin.math.abs(motionPhase) * 0.055f
+            }
+            PenguinSpritePose.DURMIENDO -> {
+                motionScaleX = 1f - motionPhase * 0.016f
+                motionScaleY = 1f + motionPhase * 0.030f
+                motionRotationZ = 0f
+                motionTranslateXFraction = 0f
+                motionTranslateYFraction = 0.025f
+            }
+        }
+    }
+
+    val interactiveMod = if (onTap != null || onPet != null) {
+        modifier
+            .size(size)
+            .pointerInput(onTap, onPet) {
+                detectTapGestures(
+                    onTap = {
+                        val wasSleeping = localIdleSleeping || mood == PenguinReactionMood.SLEEPING
+                        lastInteractionMs = System.currentTimeMillis()
+                        localIdleSleeping = false
+                        if (wasSleeping) localWokeFromSleep = true
+                        standingIdle = false
+                        localOverridePose = PenguinSpritePose.RIENDO
+                        localOverrideNonce++
+                        onTap?.invoke()
+                    },
+                    onLongPress = {
+                        lastInteractionMs = System.currentTimeMillis()
+                        localIdleSleeping = false
+                        localWokeFromSleep = true
+                        standingIdle = false
+                        localOverridePose = PenguinSpritePose.ACARICIADO
+                        localOverrideNonce++
+                        onPet?.invoke()
+                    }
+                )
+            }
+            .pointerInput(onPet) {
+                if (onPet != null) {
+                    detectDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            dragPetSent = false
+                            lastInteractionMs = System.currentTimeMillis()
+                            localIdleSleeping = false
+                            localWokeFromSleep = true
+                            standingIdle = false
+                            localOverridePose = PenguinSpritePose.ACARICIADO
+                            localOverrideNonce++
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            lastInteractionMs = System.currentTimeMillis()
+                            if (animationsEnabled) {
+                                scope.launch {
+                                    val limit = this@pointerInput.size.width * 0.14f
+                                    dragOffsetX.snapTo((dragOffsetX.value + dragAmount.x * 0.35f).coerceIn(-limit, limit))
+                                    dragOffsetY.snapTo((dragOffsetY.value + dragAmount.y * 0.35f).coerceIn(-limit, limit))
+                                }
+                            }
+                            if (!dragPetSent) {
+                                dragPetSent = true
+                                onPet()
+                            }
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            localOverrideNonce++
+                            scope.launch {
+                                launch { dragOffsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                launch { dragOffsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                            }
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            localOverrideNonce++
+                            scope.launch {
+                                launch { dragOffsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                launch { dragOffsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                            }
+                        }
+                    )
+                }
+            }
+            .semantics { contentDescription = "Mascota interactiva Pingüinito. Toca para reír o despertar, desliza para acariciar" }
+    } else {
+        modifier.size(size)
+    }
+
+    Box(
+        modifier = interactiveMod,
+        contentAlignment = Alignment.Center
+    ) {
+        Crossfade(
+            targetState = activePose,
+            animationSpec = tween(
+                durationMillis = if (animationsEnabled) 260 else 0,
+                easing = FastOutSlowInEasing
+            ),
+            label = "penguin_sprite_crossfade"
+        ) { pose ->
+            Image(
+                painter = painterResource(id = pose.drawableRes),
+                contentDescription = pose.description,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0.5f, 0.88f)
+                        scaleX = actionScaleX.value * motionScaleX
+                        scaleY = actionScaleY.value * motionScaleY
+                        rotationZ = motionRotationZ
+                        translationX = dragOffsetX.value + (motionTranslateXFraction * this.size.width)
+                        translationY = dragOffsetY.value + ((actionBounceY.value + motionTranslateYFraction) * this.size.height)
+                    }
+            )
+        }
+    }
+}
+

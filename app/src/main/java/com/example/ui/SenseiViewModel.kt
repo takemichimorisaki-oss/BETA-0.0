@@ -237,6 +237,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val _lastPenguinRewardNotice = MutableStateFlow<String?>(null)
     private val _penguinReaction = MutableStateFlow(PenguinTransientReaction())
     private val _wokenUpThisSession = MutableStateFlow(false)
+    private val _isLiveOralSpeaking = MutableStateFlow(false)
     private var liveOralAttemptId: String = UUID.randomUUID().toString()
     private var marcoWaterJokeUsedInChat: Boolean = false
     private var lastPenguinPhrase: String? = null
@@ -294,6 +295,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             reactionNonce = reaction.nonce,
             lastRewardNotice = notice
         )
+    }.combine(_isLiveOralSpeaking) { mascot, oralSpeaking ->
+        mascot.copy(isAudioSpeaking = oralSpeaking)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, PenguinMascotState())
 
     val liveOralState: StateFlow<LiveOralExamUiState> = liveOral.uiState
@@ -487,6 +490,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         // Nunca reproducir sonidos de la mascota mientras habla el tutor en el Examen Oral en vivo
         viewModelScope.launch {
             liveOral.uiState.collect { oral ->
+                _isLiveOralSpeaking.value = oral.isModelSpeaking
                 if (oral.isModelSpeaking) {
                     penguinSound.stop()
                 }
@@ -2015,7 +2019,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     }
                 }
                 triggerPenguinReaction(
-                    mood = if (milestoneHit != null || gradeOutOf10 >= 7.0f) PenguinReactionMood.CELEBRATING else PenguinReactionMood.ENCOURAGING,
+                    mood = when {
+                        milestoneHit != null || gradeOutOf10 >= 7.0f -> PenguinReactionMood.CELEBRATING
+                        gradeOutOf10 >= 1.0f -> PenguinReactionMood.CRYING
+                        else -> PenguinReactionMood.SAD_GENTLE
+                    },
                     message = when {
                         milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
                         gradeOutOf10 >= 7.0f ->
@@ -2965,12 +2973,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 }
             }
             triggerPenguinReaction(
-                mood = if (milestoneHit != null || gradeOutOf10 >= 7.0f) {
-                    PenguinReactionMood.CELEBRATING
-                } else if (st.mode == StudyMode.SMART_REVIEW && gradeOutOf10 < 5.0f) {
-                    PenguinReactionMood.SAD_GENTLE
-                } else {
-                    PenguinReactionMood.ENCOURAGING
+                mood = when {
+                    milestoneHit != null || gradeOutOf10 >= 7.0f -> PenguinReactionMood.CELEBRATING
+                    gradeOutOf10 >= 1.0f -> PenguinReactionMood.CRYING
+                    else -> PenguinReactionMood.SAD_GENTLE
                 },
                 message = when {
                     milestoneHit != null -> PenguinPhraseBank.streakMilestonePhrase(milestoneHit)
@@ -3438,7 +3444,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         PenguinReactionMood.IDLE,
         PenguinReactionMood.FOCUSED,
         PenguinReactionMood.WALKING,
-        PenguinReactionMood.LOOKING_AT_USER -> null
+        PenguinReactionMood.LOOKING_AT_USER,
+        PenguinReactionMood.TALKING -> null
         PenguinReactionMood.GREETING,
         PenguinReactionMood.TAPPED,
         PenguinReactionMood.ENCOURAGING,
@@ -3452,7 +3459,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         PenguinReactionMood.YAWNING,
         PenguinReactionMood.SLEEPING -> PenguinSoundEffect.SLEEP
         PenguinReactionMood.WAKING_UP -> PenguinSoundEffect.WAKE_UP
-        PenguinReactionMood.SAD_GENTLE -> PenguinSoundEffect.SAD_GENTLE
+        PenguinReactionMood.SAD_GENTLE,
+        PenguinReactionMood.CRYING -> PenguinSoundEffect.SAD_GENTLE
     }
 
     private fun triggerPenguinReaction(
@@ -3633,7 +3641,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
         val line = pickNonRepeatingPhrase(lines)
         triggerPenguinReaction(
-            mood = PenguinReactionMood.JUMPING,
+            mood = PenguinReactionMood.TAPPED,
             message = line,
             soundOverride = PenguinSoundEffect.BABY_CALL
         )
@@ -3699,7 +3707,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val happiness = prefs.careForPenguin()
             val basePhrase = pickNonRepeatingPhrase(PenguinPhraseBank.petPhrases)
             triggerPenguinReaction(
-                mood = PenguinReactionMood.TAPPED,
+                mood = PenguinReactionMood.HAPPY_PETTED,
                 message = "$basePhrase Felicidad al $happiness%",
                 soundOverride = PenguinSoundEffect.PET
             )

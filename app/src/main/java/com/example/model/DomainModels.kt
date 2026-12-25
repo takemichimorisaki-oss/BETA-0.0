@@ -685,7 +685,9 @@ enum class PenguinReactionMood {
     CLAPPING,
     WALKING,
     JUMPING,
-    LOOKING_AT_USER
+    LOOKING_AT_USER,
+    TALKING,
+    CRYING
 }
 
 data class PenguinMascotState(
@@ -719,15 +721,18 @@ data class PenguinMascotState(
     val reactionMood: PenguinReactionMood = PenguinReactionMood.IDLE,
     val reactionMessage: String? = null,
     val reactionNonce: Long = 0L,
-    val lastRewardNotice: String? = null
+    val lastRewardNotice: String? = null,
+    val isAudioSpeaking: Boolean = false
 ) {
     val isHungry: Boolean
         get() = hungerLevel < 35
 
     val moodLabel: String
         get() = when {
+            isAudioSpeaking || reactionMood == PenguinReactionMood.TALKING -> "Hablando contigo..."
             reactionMood == PenguinReactionMood.FOCUSED -> "Concentrado contigo en la sesión"
             reactionMood == PenguinReactionMood.HAPPY_PETTED -> "¡Súper feliz con tus mimos!"
+            reactionMood == PenguinReactionMood.CRYING -> "Ánimo, en el próximo intento mejoras"
             reactionMood == PenguinReactionMood.YAWNING -> "Bostezando... ¿repasamos un poco?"
             isSleeping -> "Durmiendo tranquilito (Zzz...)"
             lostStreakDaysNotice > 0 -> "Te extrañó, pero está feliz de verte"
