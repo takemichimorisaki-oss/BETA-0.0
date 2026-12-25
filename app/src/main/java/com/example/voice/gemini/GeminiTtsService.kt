@@ -31,6 +31,9 @@ import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
 import com.google.firebase.ai.type.Voice
 import com.google.firebase.ai.type.generationConfig
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +81,7 @@ data class GeminiTtsUiState(
     val playingFromCache: Boolean = false,
     val activeEventKey: String = "",
     val completedEventKey: String = "",
+    val failedEventKey: String = "",
     val activeVoiceName: String = "",
     val statusText: String = "Listo",
     val noticeMessage: String? = null,
@@ -106,7 +110,8 @@ class GeminiTtsService private constructor(context: Context) {
         private const val MAX_CACHE_BYTES = 48L * 1024L * 1024L
         private const val DEFAULT_PCM_SAMPLE_RATE = 24_000
         private const val REQUEST_TIMEOUT_MS = 30_000L
-        private const val MAX_TEXT_CHARS = 2_400
+        private const val MAX_CHUNK_CHARS = 1_800
+        private const val MAX_TEXT_CHARS = 12_000
 
         private val QUOTA_OR_TRANSIENT_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val QUOTA_PHRASES = listOf(
@@ -186,6 +191,8 @@ class GeminiTtsService private constructor(context: Context) {
 
     private var speakJob: Job? = null
     @Volatile
+    private var activeOwnerId: String? = null
+    @Volatile
     private var activeTrack: AudioTrack? = null
     @Volatile
     private var activePlayer: MediaPlayer? = null
@@ -234,7 +241,8 @@ class GeminiTtsService private constructor(context: Context) {
         personality: AiPersonality,
         eventKey: String = "",
         isGreeting: Boolean = false,
-        ignoreAutoReadFlag: Boolean = true
+        ignoreAutoReadFlag: Boolean = true,
+        ownerId: String = ""
     ) {
         val cleaned = cleanTextForSpeech(text)
         if (cleaned.isEmpty()) return
@@ -255,6 +263,7 @@ class GeminiTtsService private constructor(context: Context) {
         stopHardwarePlayback()
         val runId = activeRunId.incrementAndGet()
         currentRunId = runId
+        activeOwnerId = ownerId.ifEmpty { null }
 
         speakJob = scope.launch {
             previousJob?.cancelAndJoin()
@@ -271,6 +280,7 @@ class GeminiTtsService private constructor(context: Context) {
                     playingFromCache = isCached,
                     activeEventKey = eventKey,
                     completedEventKey = if (it.completedEventKey == eventKey) "" else it.completedEventKey,
+                    failedEventKey = "",
                     activeVoiceName = spec.voiceName,
                     noticeMessage = null,
                     statusText = if (isCached) {
@@ -349,6 +359,7 @@ class GeminiTtsService private constructor(context: Context) {
                                 isGenerating = false,
                                 isPlaying = false,
                                 activeEventKey = "",
+                                failedEventKey = eventKey,
                                 statusText = "Error de voz",
                                 noticeMessage = fallbackErr.message ?: notice
                             )
@@ -370,6 +381,7 @@ class GeminiTtsService private constructor(context: Context) {
 
     fun stop() {
         currentRunId = activeRunId.incrementAndGet()
+        activeOwnerId = null
         speakJob?.cancel()
         speakJob = null
         stopHardwarePlayback()
@@ -380,6 +392,12 @@ class GeminiTtsService private constructor(context: Context) {
                 activeEventKey = "",
                 statusText = if (it.usingAndroidFallback) "Detenido (Android TTS)" else "Detenido"
             )
+        }
+    }
+
+    fun stopIfOwner(ownerId: String) {
+        if (ownerId.isEmpty() || activeOwnerId == ownerId) {
+            stop()
         }
     }
 
@@ -448,25 +466,107 @@ class GeminiTtsService private constructor(context: Context) {
         withContext(Dispatchers.IO) {
             ensureFirebaseReady()
             val model = getOrCreateModel(spec.voiceName)
-            val prompt = "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$text"
-            val response = model.generateContent(prompt)
+            val chunks = splitIntoTtsChunks(text, MAX_CHUNK_CHARS)
+            if (chunks.isEmpty()) {
+                throw IllegalStateException("No hay texto para sintetizar.")
+            }
 
-            val audioParts = response.inlineDataParts.filter { part ->
-                part.mimeType.startsWith("audio/", ignoreCase = true) || part.inlineData.isNotEmpty()
+            if (chunks.size == 1) {
+                return@withContext synthesizeSingleChunk(model, chunks.first())
             }
-            if (audioParts.isEmpty()) {
-                throw IllegalStateException("Gemini TTS no devolvió datos de audio.")
+
+            // Textos largos (ej. explicaciones completas de Dar la clase): sintetiza en orden y une PCM/WAV
+            val mergedPcm = ByteArrayOutputStream()
+            var detectedRate = DEFAULT_PCM_SAMPLE_RATE
+            for ((idx, chunk) in chunks.withIndex()) {
+                coroutineContext.ensureActive()
+                _uiState.update {
+                    it.copy(statusText = "Generando voz Gemini (${spec.voiceName} • parte ${idx + 1}/${chunks.size})...")
+                }
+                val partAudio = synthesizeSingleChunk(model, chunk)
+                val lowerMime = partAudio.mimeType.lowercase(Locale.ROOT)
+                val isRiff = partAudio.bytes.size >= 44 &&
+                    partAudio.bytes[0] == 'R'.code.toByte() &&
+                    partAudio.bytes[1] == 'I'.code.toByte() &&
+                    partAudio.bytes[2] == 'F'.code.toByte() &&
+                    partAudio.bytes[3] == 'F'.code.toByte()
+                if (isRiff) {
+                    if (idx == 0) {
+                        detectedRate = ByteBuffer.wrap(partAudio.bytes, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                            .takeIf { it in 8_000..48_000 } ?: DEFAULT_PCM_SAMPLE_RATE
+                    }
+                    val offset = findWavDataOffset(partAudio.bytes)
+                    if (offset < partAudio.bytes.size) {
+                        mergedPcm.write(partAudio.bytes, offset, partAudio.bytes.size - offset)
+                    }
+                } else {
+                    if (idx == 0) {
+                        detectedRate = extractSampleRate(lowerMime)
+                    }
+                    mergedPcm.write(partAudio.bytes)
+                }
             }
-            val firstMime = audioParts.first().mimeType.ifBlank { "audio/L16;codec=pcm;rate=$DEFAULT_PCM_SAMPLE_RATE" }
-            if (audioParts.size == 1) {
-                return@withContext RawGeminiAudio(audioParts.first().inlineData, firstMime)
-            }
-            val out = ByteArrayOutputStream()
-            for (part in audioParts) {
-                out.write(part.inlineData)
-            }
-            RawGeminiAudio(out.toByteArray(), firstMime)
+            RawGeminiAudio(mergedPcm.toByteArray(), "audio/L16;codec=pcm;rate=$detectedRate")
         }
+
+    private suspend fun synthesizeSingleChunk(model: GenerativeModel, text: String): RawGeminiAudio {
+        val prompt = "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$text"
+        val response = model.generateContent(prompt)
+
+        val audioParts = response.inlineDataParts.filter { part ->
+            part.mimeType.startsWith("audio/", ignoreCase = true) || part.inlineData.isNotEmpty()
+        }
+        if (audioParts.isEmpty()) {
+            throw IllegalStateException("Gemini TTS no devolvió datos de audio.")
+        }
+        val firstMime = audioParts.first().mimeType.ifBlank { "audio/L16;codec=pcm;rate=$DEFAULT_PCM_SAMPLE_RATE" }
+        if (audioParts.size == 1) {
+            return RawGeminiAudio(audioParts.first().inlineData, firstMime)
+        }
+        val out = ByteArrayOutputStream()
+        for (part in audioParts) {
+            out.write(part.inlineData)
+        }
+        return RawGeminiAudio(out.toByteArray(), firstMime)
+    }
+
+    private fun splitIntoTtsChunks(text: String, maxChars: Int): List<String> {
+        if (text.length <= maxChars) return listOf(text)
+        val sentences = text.split(Regex("(?<=[.!?])\\s+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        for (s in sentences) {
+            if (s.length > maxChars) {
+                if (current.isNotEmpty()) {
+                    result.add(current.toString().trim())
+                    current.setLength(0)
+                }
+                var start = 0
+                while (start < s.length) {
+                    val end = minOf(start + maxChars, s.length)
+                    val cut = if (end < s.length) {
+                        val lastSpace = s.lastIndexOf(' ', end)
+                        if (lastSpace > start + maxChars / 2) lastSpace else end
+                    } else {
+                        end
+                    }
+                    result.add(s.substring(start, cut).trim())
+                    start = cut
+                }
+            } else {
+                if (current.isNotEmpty() && current.length + 1 + s.length > maxChars) {
+                    result.add(current.toString().trim())
+                    current.setLength(0)
+                }
+                if (current.isNotEmpty()) current.append(' ')
+                current.append(s)
+            }
+        }
+        if (current.isNotEmpty()) result.add(current.toString().trim())
+        return result.filter { it.isNotEmpty() }
+    }
 
     private fun persistAudioToCache(targetFile: File, rawBytes: ByteArray, mimeType: String): File {
         if (rawBytes.isEmpty()) {
@@ -872,5 +972,17 @@ class GeminiTtsService private constructor(context: Context) {
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(MAX_TEXT_CHARS)
+    }
+}
+
+/** Detiene automáticamente el audio de Gemini TTS / Android TTS al salir de la pantalla. */
+@Composable
+fun StopGeminiTtsOnDispose(ownerId: String = "") {
+    val context = LocalContext.current
+    DisposableEffect(ownerId) {
+        val service = GeminiTtsService.getInstance(context)
+        onDispose {
+            if (ownerId.isEmpty()) service.stop() else service.stopIfOwner(ownerId)
+        }
     }
 }

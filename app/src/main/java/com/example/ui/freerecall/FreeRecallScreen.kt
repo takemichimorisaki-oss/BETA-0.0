@@ -84,11 +84,13 @@ import com.example.ui.components.ConnectivityStatusPill
 import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.PenguinFishPill
 import com.example.ui.components.PenguinMascotCanvas
+import androidx.compose.ui.platform.LocalContext
 import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.ui.theme.PlusJakartaFontFamily
+import com.example.voice.gemini.GeminiTtsBar
+import com.example.voice.gemini.GeminiTtsService
+import com.example.voice.gemini.StopGeminiTtsOnDispose
 import com.example.voice.supertonic.LocalSupertonicReader
-import com.example.voice.supertonic.StopSupertonicOnDispose
-import com.example.voice.supertonic.SupertonicReaderBar
 
 @Composable
 fun FreeRecallHost(
@@ -174,7 +176,9 @@ fun FreeRecallScreen(
     onExit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    StopSupertonicOnDispose(ownerId = "free_recall")
+    val supertonicReader = LocalSupertonicReader.current
+    LaunchedEffect(Unit) { supertonicReader?.stop() }
+    StopGeminiTtsOnDispose(ownerId = "free_recall")
 
     BackHandler {
         when (state.phase) {
@@ -924,7 +928,9 @@ private fun ResultsPhaseView(
     modifier: Modifier = Modifier
 ) {
     val result = state.comparisonResult ?: return
-    val supertonicReader = LocalSupertonicReader.current
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val semantics = LocalSenseiSemanticColors.current
     val isPassing = result.gradeOutOf10 >= 7
     var showOriginalText by remember { mutableStateOf(false) }
@@ -955,12 +961,18 @@ private fun ResultsPhaseView(
             }
         }
     }
+    val resultsEventKey = "fr_results_${result.documentTitle}_${result.gradeOutOf10}_${result.summaryFeedback.hashCode()}"
 
-    LaunchedEffect(result.documentTitle, result.gradeOutOf10, result.summaryFeedback) {
-        supertonicReader?.maybeAutoRead(
+    LaunchedEffect(resultsEventKey, readableSummary, geminiTtsUi.autoReadEnabled) {
+        if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+        val cur = geminiTts.uiState.value
+        if (cur.activeEventKey == resultsEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+        if (cur.completedEventKey == resultsEventKey) return@LaunchedEffect
+        geminiTts.speak(
             text = readableSummary,
             personality = state.personality,
-            eventKey = "fr_results_${result.documentTitle}_${result.gradeOutOf10}_${result.summaryFeedback.hashCode()}",
+            eventKey = resultsEventKey,
+            ignoreAutoReadFlag = false,
             ownerId = "free_recall"
         )
     }
@@ -971,9 +983,12 @@ private fun ResultsPhaseView(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            SupertonicReaderBar(
+            GeminiTtsBar(
+                service = geminiTts,
                 personality = state.personality,
-                currentReadableText = readableSummary
+                currentText = readableSummary,
+                currentEventKey = resultsEventKey,
+                ownerId = "free_recall"
             )
         }
         item {
@@ -1253,7 +1268,9 @@ private fun FollowUpQuestionsPhaseView(
     modifier: Modifier = Modifier
 ) {
     val result = state.comparisonResult ?: return
-    val supertonicReader = LocalSupertonicReader.current
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val total = result.questionsToAsk.size
     val question = state.activeFollowUpQuestion ?: return
     val semantics = LocalSenseiSemanticColors.current
@@ -1275,16 +1292,21 @@ private fun FollowUpQuestionsPhaseView(
         }
     }
 
-    LaunchedEffect(activeFollowUpEventKey, activeFollowUpReadableText) {
+    LaunchedEffect(activeFollowUpEventKey, activeFollowUpReadableText, geminiTtsUi.autoReadEnabled) {
         if (activeFollowUpReadableText.isNotBlank() && activeFollowUpEventKey.isNotEmpty()) {
-            supertonicReader?.maybeAutoRead(
+            if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+            val cur = geminiTts.uiState.value
+            if (cur.activeEventKey == activeFollowUpEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+            if (cur.completedEventKey == activeFollowUpEventKey) return@LaunchedEffect
+            geminiTts.speak(
                 text = activeFollowUpReadableText,
                 personality = state.personality,
                 eventKey = activeFollowUpEventKey,
+                ignoreAutoReadFlag = false,
                 ownerId = "free_recall"
             )
         } else {
-            supertonicReader?.stop()
+            geminiTts.stopIfOwner("free_recall")
         }
     }
 
@@ -1294,9 +1316,12 @@ private fun FollowUpQuestionsPhaseView(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            SupertonicReaderBar(
+            GeminiTtsBar(
+                service = geminiTts,
                 personality = state.personality,
-                currentReadableText = activeFollowUpReadableText
+                currentText = activeFollowUpReadableText,
+                currentEventKey = activeFollowUpEventKey,
+                ownerId = "free_recall"
             )
         }
         item {
@@ -1466,7 +1491,9 @@ private fun CompletedPhaseView(
     modifier: Modifier = Modifier
 ) {
     val result = state.comparisonResult ?: return
-    val supertonicReader = LocalSupertonicReader.current
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val semantics = LocalSenseiSemanticColors.current
     val mascot = LocalPenguinMascotState.current
     val isPassing = result.gradeOutOf10 >= 7
@@ -1481,12 +1508,18 @@ private fun CompletedPhaseView(
             }
         }
     }
+    val completedEventKey = "fr_done_${result.gradeOutOf10}_${followUpCorrect}_${state.followUpResults.size}"
 
-    LaunchedEffect(result.gradeOutOf10, followUpCorrect, state.followUpResults.size) {
-        supertonicReader?.maybeAutoRead(
+    LaunchedEffect(completedEventKey, completedReadableText, geminiTtsUi.autoReadEnabled) {
+        if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+        val cur = geminiTts.uiState.value
+        if (cur.activeEventKey == completedEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+        if (cur.completedEventKey == completedEventKey) return@LaunchedEffect
+        geminiTts.speak(
             text = completedReadableText,
             personality = state.personality,
-            eventKey = "fr_done_${result.gradeOutOf10}_${followUpCorrect}_${state.followUpResults.size}",
+            eventKey = completedEventKey,
+            ignoreAutoReadFlag = false,
             ownerId = "free_recall"
         )
     }
@@ -1498,9 +1531,12 @@ private fun CompletedPhaseView(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            SupertonicReaderBar(
+            GeminiTtsBar(
+                service = geminiTts,
                 personality = state.personality,
-                currentReadableText = completedReadableText
+                currentText = completedReadableText,
+                currentEventKey = completedEventKey,
+                ownerId = "free_recall"
             )
         }
         item {

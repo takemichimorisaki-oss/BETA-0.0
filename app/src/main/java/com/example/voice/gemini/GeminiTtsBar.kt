@@ -44,6 +44,8 @@ fun GeminiTtsBar(
     currentText: String?,
     currentEventKey: String,
     isCurrentGreeting: Boolean = false,
+    ownerId: String = "",
+    switchLabel: String = "Leer correcciones automáticamente",
     modifier: Modifier = Modifier
 ) {
     val ui = service.uiState.collectAsStateWithLifecycle().value
@@ -116,11 +118,24 @@ fun GeminiTtsBar(
                     )
                 }
 
-                Switch(
-                    checked = ui.autoReadEnabled,
-                    onCheckedChange = { service.setAutoReadEnabled(it) },
-                    modifier = Modifier.testTag("gemini_tts_auto_read_switch")
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = switchLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(104.dp)
+                    )
+                    Switch(
+                        checked = ui.autoReadEnabled,
+                        onCheckedChange = { service.setAutoReadEnabled(it) },
+                        modifier = Modifier.testTag("gemini_tts_auto_read_switch")
+                    )
+                }
             }
 
             Row(
@@ -139,7 +154,8 @@ fun GeminiTtsBar(
                                 personality = personality,
                                 eventKey = currentEventKey,
                                 isGreeting = isCurrentGreeting,
-                                ignoreAutoReadFlag = true
+                                ignoreAutoReadFlag = true,
+                                ownerId = ownerId
                             )
                         }
                     },

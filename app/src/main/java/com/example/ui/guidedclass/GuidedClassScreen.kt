@@ -118,9 +118,10 @@ import com.example.ui.components.PenguinMascotCanvas
 import com.example.ui.components.SeigaihaWaveDivider
 import com.example.ui.components.ToriiGateMotifIcon
 import com.example.ui.theme.LocalSenseiSemanticColors
+import com.example.voice.gemini.GeminiTtsBar
+import com.example.voice.gemini.GeminiTtsService
+import com.example.voice.gemini.StopGeminiTtsOnDispose
 import com.example.voice.supertonic.LocalSupertonicReader
-import com.example.voice.supertonic.StopSupertonicOnDispose
-import com.example.voice.supertonic.SupertonicReaderBar
 
 private enum class PortraitLecturePane {
     CHALKBOARD,
@@ -147,10 +148,12 @@ fun GuidedClassHost(
     val topics by vm.availableTopics.collectAsStateWithLifecycle()
     val isOnline by vm.isOnline.collectAsStateWithLifecycle()
     val supertonicReader = LocalSupertonicReader.current
-    StopSupertonicOnDispose(ownerId = "guided_class")
+    val geminiTts = remember(context) { GeminiTtsService.getInstance(context) }
+    LaunchedEffect(Unit) { supertonicReader?.stop() }
+    StopGeminiTtsOnDispose(ownerId = "guided_class")
     LaunchedEffect(voiceState.isListening) {
         if (voiceState.isListening) {
-            supertonicReader?.stop()
+            geminiTts.stopIfOwner("guided_class")
         }
     }
 
@@ -1262,11 +1265,12 @@ private fun GuidedClassLectureView(
     val doneQSet = uiState.completedCheckpointsByStep[step.index].orEmpty()
     val hasMoreCheckpoints = checkpoints.indices.any { it != activeQIdx && it !in doneQSet }
 
-    val supertonicReader = LocalSupertonicReader.current
-    val supertonicUi = supertonicReader?.uiState?.collectAsStateWithLifecycle()?.value
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val effectiveTutorSpeaking = isTutorSpeaking ||
-        supertonicUi?.isSpeaking == true ||
-        supertonicUi?.isSynthesizing == true
+        geminiTtsUi.isPlaying ||
+        geminiTtsUi.isGenerating
 
     val fullStepExplanation = remember(step.index, step.toshiroExplanation, uiState.openingIntroMessage) {
         if (stepIndex == 0 && uiState.openingIntroMessage.isNotBlank()) {
@@ -1336,23 +1340,31 @@ private fun GuidedClassLectureView(
         voiceMuted ||
         (isPaused && uiState.interactionMode == ClassInteractionMode.NONE)
 
-    LaunchedEffect(lectureEventKey, lectureReadableText, shouldPauseAudioForState) {
+    LaunchedEffect(lectureEventKey, lectureReadableText, shouldPauseAudioForState, geminiTtsUi.autoReadEnabled) {
         if (shouldPauseAudioForState) {
-            supertonicReader?.stop()
+            geminiTts.stopIfOwner("guided_class")
         } else if (lectureEventKey.isNotEmpty() && lectureReadableText.isNotBlank()) {
-            supertonicReader?.maybeAutoRead(
+            if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+            val cur = geminiTts.uiState.value
+            if (cur.activeEventKey == lectureEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+            if (cur.completedEventKey == lectureEventKey) return@LaunchedEffect
+            geminiTts.speak(
                 text = lectureReadableText,
                 personality = activeTutor,
                 eventKey = lectureEventKey,
+                isGreeting = stepIndex == 0 && uiState.interactionMode == ClassInteractionMode.NONE,
+                ignoreAutoReadFlag = false,
                 ownerId = "guided_class"
             )
         }
     }
 
-    // Avanza a la pregunta SOLO cuando Supertonic termina de leer TODA la explicación sin errores.
+    // Avanza a la pregunta SOLO cuando Gemini TTS (o su respaldo Android) termina de leer TODA la explicación.
     LaunchedEffect(
-        supertonicUi?.completedEventKey,
-        supertonicUi?.errorMessage,
+        geminiTtsUi.completedEventKey,
+        geminiTtsUi.failedEventKey,
+        geminiTtsUi.isGenerating,
+        geminiTtsUi.isPlaying,
         explanationEventKey,
         uiState.interactionMode,
         pendingCheckpointIdx,
@@ -1363,8 +1375,10 @@ private fun GuidedClassLectureView(
             !voiceMuted &&
             !isPaused &&
             pendingCheckpointIdx != null &&
-            supertonicUi?.completedEventKey == explanationEventKey &&
-            supertonicUi.errorMessage == null
+            !geminiTtsUi.isGenerating &&
+            !geminiTtsUi.isPlaying &&
+            geminiTtsUi.completedEventKey == explanationEventKey &&
+            geminiTtsUi.failedEventKey != explanationEventKey
         ) {
             onOpenCheckpointQuestion()
         }
@@ -1581,9 +1595,13 @@ private fun GuidedClassLectureView(
             )
         }
 
-        SupertonicReaderBar(
+        GeminiTtsBar(
+            service = geminiTts,
             personality = activeTutor,
-            currentReadableText = lectureReadableText
+            currentText = lectureReadableText,
+            currentEventKey = lectureEventKey,
+            isCurrentGreeting = stepIndex == 0 && uiState.interactionMode == ClassInteractionMode.NONE,
+            ownerId = "guided_class"
         )
 
         if (!plan.usedConceptMap) {
@@ -2667,13 +2685,21 @@ private fun PriorKnowledgePromptView(
     onBack: () -> Unit,
     onExit: () -> Unit
 ) {
-    val supertonicReader = LocalSupertonicReader.current
-    LaunchedEffect(questionText, topicName, activeTutor.id) {
-        if (questionText.isNotBlank()) {
-            supertonicReader?.maybeAutoRead(
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
+    val pkEventKey = "gc_pk_${topicName}_${activeTutor.id}_${questionText.hashCode()}"
+    LaunchedEffect(pkEventKey, questionText, geminiTtsUi.autoReadEnabled) {
+        if (questionText.isNotBlank() && geminiTtsUi.autoReadEnabled) {
+            val cur = geminiTts.uiState.value
+            if (cur.activeEventKey == pkEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+            if (cur.completedEventKey == pkEventKey) return@LaunchedEffect
+            geminiTts.speak(
                 text = questionText,
                 personality = activeTutor,
-                eventKey = "gc_pk_${topicName}_${activeTutor.id}_${questionText.hashCode()}",
+                eventKey = pkEventKey,
+                isGreeting = true,
+                ignoreAutoReadFlag = false,
                 ownerId = "guided_class"
             )
         }
@@ -2716,9 +2742,13 @@ private fun PriorKnowledgePromptView(
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
                 )
-                SupertonicReaderBar(
+                GeminiTtsBar(
+                    service = geminiTts,
                     personality = activeTutor,
-                    currentReadableText = questionText
+                    currentText = questionText,
+                    currentEventKey = pkEventKey,
+                    isCurrentGreeting = true,
+                    ownerId = "guided_class"
                 )
                 Text(
                     text = "Tu respuesta se guarda solo para esta clase y ajusta la profundidad y cantidad de preguntas.",
@@ -2804,7 +2834,9 @@ private fun GuidedClassClosingView(
     val currentStep = uiState.currentStep ?: plan.steps.lastOrNull()
     val finalQ = uiState.activeFinalQuestion
     val totalFinal = uiState.finalQuestions.size.coerceAtLeast(1)
-    val supertonicReader = LocalSupertonicReader.current
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
 
     val closingReadableText = remember(
         uiState.isLoadingFinalClosing,
@@ -2856,14 +2888,19 @@ private fun GuidedClassClosingView(
             else -> "gc_close_q_${uiState.finalQuestionIndex}_${activeTutor.id}"
         }
     }
-    LaunchedEffect(closingEventKey, closingReadableText, voiceState.isListening, uiState.isLoadingFinalClosing) {
+    LaunchedEffect(closingEventKey, closingReadableText, voiceState.isListening, uiState.isLoadingFinalClosing, geminiTtsUi.autoReadEnabled) {
         if (voiceState.isListening || uiState.isLoadingFinalClosing) {
-            supertonicReader?.stop()
+            geminiTts.stopIfOwner("guided_class")
         } else if (closingReadableText.isNotBlank() && closingEventKey.isNotEmpty()) {
-            supertonicReader?.maybeAutoRead(
+            if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+            val cur = geminiTts.uiState.value
+            if (cur.activeEventKey == closingEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+            if (cur.completedEventKey == closingEventKey) return@LaunchedEffect
+            geminiTts.speak(
                 text = closingReadableText,
                 personality = activeTutor,
                 eventKey = closingEventKey,
+                ignoreAutoReadFlag = false,
                 ownerId = "guided_class"
             )
         }
@@ -2908,9 +2945,12 @@ private fun GuidedClassClosingView(
         }
 
         if (!uiState.isLoadingFinalClosing && closingReadableText.isNotBlank()) {
-            SupertonicReaderBar(
+            GeminiTtsBar(
+                service = geminiTts,
                 personality = activeTutor,
-                currentReadableText = closingReadableText
+                currentText = closingReadableText,
+                currentEventKey = closingEventKey,
+                ownerId = "guided_class"
             )
         }
 

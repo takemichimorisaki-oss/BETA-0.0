@@ -122,9 +122,8 @@ import com.example.ui.theme.LocalSenseiSemanticColors
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.voice.gemini.GeminiTtsBar
 import com.example.voice.gemini.GeminiTtsService
+import com.example.voice.gemini.StopGeminiTtsOnDispose
 import com.example.voice.supertonic.LocalSupertonicReader
-import com.example.voice.supertonic.StopSupertonicOnDispose
-import com.example.voice.supertonic.SupertonicReaderBar
 import kotlin.math.roundToInt
 
 @Composable
@@ -321,6 +320,9 @@ fun StudySessionScreen(
     val options = remember(question.id, question.optionsJson) { parseOptionsJson(question.optionsJson) }
     val topicName = topics.firstOrNull { it.id == question.topicId }?.name ?: "Tema"
 
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val supertonicReader = LocalSupertonicReader.current
     val sessionOwnerId = "study_${studyState.mode.name}"
     val supportsSessionReader = studyState.mode == StudyMode.INFINITE_EXAM ||
@@ -328,7 +330,8 @@ fun StudySessionScreen(
         studyState.mode == StudyMode.EXAM_SIMULATION ||
         studyState.mode == StudyMode.ACTIVE_STUDY
     if (supportsSessionReader) {
-        StopSupertonicOnDispose(ownerId = sessionOwnerId)
+        LaunchedEffect(Unit) { supertonicReader?.stop() }
+        StopGeminiTtsOnDispose(ownerId = sessionOwnerId)
     }
     val sessionReadableText = remember(
         studyState.mode,
@@ -389,16 +392,21 @@ fun StudySessionScreen(
             else -> ""
         }
     }
-    LaunchedEffect(studyState.mode, question.id, sessionEventKey, sessionReadableText) {
+    LaunchedEffect(studyState.mode, question.id, sessionEventKey, sessionReadableText, geminiTtsUi.autoReadEnabled) {
         if (supportsSessionReader && !sessionReadableText.isNullOrBlank() && sessionEventKey.isNotEmpty()) {
-            supertonicReader?.maybeAutoRead(
+            if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+            val cur = geminiTts.uiState.value
+            if (cur.activeEventKey == sessionEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+            if (cur.completedEventKey == sessionEventKey) return@LaunchedEffect
+            geminiTts.speak(
                 text = sessionReadableText,
                 personality = preferences.personality,
                 eventKey = sessionEventKey,
+                ignoreAutoReadFlag = false,
                 ownerId = sessionOwnerId
             )
         } else if (supportsSessionReader) {
-            supertonicReader?.stop()
+            geminiTts.stopIfOwner(sessionOwnerId)
         }
     }
 
@@ -479,9 +487,12 @@ fun StudySessionScreen(
                     }
                 }
                 if (supportsSessionReader) {
-                    SupertonicReaderBar(
+                    GeminiTtsBar(
+                        service = geminiTts,
                         personality = preferences.personality,
-                        currentReadableText = sessionReadableText
+                        currentText = sessionReadableText,
+                        currentEventKey = sessionEventKey,
+                        ownerId = sessionOwnerId
                     )
                 }
             }
@@ -1553,8 +1564,12 @@ private fun SessionCompletedSummaryView(
     onExitSession: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    StopSupertonicOnDispose(ownerId = "study_summary")
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val supertonicReader = LocalSupertonicReader.current
+    LaunchedEffect(Unit) { supertonicReader?.stop() }
+    StopGeminiTtsOnDispose(ownerId = "study_summary")
     val semantics = LocalSenseiSemanticColors.current
     val mascot = LocalPenguinMascotState.current
     val mascotActions = LocalPenguinMascotActions.current
@@ -1577,11 +1592,17 @@ private fun SessionCompletedSummaryView(
             }
         }
     }
-    LaunchedEffect(summaryReadableText) {
-        supertonicReader?.maybeAutoRead(
+    val summaryEventKey = "summary_${correctCount}_${totalQuestions}_${scorePercent}_${failedTopicsSummary.hashCode()}"
+    LaunchedEffect(summaryEventKey, summaryReadableText, geminiTtsUi.autoReadEnabled) {
+        if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+        val cur = geminiTts.uiState.value
+        if (cur.activeEventKey == summaryEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+        if (cur.completedEventKey == summaryEventKey) return@LaunchedEffect
+        geminiTts.speak(
             text = summaryReadableText,
             personality = personality,
-            eventKey = "summary_${correctCount}_${totalQuestions}_${scorePercent}_${failedTopicsSummary.hashCode()}",
+            eventKey = summaryEventKey,
+            ignoreAutoReadFlag = false,
             ownerId = "study_summary"
         )
     }
@@ -1593,9 +1614,12 @@ private fun SessionCompletedSummaryView(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        SupertonicReaderBar(
+        GeminiTtsBar(
+            service = geminiTts,
             personality = personality,
-            currentReadableText = summaryReadableText,
+            currentText = summaryReadableText,
+            currentEventKey = summaryEventKey,
+            ownerId = "study_summary",
             modifier = Modifier.padding(bottom = 12.dp)
         )
         Card(modifier = Modifier.fillMaxWidth().testTag("session_completed_card")) {

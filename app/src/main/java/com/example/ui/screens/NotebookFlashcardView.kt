@@ -57,10 +57,13 @@ import com.example.ui.components.ConnectivityStatusPill
 import com.example.ui.components.LocalPenguinMascotState
 import com.example.ui.components.PenguinCompanionReactionBanner
 import com.example.ui.components.PenguinFishPill
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.theme.LocalSenseiSemanticColors
+import com.example.voice.gemini.GeminiTtsBar
+import com.example.voice.gemini.GeminiTtsService
+import com.example.voice.gemini.StopGeminiTtsOnDispose
 import com.example.voice.supertonic.LocalSupertonicReader
-import com.example.voice.supertonic.StopSupertonicOnDispose
-import com.example.voice.supertonic.SupertonicReaderBar
 
 @Composable
 internal fun NotebookFlashcardSessionView(
@@ -76,8 +79,12 @@ internal fun NotebookFlashcardSessionView(
     personality: AiPersonality = AiPersonality.CALM_MENTOR,
     modifier: Modifier = Modifier
 ) {
-    StopSupertonicOnDispose(ownerId = "flashcards")
+    val appContext = LocalContext.current
+    val geminiTts = remember(appContext) { GeminiTtsService.getInstance(appContext) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
     val supertonicReader = LocalSupertonicReader.current
+    LaunchedEffect(Unit) { supertonicReader?.stop() }
+    StopGeminiTtsOnDispose(ownerId = "flashcards")
     val semantics = LocalSenseiSemanticColors.current
     val cards = studyState.notebookFlashcards
     val currentCard = cards.getOrNull(studyState.notebookFlashcardIndex)
@@ -105,16 +112,21 @@ internal fun NotebookFlashcardSessionView(
             "fc_${currentCard.id}_front"
         }
     }
-    LaunchedEffect(currentCard?.id, studyState.flashcardFlipped, activeCardEventKey) {
+    LaunchedEffect(currentCard?.id, studyState.flashcardFlipped, activeCardEventKey, geminiTtsUi.autoReadEnabled) {
         if (currentCard != null && !activeCardText.isNullOrBlank() && activeCardEventKey.isNotEmpty()) {
-            supertonicReader?.maybeAutoRead(
+            if (!geminiTtsUi.autoReadEnabled) return@LaunchedEffect
+            val cur = geminiTts.uiState.value
+            if (cur.activeEventKey == activeCardEventKey && (cur.isGenerating || cur.isPlaying)) return@LaunchedEffect
+            if (cur.completedEventKey == activeCardEventKey) return@LaunchedEffect
+            geminiTts.speak(
                 text = activeCardText,
                 personality = personality,
                 eventKey = activeCardEventKey,
+                ignoreAutoReadFlag = false,
                 ownerId = "flashcards"
             )
         } else {
-            supertonicReader?.stop()
+            geminiTts.stopIfOwner("flashcards")
         }
     }
 
@@ -185,9 +197,12 @@ internal fun NotebookFlashcardSessionView(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                SupertonicReaderBar(
+                GeminiTtsBar(
+                    service = geminiTts,
                     personality = personality,
-                    currentReadableText = activeCardText
+                    currentText = activeCardText,
+                    currentEventKey = activeCardEventKey,
+                    ownerId = "flashcards"
                 )
             }
         }
