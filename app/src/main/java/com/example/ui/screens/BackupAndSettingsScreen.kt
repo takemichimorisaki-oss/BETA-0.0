@@ -89,6 +89,7 @@ fun BackupAndSettingsScreen(
     onSelectCountryTheme: (CountryTheme) -> Unit,
     onOpenPaletteSheet: () -> Unit,
     onOpenPersonalitySheet: () -> Unit,
+    onOpenVoiceStudio: () -> Unit = {},
     onOpenDiagnosticLogs: () -> Unit,
     onSetGeminiRpmLimit: (Int) -> Unit = {},
     penguinAnimationsEnabled: Boolean = true,
@@ -589,6 +590,14 @@ fun BackupAndSettingsScreen(
                     )
                     OutlinedButton(onClick = onOpenPersonalitySheet, modifier = Modifier.fillMaxWidth()) {
                         Text("Configurar Personalidad IA y Voces TTS")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenVoiceStudio,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_voice_studio_button")
+                    ) {
+                        Text("Estudio de voces")
                     }
                     OutlinedButton(
                         onClick = onOpenDiagnosticLogs,

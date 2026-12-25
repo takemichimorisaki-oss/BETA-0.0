@@ -68,12 +68,18 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
+data class GeminiAvailableVoice(
+    val name: String,
+    val descriptorEs: String
+)
+
 data class GeminiVoiceSpec(
     val personality: AiPersonality,
     val voiceName: String,
     val genderLabel: String,
     val androidPitch: Float,
-    val androidRate: Float
+    val androidRate: Float,
+    val stylePrompt: String = ""
 )
 
 data class GeminiTtsUiState(
@@ -89,7 +95,8 @@ data class GeminiTtsUiState(
     val statusText: String = "Listo",
     val noticeMessage: String? = null,
     val cachedClipsCount: Int = 0,
-    val modelId: String = GeminiTtsService.MODEL_ID
+    val modelId: String = GeminiTtsService.MODEL_ID,
+    val voiceConfigVersion: Int = 0
 )
 
 /**
@@ -125,6 +132,40 @@ class GeminiTtsService private constructor(context: Context) {
             "resource exhausted",
             "rate limit",
             "too many requests"
+        )
+
+        /** 30 voces oficiales disponibles en Gemini TTS (`gemini-3.8-flash-lite-tts`). */
+        val AVAILABLE_VOICES: List<GeminiAvailableVoice> = listOf(
+            GeminiAvailableVoice("Zephyr", "Brillante"),
+            GeminiAvailableVoice("Puck", "Animada"),
+            GeminiAvailableVoice("Charon", "Informativa"),
+            GeminiAvailableVoice("Kore", "Firme"),
+            GeminiAvailableVoice("Fenrir", "Emocionada"),
+            GeminiAvailableVoice("Leda", "Juvenil"),
+            GeminiAvailableVoice("Orus", "Firme"),
+            GeminiAvailableVoice("Aoede", "Ligera"),
+            GeminiAvailableVoice("Callirrhoe", "Relajada"),
+            GeminiAvailableVoice("Autonoe", "Brillante"),
+            GeminiAvailableVoice("Enceladus", "Aireada"),
+            GeminiAvailableVoice("Iapetus", "Clara"),
+            GeminiAvailableVoice("Umbriel", "Relajada"),
+            GeminiAvailableVoice("Algieba", "Suave"),
+            GeminiAvailableVoice("Despina", "Suave"),
+            GeminiAvailableVoice("Erinome", "Clara"),
+            GeminiAvailableVoice("Algenib", "Grave"),
+            GeminiAvailableVoice("Rasalgethi", "Informativa"),
+            GeminiAvailableVoice("Laomedeia", "Animada"),
+            GeminiAvailableVoice("Achernar", "Suave"),
+            GeminiAvailableVoice("Alnilam", "Firme"),
+            GeminiAvailableVoice("Schedar", "Pareja"),
+            GeminiAvailableVoice("Gacrux", "Madura"),
+            GeminiAvailableVoice("Pulcherrima", "Directa"),
+            GeminiAvailableVoice("Achird", "Amigable"),
+            GeminiAvailableVoice("Zubenelgenubi", "Casual"),
+            GeminiAvailableVoice("Vindemiatrix", "Gentil"),
+            GeminiAvailableVoice("Sadachbia", "Vivaz"),
+            GeminiAvailableVoice("Sadaltager", "Conocedora"),
+            GeminiAvailableVoice("Sulafat", "Cálida")
         )
 
         /** 6 voces distintas de Gemini, reutilizando la asignación oficial del proyecto. */
@@ -238,8 +279,123 @@ class GeminiTtsService private constructor(context: Context) {
     )
     val uiState: StateFlow<GeminiTtsUiState> = _uiState.asStateFlow()
 
-    fun voiceSpecFor(personality: AiPersonality): GeminiVoiceSpec =
-        VOICE_SPECS[personality] ?: VOICE_SPECS.getValue(AiPersonality.STRICT_DRILL)
+    private fun voiceOverrideKey(personality: AiPersonality): String = "voice_override_${personality.id}"
+    private fun styleOverrideKey(personality: AiPersonality): String = "style_override_${personality.id}"
+    private fun greetingOverrideKey(personality: AiPersonality): String = "greeting_override_${personality.id}"
+
+    fun voiceSpecFor(personality: AiPersonality): GeminiVoiceSpec {
+        val base = VOICE_SPECS[personality] ?: VOICE_SPECS.getValue(AiPersonality.STRICT_DRILL)
+        val savedVoice = prefs.getString(voiceOverrideKey(personality), null)
+            ?.trim()
+            ?.takeIf { candidate -> AVAILABLE_VOICES.any { it.name == candidate } }
+        val savedStyle = prefs.getString(styleOverrideKey(personality), "")?.trim().orEmpty()
+        return base.copy(
+            voiceName = savedVoice ?: base.voiceName,
+            stylePrompt = savedStyle
+        )
+    }
+
+    fun greetingTextFor(personality: AiPersonality, profanityIntensity: Int = 1): String {
+        val custom = prefs.getString(greetingOverrideKey(personality), null)?.trim()
+        return if (!custom.isNullOrEmpty()) custom else defaultGreetingText(personality, profanityIntensity)
+    }
+
+    fun hasCustomVoiceSettings(personality: AiPersonality): Boolean {
+        return !prefs.getString(voiceOverrideKey(personality), null).isNullOrBlank() ||
+            !prefs.getString(styleOverrideKey(personality), null).isNullOrBlank() ||
+            !prefs.getString(greetingOverrideKey(personality), null).isNullOrBlank()
+    }
+
+    /**
+     * Guarda la voz, estilo y texto de saludo del tutor en el teléfono.
+     * Solo borra el audio de saludo previo si cambió la voz, el estilo o el texto,
+     * evitando pedirlo de nuevo a Gemini cuando no hubo cambios.
+     */
+    fun saveVoiceSettings(
+        personality: AiPersonality,
+        voiceName: String,
+        stylePrompt: String,
+        greetingText: String,
+        profanityIntensity: Int = 1
+    ): Boolean {
+        val prevSpec = voiceSpecFor(personality)
+        val prevGreeting = greetingTextFor(personality, profanityIntensity).trim()
+
+        val defaultVoice = (VOICE_SPECS[personality] ?: VOICE_SPECS.getValue(AiPersonality.STRICT_DRILL)).voiceName
+        val validVoice = voiceName.trim()
+            .takeIf { candidate -> AVAILABLE_VOICES.any { it.name == candidate } }
+            ?: prevSpec.voiceName
+        val cleanStyle = stylePrompt.trim()
+        val defaultGreeting = defaultGreetingText(personality, profanityIntensity).trim()
+        val trimmedGreeting = greetingText.trim()
+        val effectiveGreeting = if (trimmedGreeting.isEmpty()) defaultGreeting else trimmedGreeting
+
+        val changed = prevSpec.voiceName != validVoice ||
+            prevSpec.stylePrompt.trim() != cleanStyle ||
+            prevGreeting != effectiveGreeting
+
+        val editor = prefs.edit()
+        if (validVoice == defaultVoice) {
+            editor.remove(voiceOverrideKey(personality))
+        } else {
+            editor.putString(voiceOverrideKey(personality), validVoice)
+        }
+        if (cleanStyle.isEmpty()) {
+            editor.remove(styleOverrideKey(personality))
+        } else {
+            editor.putString(styleOverrideKey(personality), cleanStyle)
+        }
+        if (effectiveGreeting == defaultGreeting) {
+            editor.remove(greetingOverrideKey(personality))
+        } else {
+            editor.putString(greetingOverrideKey(personality), effectiveGreeting)
+        }
+        editor.apply()
+
+        if (changed) {
+            deleteGreetingCacheFor(personality)
+        }
+
+        _uiState.update {
+            it.copy(
+                voiceConfigVersion = it.voiceConfigVersion + 1,
+                cachedClipsCount = countCachedFiles(),
+                statusText = if (changed) {
+                    "Voz guardada para ${personality.characterName} ($validVoice)"
+                } else {
+                    "Sin cambios: audio guardado conservado (${personality.characterName})"
+                }
+            )
+        }
+        return changed
+    }
+
+    fun resetVoiceSettings(personality: AiPersonality) {
+        val hadCustom = hasCustomVoiceSettings(personality)
+        prefs.edit()
+            .remove(voiceOverrideKey(personality))
+            .remove(styleOverrideKey(personality))
+            .remove(greetingOverrideKey(personality))
+            .apply()
+        if (hadCustom) {
+            deleteGreetingCacheFor(personality)
+        }
+        val defaultSpec = VOICE_SPECS[personality] ?: VOICE_SPECS.getValue(AiPersonality.STRICT_DRILL)
+        _uiState.update {
+            it.copy(
+                voiceConfigVersion = it.voiceConfigVersion + 1,
+                cachedClipsCount = countCachedFiles(),
+                statusText = "Voz restablecida para ${personality.characterName} (${defaultSpec.voiceName})"
+            )
+        }
+    }
+
+    private fun deleteGreetingCacheFor(personality: AiPersonality) {
+        val prefix = "intro_${personality.id.lowercase(Locale.ROOT)}_"
+        cacheDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(prefix) }
+            ?.forEach { runCatching { it.delete() } }
+    }
 
     fun setAutoReadEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_READ, enabled).apply()
@@ -261,6 +417,24 @@ class GeminiTtsService private constructor(context: Context) {
         return file.exists() && file.length() > 44L
     }
 
+    fun hasCachedAudioWithOverride(
+        text: String,
+        personality: AiPersonality,
+        voiceName: String,
+        stylePrompt: String,
+        isGreeting: Boolean = false
+    ): Boolean {
+        val cleaned = cleanTextForSpeech(text)
+        if (cleaned.isEmpty()) return false
+        val base = voiceSpecFor(personality)
+        val validVoice = voiceName.trim()
+            .takeIf { candidate -> AVAILABLE_VOICES.any { it.name == candidate } }
+            ?: base.voiceName
+        val draftSpec = base.copy(voiceName = validVoice, stylePrompt = stylePrompt.trim())
+        val file = resolveCacheFile(cleaned, draftSpec, isGreeting)
+        return file.exists() && file.length() > 44L
+    }
+
     fun clearNotice() {
         _uiState.update { it.copy(noticeMessage = null) }
     }
@@ -273,10 +447,52 @@ class GeminiTtsService private constructor(context: Context) {
         ignoreAutoReadFlag: Boolean = true,
         ownerId: String = ""
     ) {
+        speakInternal(
+            text = text,
+            spec = voiceSpecFor(personality),
+            eventKey = eventKey,
+            isGreeting = isGreeting,
+            ignoreAutoReadFlag = ignoreAutoReadFlag,
+            ownerId = ownerId
+        )
+    }
+
+    /** Permite probar una voz, estilo y texto antes de guardarlos usando el mismo servicio y streaming. */
+    fun speakWithOverride(
+        text: String,
+        personality: AiPersonality,
+        voiceName: String,
+        stylePrompt: String,
+        eventKey: String = "",
+        isGreeting: Boolean = false,
+        ownerId: String = ""
+    ) {
+        val base = voiceSpecFor(personality)
+        val validVoice = voiceName.trim()
+            .takeIf { candidate -> AVAILABLE_VOICES.any { it.name == candidate } }
+            ?: base.voiceName
+        speakInternal(
+            text = text,
+            spec = base.copy(voiceName = validVoice, stylePrompt = stylePrompt.trim()),
+            eventKey = eventKey,
+            isGreeting = isGreeting,
+            ignoreAutoReadFlag = true,
+            ownerId = ownerId
+        )
+    }
+
+    private fun speakInternal(
+        text: String,
+        spec: GeminiVoiceSpec,
+        eventKey: String,
+        isGreeting: Boolean,
+        ignoreAutoReadFlag: Boolean,
+        ownerId: String
+    ) {
         val cleaned = cleanTextForSpeech(text)
         if (cleaned.isEmpty()) return
 
-        val spec = voiceSpecFor(personality)
+        val personality = spec.personality
         val cur = _uiState.value
         if (!ignoreAutoReadFlag && !cur.autoReadEnabled) {
             _uiState.update {
@@ -640,7 +856,7 @@ class GeminiTtsService private constructor(context: Context) {
             for (chunkText in chunks) {
                 coroutineContext.ensureActive()
                 if (currentRunId != runId) break
-                val prompt = "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$chunkText"
+                val prompt = buildSpeechPrompt(chunkText, spec.stylePrompt)
                 val chunkStartAt = System.currentTimeMillis()
                 val lastAudioAt = AtomicLong(chunkStartAt)
                 val chunkReceivedAudio = AtomicBoolean(false)
@@ -1218,8 +1434,23 @@ class GeminiTtsService private constructor(context: Context) {
         }
     }
 
+    private fun buildSpeechPrompt(chunkText: String, stylePrompt: String): String {
+        val cleanStyle = stylePrompt.trim()
+        return if (cleanStyle.isEmpty()) {
+            "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$chunkText"
+        } else {
+            "Lee en voz alta exactamente este texto en español siguiendo este estilo de voz (tono, velocidad, emoción): $cleanStyle.\n\n$chunkText"
+        }
+    }
+
     private fun resolveCacheFile(cleanedText: String, spec: GeminiVoiceSpec, isGreeting: Boolean): File {
-        val hash = sha256Hex("$MODEL_ID|${spec.voiceName}|$cleanedText")
+        val cleanStyle = spec.stylePrompt.trim()
+        val keyMaterial = if (cleanStyle.isEmpty()) {
+            "$MODEL_ID|${spec.voiceName}|$cleanedText"
+        } else {
+            "$MODEL_ID|${spec.voiceName}|$cleanStyle|$cleanedText"
+        }
+        val hash = sha256Hex(keyMaterial)
         val prefix = if (isGreeting) "intro_${spec.personality.id.lowercase(Locale.ROOT)}_" else "msg_"
         return File(cacheDir, "$prefix${hash.take(24)}.wav")
     }

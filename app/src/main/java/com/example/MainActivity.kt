@@ -77,6 +77,7 @@ import com.example.ui.screens.PdfVaultScreen
 import com.example.ui.screens.StatisticsScreen
 import com.example.ui.screens.StudyPlanScreen
 import com.example.ui.screens.StudySessionScreen
+import com.example.ui.screens.VoiceStudioScreen
 import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.SenseiPinguiTheme
 import java.io.File
@@ -170,6 +171,7 @@ private fun SenseiPinguiApp(
     var showConnectivityDialog by remember { mutableStateOf(false) }
     var showDiagnosticLogsDialog by remember { mutableStateOf(false) }
     var showStatisticsScreen by remember { mutableStateOf(false) }
+    var showVoiceStudioScreen by remember { mutableStateOf(false) }
 
     val topics by viewModel.topics.collectAsStateWithLifecycle()
     val selectedTopicIds by viewModel.selectedTopicIds.collectAsStateWithLifecycle()
@@ -267,6 +269,10 @@ private fun SenseiPinguiApp(
                 onSetProfanityIntensity = viewModel::setProfanityIntensity,
                 onSetSyncVoice = viewModel::setSyncVoiceWithPersonality,
                 onSetMarcoWaterJokeEnabled = viewModel::setMarcoWaterJokeEnabled,
+                onOpenVoiceStudio = {
+                    showPersonalitySheet = false
+                    showVoiceStudioScreen = true
+                },
                 onDismiss = { showPersonalitySheet = false }
             )
         }
@@ -313,7 +319,8 @@ private fun SenseiPinguiApp(
             val isFullScreenChat = currentTab == AppTab.STUDY &&
                 studyState.isActive &&
                 studyState.mode == StudyMode.TUTOR_CHAT &&
-                !showStatisticsScreen
+                !showStatisticsScreen &&
+                !showVoiceStudioScreen
 
             JapaneseDojoBackdrop(modifier = Modifier.fillMaxSize()) {
                 Scaffold(
@@ -322,7 +329,7 @@ private fun SenseiPinguiApp(
                     contentWindowInsets = if (isFullScreenChat) WindowInsets.statusBars else WindowInsets.safeDrawing,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
-                        if (!useNavigationRail && !isFullScreenChat && !showStatisticsScreen) {
+                        if (!useNavigationRail && !isFullScreenChat && !showStatisticsScreen && !showVoiceStudioScreen) {
                             FloatingSenseiBottomBar(
                                 items = navItems,
                                 selectedTab = currentTab,
@@ -569,6 +576,7 @@ private fun SenseiPinguiApp(
                                 onSelectCountryTheme = viewModel::setCountryTheme,
                                 onOpenPaletteSheet = { showColorPaletteSheet = true },
                                 onOpenPersonalitySheet = { showPersonalitySheet = true },
+                                onOpenVoiceStudio = { showVoiceStudioScreen = true },
                                 onOpenDiagnosticLogs = { showDiagnosticLogsDialog = true },
                                 onSetGeminiRpmLimit = viewModel::setGeminiRpmLimit,
                                 penguinAnimationsEnabled = penguinState.animationsEnabled,
@@ -597,6 +605,21 @@ private fun SenseiPinguiApp(
                             viewModel.startSmartReviewQuickSession(weakestIds)
                             currentTab = AppTab.STUDY
                         },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.safeDrawing)
+                    )
+                }
+            }
+
+            if (showVoiceStudioScreen) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    VoiceStudioScreen(
+                        profanityIntensity = preferences.profanityIntensity,
+                        onBack = { showVoiceStudioScreen = false },
                         modifier = Modifier
                             .fillMaxSize()
                             .windowInsetsPadding(WindowInsets.safeDrawing)

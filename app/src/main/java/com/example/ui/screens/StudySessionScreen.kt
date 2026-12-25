@@ -1829,10 +1829,16 @@ private fun TutorChatPanel(
     }
     val lastTutorEventKey = lastTutorMsg?.let { "chat_${it.id}" }.orEmpty()
     val isLastGreeting = lastTutorMsg?.id?.startsWith("welcome_") == true
-    val lastTutorSpeechText = remember(lastTutorMsg?.id, lastTutorMsg?.text, lastTutorMsg?.personality, preferences.profanityIntensity) {
+    val lastTutorSpeechText = remember(
+        lastTutorMsg?.id,
+        lastTutorMsg?.text,
+        lastTutorMsg?.personality,
+        preferences.profanityIntensity,
+        geminiTtsUi.voiceConfigVersion
+    ) {
         val msg = lastTutorMsg ?: return@remember null
         if (isLastGreeting) {
-            GeminiTtsService.defaultGreetingText(msg.personality, preferences.profanityIntensity)
+            geminiTts.greetingTextFor(msg.personality, preferences.profanityIntensity)
         } else {
             msg.text
         }
@@ -2234,7 +2240,7 @@ private fun TutorChatPanel(
                                                     geminiTts.stop()
                                                 } else {
                                                     val msgSpeechText = if (isMsgGreeting) {
-                                                        GeminiTtsService.defaultGreetingText(msg.personality, preferences.profanityIntensity)
+                                                        geminiTts.greetingTextFor(msg.personality, preferences.profanityIntensity)
                                                     } else {
                                                         msg.text
                                                     }

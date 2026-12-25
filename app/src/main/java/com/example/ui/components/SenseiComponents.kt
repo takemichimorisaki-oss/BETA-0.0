@@ -72,11 +72,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.model.AiPersonality
@@ -328,8 +330,13 @@ fun PersonalityAndVoiceSheet(
     onSetProfanityIntensity: (Int) -> Unit,
     onSetSyncVoice: (Boolean) -> Unit,
     onSetMarcoWaterJokeEnabled: (Boolean) -> Unit,
+    onOpenVoiceStudio: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val geminiTts = remember(context) { GeminiTtsService.getInstance(context) }
+    val geminiTtsUi by geminiTts.uiState.collectAsStateWithLifecycle()
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -350,7 +357,9 @@ fun PersonalityAndVoiceSheet(
 
             AiPersonality.entries.forEach { profile ->
                 val selected = preferences.personality == profile
-                val voiceSpec = GeminiTtsService.VOICE_SPECS[profile]
+                val voiceSpec = remember(profile, geminiTtsUi.voiceConfigVersion) {
+                    geminiTts.voiceSpecFor(profile)
+                }
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -508,6 +517,16 @@ fun PersonalityAndVoiceSheet(
                         modifier = Modifier.testTag("voice_panel_link_switch")
                     )
                 }
+            }
+
+            OutlinedButton(
+                onClick = onOpenVoiceStudio,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("open_voice_studio_from_sheet_button")
+            ) {
+                Text("Abrir Estudio de voces")
             }
 
             TextButton(
