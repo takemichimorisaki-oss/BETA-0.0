@@ -49,7 +49,8 @@ data class UserStudyPreferences(
     val geminiRpmLimit: Int = GeminiRateLimiterQueue.DEFAULT_RPM,
     val dailyQuotaResetAtMs: Long = 0L,
     val dailyQuotaResetLabel: String = "",
-    val marcoWaterJokeEnabled: Boolean = true
+    val marcoWaterJokeEnabled: Boolean = true,
+    val camilaTimedRecords: Map<Int, Int> = emptyMap()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -61,6 +62,10 @@ class PreferencesRepository(private val context: Context) {
         val VOICE_PROFILE = stringPreferencesKey("voice_profile")
         val SYNC_VOICE = booleanPreferencesKey("sync_voice")
         val MARCO_WATER_JOKE_ENABLED = booleanPreferencesKey("marco_water_joke_enabled")
+        val CAMILA_RECORD_60 = intPreferencesKey("camila_record_60s")
+        val CAMILA_RECORD_120 = intPreferencesKey("camila_record_120s")
+        val CAMILA_RECORD_180 = intPreferencesKey("camila_record_180s")
+        val CAMILA_RECORD_300 = intPreferencesKey("camila_record_300s")
         val LAST_BACKUP = longPreferencesKey("last_backup")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
 
@@ -146,7 +151,13 @@ class PreferencesRepository(private val context: Context) {
                 .coerceIn(GeminiRateLimiterQueue.MIN_RPM, GeminiRateLimiterQueue.MAX_RPM),
             dailyQuotaResetAtMs = prefs[Keys.DAILY_QUOTA_RESET_AT_MS] ?: 0L,
             dailyQuotaResetLabel = prefs[Keys.DAILY_QUOTA_RESET_LABEL] ?: "",
-            marcoWaterJokeEnabled = prefs[Keys.MARCO_WATER_JOKE_ENABLED] ?: true
+            marcoWaterJokeEnabled = prefs[Keys.MARCO_WATER_JOKE_ENABLED] ?: true,
+            camilaTimedRecords = mapOf(
+                60 to (prefs[Keys.CAMILA_RECORD_60] ?: 0).coerceAtLeast(0),
+                120 to (prefs[Keys.CAMILA_RECORD_120] ?: 0).coerceAtLeast(0),
+                180 to (prefs[Keys.CAMILA_RECORD_180] ?: 0).coerceAtLeast(0),
+                300 to (prefs[Keys.CAMILA_RECORD_300] ?: 0).coerceAtLeast(0)
+            )
         )
     }
 
@@ -273,6 +284,26 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setMarcoWaterJokeEnabled(enabled: Boolean) {
         context.senseiDataStore.edit { it[Keys.MARCO_WATER_JOKE_ENABLED] = enabled }
+    }
+
+    suspend fun updateCamilaTimedRecordIfHigher(durationSeconds: Int, score: Int): Boolean {
+        if (score <= 0) return false
+        val key = when (durationSeconds) {
+            60 -> Keys.CAMILA_RECORD_60
+            120 -> Keys.CAMILA_RECORD_120
+            180 -> Keys.CAMILA_RECORD_180
+            300 -> Keys.CAMILA_RECORD_300
+            else -> intPreferencesKey("camila_record_${durationSeconds}s")
+        }
+        var updated = false
+        context.senseiDataStore.edit { prefs ->
+            val current = prefs[key] ?: 0
+            if (score > current) {
+                prefs[key] = score
+                updated = true
+            }
+        }
+        return updated
     }
 
     suspend fun clearLegacyTtsPreferences() {

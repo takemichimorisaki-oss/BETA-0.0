@@ -176,6 +176,7 @@ fun StudySessionScreen(
     onGradeSmartReviewOpenItem: (Boolean) -> Unit = {},
     onReportBadQuestion: () -> Unit = {},
     onRetryChatMessage: (String, String) -> Unit = { _, _ -> },
+    onRecordCamilaTimedScore: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val isSmartReviewSession = studyState.mode == StudyMode.SMART_REVIEW && studyState.questions.isNotEmpty()
@@ -490,6 +491,18 @@ fun StudySessionScreen(
                         currentText = sessionReadableText,
                         currentEventKey = sessionEventKey,
                         ownerId = sessionOwnerId
+                    )
+                }
+                if (preferences.personality == AiPersonality.COMPETITIVE_COACH &&
+                    (studyState.mode == StudyMode.ACTIVE_STUDY ||
+                        studyState.mode == StudyMode.SMART_REVIEW ||
+                        studyState.mode == StudyMode.INFINITE_EXAM)
+                ) {
+                    CamilaTimedChallengeCard(
+                        sessionKey = studyState.attemptId,
+                        examAnswersCorrect = studyState.examAnswersCorrect,
+                        recordsByDuration = preferences.camilaTimedRecords,
+                        onRecordScore = onRecordCamilaTimedScore
                     )
                 }
             }

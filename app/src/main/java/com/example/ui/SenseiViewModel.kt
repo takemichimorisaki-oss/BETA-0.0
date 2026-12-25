@@ -3348,6 +3348,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { prefs.setMarcoWaterJokeEnabled(enabled) }
     }
 
+    fun recordCamilaTimedChallengeScore(durationSeconds: Int, score: Int) {
+        viewModelScope.launch { prefs.updateCamilaTimedRecordIfHigher(durationSeconds, score) }
+    }
+
     fun setVoiceProfile(profile: TtsVoiceProfile) {
         viewModelScope.launch {
             prefs.setVoiceProfile(profile)

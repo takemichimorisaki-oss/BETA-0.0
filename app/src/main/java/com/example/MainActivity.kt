@@ -549,6 +549,7 @@ private fun SenseiPinguiApp(
                                 onStartSmartReviewTopic = { topicId ->
                                     viewModel.startSmartReviewQuickSession(setOf(topicId))
                                 },
+                                onRecordCamilaTimedScore = viewModel::recordCamilaTimedChallengeScore,
                                 onReturnToSmartReviewHub = viewModel::returnToSmartReviewHub,
                                 onSetTopicExamDate = viewModel::setTopicExamDate,
                                 onUpdateSmartReviewReminder = viewModel::updateSmartReviewReminderSettings,
