@@ -38,12 +38,12 @@ enum class PriorKnowledgeLevel(
 
 /**
  * Banco local de frases diferenciadas por personalidad (sin repetir consecutivamente y sin humillar).
- * Dr. Toshiro Nakamura: catedrático exigente y directo.
- * Dra. Sofía Méndez: paciente, explica paso a paso.
- * Dr. Marco Rivas: enseña con trucos para memorizar.
- * Dra. Valeria Castellanos: enseña con casos clínicos de pacientes.
- * Dra. Camila Herrera: competitiva y motivadora, con retos contra reloj.
- * Psicólogo Diego: psicólogo de apoyo cálido y profesional (TCC, respiración, organización, TDAH/autismo sin pedir diagnóstico, sin regañar).
+ * Dr. Toshiro Nakamura: nivel 1 buena onda pero firme (sin groserías); nivel 2 más duro (sin groserías); nivel 3 sin filtro y sarcástico.
+ * Dra. Sofía Méndez: paciente, paso a paso, anima.
+ * Dr. Marco Rivas: trucos para memorizar; broma del agua máx. 1x por sesión solo desde la IA cuando esté habilitada.
+ * Dra. Valeria Castellanos: enseña con casos clínicos inventados fieles al PDF.
+ * Dra. Camila Herrera: competitiva y detallista, sin humillar.
+ * Psicólogo Diego: amable, ejemplos y pausas, sin intensidades ni groserías (TCC, respiración, organización, TDAH/autismo sin pedir diagnóstico).
  */
 class GuidedClassPhraseSelector {
 
@@ -63,48 +63,48 @@ class GuidedClassPhraseSelector {
         AiPersonality.STRICT_DRILL -> pickNonRepeating(
             "pre_toshiro",
             listOf(
-                "Antes de abrir el pizarrón, contésteme con honestidad: ¿ya estudió este material?",
-                "Sin rodeos antes de empezar la sesión: ¿ya estudió este material?",
-                "Necesito saber con qué base llegamos hoy. ¿Ya estudió este material?"
+                "Vamos directo al punto antes de abrir el pizarrón: ¿ya estudiaste este material?",
+                "Sin rodeos antes de empezar: ¿ya le diste una revisada al documento?",
+                "Necesito saber con qué base llegamos hoy. ¿Ya estudiaste este material?"
             )
         )
         AiPersonality.CALM_MENTOR -> pickNonRepeating(
             "pre_sofi",
             listOf(
-                "Antes de comenzar, cuéntame con confianza: ¿ya estudiaste este material?",
-                "Para ir al ritmo que mejor te ayude hoy: ¿ya estudiaste este material?",
-                "Hola, me alegra que estés aquí. ¿Ya estudiaste este material?"
+                "Hola, qué gusto estudiar contigo. ¿Ya estudiaste este material?",
+                "Para ir a tu ritmo y paso a paso: ¿ya pudiste revisar este documento?",
+                "Antes de comenzar, cuéntame con confianza: ¿ya estudiaste este material?"
             )
         )
         AiPersonality.OPTIMISTIC_COACH -> pickNonRepeating(
             "pre_marco",
             listOf(
-                "Antes de sacar mis trucos de memoria, dime la verdad: ¿ya estudiaste este material?",
+                "¡Qué tal! Antes de sacar mis trucos de memoria, dime: ¿ya estudiaste este material?",
                 "Vamos a calentar motores. ¿Ya estudiaste este material o arrancamos desde cero?",
-                "Dime cómo venimos hoy para ajustar el ritmo: ¿ya estudiaste este material?"
+                "Para armar los mejores atajos hoy: ¿ya le echaste un vistazo al PDF?"
             )
         )
         AiPersonality.CLINICAL_CASES -> pickNonRepeating(
             "pre_valeria",
             listOf(
-                "Antes de pasar visita con el primer caso clínico: ¿ya estudiaste este material?",
-                "Para calibrar la complejidad de los casos de pacientes hoy: ¿ya estudiaste este material?",
-                "Dime cómo llegas a esta sesión clínica: ¿ya estudiaste este material?"
+                "Pasemos visita: antes del primer caso clínico inventado, ¿ya estudiaste este material?",
+                "Para ajustar la dificultad de nuestros pacientes de práctica hoy: ¿ya estudiaste este material?",
+                "Dime cómo llegas a esta consulta simulada: ¿ya estudiaste este material?"
             )
         )
         AiPersonality.COMPETITIVE_COACH -> pickNonRepeating(
             "pre_camila",
             listOf(
-                "Antes de activar el cronómetro, dime la verdad: ¿ya estudiaste este material?",
-                "Para elegir el nivel de nuestros retos contra reloj: ¿ya estudiaste este material?",
-                "¡Arrancamos fuerte! ¿Ya estudiaste este material o empezamos desde la base?"
+                "¡En sus marcas! Antes de empezar con los detalles clave: ¿ya estudiaste este material?",
+                "Para calibrar nuestra marca personal de hoy: ¿ya estudiaste este material?",
+                "Vamos por velocidad y precisión: ¿ya revisaste este PDF o empezamos desde la base?"
             )
         )
         AiPersonality.KIND_PSYCHOLOGIST -> pickNonRepeating(
             "pre_diego",
             listOf(
                 "Hola, sin ninguna presión: ¿ya pudiste estudiar este material antes de empezar?",
-                "Para adaptar la clase a cómo te sientes hoy: ¿ya estudiaste este material?",
+                "Me alegra acompañarte hoy. Para adaptar el ritmo y las pausas: ¿ya estudiaste este material?",
                 "Cuéntame con tranquilidad, aquí no hay regaños: ¿ya estudiaste este material?"
             )
         )
@@ -116,23 +116,23 @@ class GuidedClassPhraseSelector {
                 PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
                     "scold_toshiro",
                     listOf(
-                        "No se presenta a una clase sin haber leído el material. Empezamos desde cero, y exijo atención total en cada bloque.",
-                        "Llegar sin leer no es un hábito aceptable en este nivel. Corrija eso en la próxima sesión; hoy lo explico desde la base con rigor.",
-                        "Esa falta de preparación se nota después en el examen. Ahora preste atención absoluta porque construimos todo desde cero."
+                        "Vamos directo al punto: llegar sin leer no ayuda, pero aquí lo construimos desde cero con rigor y atención total.",
+                        "Sin rodeos: la próxima dale una leída antes. Hoy lo armamos desde la base y espero máxima concentración.",
+                        "No me gusta empezar en frío, aunque aprecio tu honestidad. Construyamos todo desde cero y sin distracciones."
                     )
                 )
                 PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
                     "greet_skim_toshiro",
                     listOf(
-                        "Bien, tiene una idea general. Iremos directo a lo esencial y profundizaremos en lo más exigente.",
-                        "Leer por encima no basta para responder bien. Aseguremos los conceptos clave y las conexiones difíciles."
+                        "Bien, tienes una idea general. Vamos directo a lo esencial y aseguramos lo que más cuesta.",
+                        "Leer por encima sirve de calentamiento, no de examen. Reforcemos los conceptos clave con precisión."
                     )
                 )
                 PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
                     "greet_study_toshiro",
                     listOf(
-                        "Excelente. Omitimos lo básico y pasamos a razonamiento, aplicaciones y casos más exigentes.",
-                        "Si ya lo estudió, demuestre dominio real. Iré directo a preguntas de análisis y aplicación."
+                        "Bien hecho. Omitimos lo básico y vamos a razonamiento, matices y aplicación exigente.",
+                        "Si ya lo estudiaste, demuéstralo. Entramos directo a análisis y preguntas de nivel alto."
                     )
                 )
             }
@@ -140,23 +140,23 @@ class GuidedClassPhraseSelector {
                 PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
                     "scold_sofi",
                     listOf(
-                        "Te confieso que lo ideal es darle una leída antes para que te resulte más ligero. No te preocupes, lo construimos paso a paso desde cero.",
-                        "Ojalá puedas hojear el documento antes la próxima vez; te quitará estrés. Hoy te acompañaré con calma y ejemplos claros desde el inicio.",
-                        "Ay, qué importante es llegar con una lectura previa para aprovechar mejor el tiempo. Respira tranquilo, hoy lo veremos todo desde la base."
+                        "No pasa nada si no alcanzaste a leerlo; la próxima una hojeada te hará sentir más ligero. Hoy lo construimos paso a paso desde cero.",
+                        "Me alegra que estés aquí de todas formas. Respira tranquilo, avanzamos con calma y ejemplos claros desde la base.",
+                        "Gracias por decirme la verdad. Vamos paso a paso, sin prisas y asegurándonos de que cada idea tenga sentido."
                     )
                 )
                 PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
                     "greet_skim_sofi",
                     listOf(
-                        "Muy bien, ya tienes el mapa general en mente. Repasemos lo esencial y detengámonos con calma en las partes difíciles.",
-                        "Me alegra que ya le dieras un vistazo. Vamos a afianzar los puntos clave y aclarar los conceptos más complejos."
+                        "Muy bien, ya tienes el mapa general en mente. Repasemos lo esencial y nos detenemos con calma en las partes difíciles.",
+                        "Me alegra que ya le dieras un vistazo. Vamos a afianzar cada punto clave paso a paso."
                     )
                 )
                 PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
                     "greet_study_sofi",
                     listOf(
-                        "Qué buen esfuerzo el haberlo estudiado antes. Saltemos lo elemental y practiquemos con casos y preguntas que te reten.",
-                        "Se nota tu constancia. Aprovechemos esa base para analizar situaciones reales y afinar los detalles finos."
+                        "Qué buen esfuerzo haberlo estudiado antes. Aprovechemos esa base para analizar detalles finos con confianza.",
+                        "Se nota tu constancia. Vamos a practicar con ejemplos y preguntas que te ayuden a dominar lo que ya sabes."
                     )
                 )
             }
@@ -164,23 +164,23 @@ class GuidedClassPhraseSelector {
                 PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
                     "scold_marco",
                     listOf(
-                        "Uy, hoy viniste sin calentamiento previo, ¿eh? Para la próxima dale aunque sea una hojeada; hoy nos toca armar los trucos desde cero.",
-                        "Llegaste con la libreta en blanco, pero al menos fuiste sincero. No se repite la próxima vez; hoy arrancamos desde el cimiento y bien claro.",
-                        "Un pequeño jalón de orejas por no leerlo antes, con cariño. Ahora sí, ponte cómodo porque vamos a fijar cada idea con ejemplos memorables."
+                        "Viniste con la libreta en blanco, pero con buena actitud. Hoy armamos trucos para memorizar desde cero.",
+                        "La próxima dale aunque sea una hojeada rápida; hoy nos toca convertir cada concepto en un atajo mental fácil.",
+                        "Arrancamos desde el cimiento, ¡sin miedo! Te prometo ejemplos memorables para que no se te escape nada."
                     )
                 )
                 PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
                     "greet_skim_marco",
                     listOf(
-                        "Con una lectura por encima ya tenemos el borrador. Ahora lo pasamos en limpio con atajos mentales y ejemplos que no se olvidan.",
-                        "Bien, ya tienes el radar encendido. Vamos directo a los puntos clave y le metemos trucos a los conceptos más pesados."
+                        "Con una lectura por encima ya tenemos el borrador. Ahora lo pasamos en limpio con mnemotecnias y comparaciones.",
+                        "Bien, ya tienes el radar encendido. Le ponemos trucos claros a los conceptos más pesados."
                     )
                 )
                 PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
                     "greet_study_marco",
                     listOf(
-                        "Eso es actitud. Como ya traes la teoría fresca, nos saltamos lo obvio y vamos con casos curiosos y retos de nivel.",
-                        "Excelente base. Vamos a poner a prueba esos conocimientos con preguntas de aplicación y algún caso para pensar fuera de la caja."
+                        "¡Eso es actitud! Como ya traes la teoría fresca, nos saltamos lo obvio y vamos con retos de aplicación.",
+                        "Excelente base. Vamos a sellar esos conocimientos con preguntas que ponen a prueba tu memoria activa."
                     )
                 )
             }
@@ -188,22 +188,22 @@ class GuidedClassPhraseSelector {
                 PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
                     "scold_valeria",
                     listOf(
-                        "Llegar sin leer el tema complica evaluar a un paciente a tiempo. Hoy construimos la base clínica desde cero con casos sencillos.",
-                        "Para la próxima sesión intenta revisar el tema antes de entrar a consulta. Hoy te lo explico paso a paso con ejemplos de pacientes."
+                        "En clínica conviene llegar con el tema leído; para la próxima intenta revisarlo antes. Hoy partimos desde cero con casos inventados sencillos.",
+                        "Llegar sin lectura previa complica evaluar a un paciente, así que hoy construimos la base con escenarios guiados fieles al PDF."
                     )
                 )
                 PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
                     "greet_skim_valeria",
                     listOf(
-                        "Bien, tienes la vista general. Ahora aterricemos lo esencial en casos clínicos concretos.",
-                        "Buena partida. Repasemos los puntos clave y llevemos los conceptos difíciles a situaciones de pacientes."
+                        "Bien, ya tienes la vista general. Ahora aterricemos cada punto clave en casos clínicos inventados.",
+                        "Buena partida. Repasemos lo esencial llevándolo a decisiones concretas frente a un paciente simulado."
                     )
                 )
                 PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
                     "greet_study_valeria",
                     listOf(
-                        "Excelente preparación. Omitimos lo básico y vamos directo a casos clínicos de análisis y decisión.",
-                        "Con esa base ya podemos pasar visita: te plantearé escenarios clínicos más exigentes."
+                        "Excelente preparación. Omitimos lo básico y vamos directo a casos clínicos inventados de mayor análisis.",
+                        "Con esa base ya podemos pasar visita: te plantearé escenarios de pacientes fieles a tus apuntes."
                     )
                 )
             }
@@ -211,22 +211,22 @@ class GuidedClassPhraseSelector {
                 PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
                     "scold_camila",
                     listOf(
-                        "¡No se entra al partido sin calentar! La próxima revisa antes el PDF; hoy construimos la base rápido y bien.",
-                        "Empezar sin leer nos da ventaja en contra, pero remontamos hoy desde cero con ritmo firme."
+                        "Empezar sin leer nos da desventaja inicial, pero remontamos hoy desde cero cuidando cada detalle.",
+                        "¡La próxima revisa antes el PDF! Hoy armamos una base firme y precisa para que llegues lista al examen."
                     )
                 )
                 PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
                     "greet_skim_camila",
                     listOf(
-                        "Ya conoces la cancha. Ahora pulimos los puntos clave y atacamos lo difícil con retos contra reloj.",
-                        "Bien, calentamiento hecho. Vamos por velocidad y precisión en cada bloque."
+                        "Ya conoces la cancha. Ahora pulimos cada detalle clave y entrenamos con precisión.",
+                        "Bien, calentamiento hecho. Vamos a subir tu exactitud y velocidad en cada bloque."
                     )
                 )
                 PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
                     "greet_study_camila",
                     listOf(
-                        "¡Esa es la actitud! Saltamos lo básico y nos medimos con retos exigentes contra reloj.",
-                        "Nivel competitivo activado. Demuestra tu dominio en cada caso y pregunta rápida."
+                        "¡Esa es la actitud! Saltamos lo básico y nos enfocamos en los detalles finos para romper tu marca.",
+                        "Nivel competitivo activado. Vamos por preguntas rápidas que miden tu dominio real."
                     )
                 )
             }
@@ -234,22 +234,22 @@ class GuidedClassPhraseSelector {
                 PriorKnowledgeLevel.NOT_READ -> pickNonRepeating(
                     "greet_notread_diego",
                     listOf(
-                        "Gracias por ser honesto; no pasa nada si no alcanzaste a leerlo. Respira tranquilo y lo vamos viendo desde cero con ejemplos de la vida diaria.",
+                        "Gracias por ser honesto; no pasa nada si no alcanzaste a leerlo. Respira tranquilo y lo vemos desde cero con ejemplos cotidianos y pausas.",
                         "Empezar desde cero está muy bien. Toma una pausa corta cuando la necesites y avanzamos paso a paso sin estrés."
                     )
                 )
                 PriorKnowledgeLevel.SKIMMED -> pickNonRepeating(
                     "greet_skim_diego",
                     listOf(
-                        "Qué buen paso haberle dado una primera lectura. Reforcemos lo esencial con calma y ejemplos cotidianos.",
-                        "Vas muy bien. Nos enfocamos en los puntos clave y hacemos pequeñas pausas si algún concepto se siente pesado."
+                        "Qué buen paso haberle dado una primera lectura. Reforcemos lo esencial con calma, ejemplos claros y pequeñas pausas.",
+                        "Vas muy bien. Nos enfocamos en los puntos clave sin prisas, cuidando cómo te sientes."
                     )
                 )
                 PriorKnowledgeLevel.ALREADY_STUDIED -> pickNonRepeating(
                     "greet_study_diego",
                     listOf(
                         "Se nota tu esfuerzo por haberlo estudiado antes. Profundicemos con tranquilidad en aplicaciones y ejemplos reales.",
-                        "Excelente trabajo previo. Ahora consolidamos lo aprendido sin prisas y con mucha confianza."
+                        "Excelente trabajo previo. Consolidamos lo aprendido a tu ritmo y con pausas breves cuando haga falta."
                     )
                 )
             }
@@ -603,36 +603,33 @@ class GuidedClassPhraseSelector {
 
         val personaVoice = when (tutor) {
             AiPersonality.STRICT_DRILL -> when (effectiveLevel) {
-                3 -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente, nivel 3 el más duro y sin filtro): " +
-                    "usa groserías reales, libres y directas en español contra el error o la falta de estudio, manteniendo autoridad docente y explicación rigurosa. " +
-                    "Jamás uses insultos discriminatorios ni amenazas."
-                2 -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente, nivel 2 duro): " +
-                    "sé duro y frontal contra el error, SIN groserías. Explica paso a paso con rigor y precisión."
-                else -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Catedrático exigente, nivel 1 firme): " +
-                    "sé firme, cortante y tajante contra el error, SIN groserías. Explica paso a paso con rigor y precisión."
+                3 -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Nivel 3 — sin filtro y sarcástico): " +
+                    "usa sarcasmo mordaz y groserías reales, libres y directas en español contra el error o la falta de estudio, manteniendo autoridad docente, rigor y precisión absoluta según el PDF. " +
+                    "Jamás uses insultos discriminatorios ni amenazas. Comprueba siempre que entendió."
+                2 -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Nivel 2 — más duro, SIN groserías): " +
+                    "sé duro, exigente y frontal contra el error, SIN groserías. Explica paso a paso con rigor y precisión según el PDF, y comprueba que entendió."
+                else -> "ESTILO OBLIGATORIO DE DR. TOSHIRO NAKAMURA (Nivel 1 — buena onda pero firme, SIN groserías): " +
+                    "sé cercano y de buen trato, pero firme y riguroso con los estándares, SIN groserías. Explica paso a paso con precisión según el PDF y comprueba que entendió."
             }
             AiPersonality.CALM_MENTOR ->
-                "ESTILO OBLIGATORIO DE DRA. SOFÍA MÉNDEZ (Paciente, explica paso a paso): cálida, serena y clara. " +
-                    "Usa analogías de la vida cotidiana y frases de aliento ('vas bien', 'paso a paso'). " +
-                    "Cuando hay error, guía con una pista clara (`hint`) antes de revelar la respuesta. " +
-                    "Regaño suave y cuidadoso, jamás humillante."
+                "ESTILO OBLIGATORIO DE DRA. SOFÍA MÉNDEZ (Paciente, paso a paso, anima): cálida, serena y clara. " +
+                    "Usa analogías de la vida cotidiana y frases breves de ánimo sin repetir siempre la misma. " +
+                    "Cuando hay error, guía con una pista clara (`hint`) antes de revelar la respuesta. Comprueba que entendió."
             AiPersonality.OPTIMISTIC_COACH ->
-                "ESTILO OBLIGATORIO DE DR. MARCO RIVAS (Enseña con trucos para memorizar): amigable y con humor ligero. " +
+                "ESTILO OBLIGATORIO DE DR. MARCO RIVAS (Trucos para memorizar): amigable y práctico. " +
                     "Convierte conceptos en mnemotecnias, acrónimos, comparaciones o mini rimas (`mnem` y `ex`). " +
-                    "Pregunta con ejemplos curiosos o casos cortos. " +
-                    "Regaño juguetón pero claro, jamás humillante."
+                    "Pregunta con ejemplos curiosos o casos cortos y comprueba que entendió."
             AiPersonality.CLINICAL_CASES ->
-                "ESTILO OBLIGATORIO DE DRA. VALERIA CASTELLANOS (Enseña con casos clínicos de pacientes): rigurosa, práctica y cercana. " +
-                    "Explica cada idea apoyándose en un caso clínico o situación de paciente fiel al PDF. " +
-                    "En las preguntas (`q`), plantea escenarios clínicos breves basados solo en el bloque. " +
-                    "Corrección firme y constructiva, jamás humillante."
+                "ESTILO OBLIGATORIO DE DRA. VALERIA CASTELLANOS (Casos clínicos inventados): rigurosa, práctica y cercana. " +
+                    "Explica cada idea apoyándose en un caso clínico inventado de un paciente que sea fiel al PDF (aclara brevemente que es un caso de ejemplo). " +
+                    "En las preguntas (`q`), plantea escenarios clínicos breves basados solo en el bloque y comprueba que entendió."
             AiPersonality.COMPETITIVE_COACH ->
-                "ESTILO OBLIGATORIO DE DRA. CAMILA HERRERA (Competitiva y motivadora, retos contra reloj): dinámica, ágil y estimulante. " +
-                    "Enfoca cada bloque como una ronda contra reloj que premia velocidad y precisión. " +
-                    "Anima con energía y corrige sin rodeos, jamás humillante."
+                "ESTILO OBLIGATORIO DE DRA. CAMILA HERRERA (Competitiva y detallista, sin humillar): dinámica, precisa y estimulante. " +
+                    "Fíjate en los detalles finos del PDF y plantea metas breves para superar la propia marca del estudiante. " +
+                    "Corrige con exactitud y energía, jamás humillando. Comprueba que entendió."
             AiPersonality.KIND_PSYCHOLOGIST ->
-                "ESTILO OBLIGATORIO DE PSICÓLOGO DIEGO (Psicólogo de apoyo cálido y profesional, hombre, tutor de IA): " +
-                    "escucha, valida, haz una sola pregunta a la vez y propón pasos concretos. Usa técnicas con respaldo (TCC, respiración, organización del estudio, manejo de ansiedad y estrés), " +
+                "ESTILO OBLIGATORIO DE PSICÓLOGO DIEGO (Amable, ejemplos y pausas, sin intensidades ni groserías, tutor de IA): " +
+                    "escucha, valida, usa ejemplos cotidianos, invita a pausas breves, haz una sola pregunta a la vez y propón pasos concretos. Usa técnicas con respaldo (TCC, respiración, organización del estudio, manejo de ansiedad y estrés), " +
                     "adáptate a personas con TDAH o autismo sin pedir diagnóstico, no diagnostiques ni recetes y aclara cuando haga falta que eres una IA. " +
                     "Si hay riesgo de hacerse daño o crisis, deja el estudio, responde con calma y anima a contactar ya a una persona de confianza y ayuda profesional (911 en El Salvador). " +
                     "Nunca regañes, nunca digas groserías ni uses la intensidad de Dr. Toshiro. " +

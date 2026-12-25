@@ -210,6 +210,19 @@ class GuidedClassViewModel(
     private var pendingResumeSaved: Boolean = true
     private var pendingForceRegenerate: Boolean = false
     private var pendingAllowFallbackWithoutMap: Boolean = false
+    private var marcoWaterJokeUsedInClass: Boolean = false
+
+    private fun canUseMarcoWaterJoke(tutor: AiPersonality): Boolean =
+        tutor == AiPersonality.OPTIMISTIC_COACH &&
+            preferences.value.marcoWaterJokeEnabled &&
+            !marcoWaterJokeUsedInClass
+
+    private fun markMarcoJokeIfPresent(tutor: AiPersonality, vararg texts: String) {
+        if (tutor != AiPersonality.OPTIMISTIC_COACH) return
+        if (texts.any { it.contains("atragant", ignoreCase = true) || it.contains("cof, cof", ignoreCase = true) }) {
+            marcoWaterJokeUsedInClass = true
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -290,6 +303,7 @@ class GuidedClassViewModel(
         skipPriorKnowledgePrompt: Boolean = false
     ) {
         stopPlaybackAndAnimation()
+        marcoWaterJokeUsedInClass = false
         network.refresh()
         viewModelScope.launch {
             val pdf = dao.getPdfById(pdfId)
@@ -1119,8 +1133,10 @@ class GuidedClassViewModel(
                         priorKnowledge = pk,
                         questionAlternateExample = qItem?.alternateExample.orEmpty(),
                         questionHintText = qItem?.hintText.orEmpty(),
-                        sourceCitation = sourceCitation
+                        sourceCitation = sourceCitation,
+                        allowMarcoWaterJoke = canUseMarcoWaterJoke(currentTutor)
                     )
+                    markMarcoJokeIfPresent(currentTutor, eval.spokenFeedback, eval.boardCorrectionSummary, eval.alternateExample)
 
                     val isCorrect = eval.verdict == ClassAnswerVerdict.CORRECT
                     val isQuestionResolved = isCorrect || eval.isMaxRetriesReveal
@@ -1249,8 +1265,10 @@ class GuidedClassViewModel(
                         studentQuestion = clean,
                         tutor = currentTutor,
                         profanityIntensity = profanity,
-                        isOnline = isOnline.value
+                        isOnline = isOnline.value,
+                        allowMarcoWaterJoke = canUseMarcoWaterJoke(currentTutor)
                     )
+                    markMarcoJokeIfPresent(currentTutor, reply.answerText, reply.boardExample)
 
                     val overlay = ClassBoardOverlay(
                         isCorrection = false,
@@ -1463,11 +1481,13 @@ class GuidedClassViewModel(
                 priority = GeminiRequestPriority.INTERACTIVE,
                 previousConceptNames = prevConcepts,
                 forceRegenerate = forceRegenerate,
-                priorKnowledge = pk
+                priorKnowledge = pk,
+                allowMarcoWaterJoke = canUseMarcoWaterJoke(tutor)
             )
 
             if (result.isSuccess) {
                 val loadedStep = result.getOrThrow()
+                markMarcoJokeIfPresent(tutor, loadedStep.toshiroExplanation, loadedStep.clinicalExampleOrAnalogy)
                 val updatedSteps = _uiState.value.activePlan?.steps?.toMutableList() ?: return@launch
                 if (clamped < updatedSteps.size) {
                     updatedSteps[clamped] = loadedStep
@@ -1524,10 +1544,12 @@ class GuidedClassViewModel(
                     priority = GeminiRequestPriority.BACKGROUND,
                     previousConceptNames = prevConcepts,
                     forceRegenerate = false,
-                    priorKnowledge = pk
+                    priorKnowledge = pk,
+                    allowMarcoWaterJoke = canUseMarcoWaterJoke(tutor)
                 )
                 if (res.isSuccess) {
                     val loaded = res.getOrThrow()
+                    markMarcoJokeIfPresent(tutor, loaded.toshiroExplanation, loaded.clinicalExampleOrAnalogy)
                     _uiState.update { curr ->
                         val currPlan = curr.activePlan ?: return@update curr
                         if (curr.activeTutor != tutor || nextIdx !in currPlan.steps.indices) return@update curr

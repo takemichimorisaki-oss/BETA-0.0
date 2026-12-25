@@ -13,8 +13,8 @@ enum class AiPersonality(
         id = "STRICT_DRILL",
         characterName = "Dr. Toshiro Nakamura",
         title = "Dr. Toshiro Nakamura • Catedrático exigente y directo",
-        shortRole = "Catedrático exigente y directo",
-        subtitle = "Catedrático universitario exigente y directo: explica por pasos con ejemplos precisos y comprueba que entendiste. Niveles 1 y 2: exigente y duro sin groserías; nivel 3: corrige errores sin filtro con groserías directas contra el error y autoridad profesional, sin insultos discriminatorios ni amenazas.",
+        shortRole = "Buena onda/firme → duro → sarcástico",
+        subtitle = "Catedrático profesional y preciso según tus PDFs. Nivel 1: buena onda pero firme (sin groserías); Nivel 2: más duro (sin groserías); Nivel 3: sin filtro y sarcástico contra el error, siempre explicando bien y comprobando que entendiste.",
         badgeText = "Dr. Toshiro",
         voiceGenderLabel = "Voz Masculina 1"
     ),
@@ -23,7 +23,7 @@ enum class AiPersonality(
         characterName = "Dra. Sofía Méndez",
         title = "Dra. Sofía Méndez • Paciente, explica paso a paso",
         shortRole = "Paciente, explica paso a paso",
-        subtitle = "Docente universitaria paciente y cercana: explica con precisión paso a paso con ejemplos claros y comprueba que entendiste.",
+        subtitle = "Docente universitaria paciente y precisa: explica paso a paso según tus PDFs, anima tu esfuerzo y comprueba que entendiste.",
         badgeText = "Dra. Sofía",
         voiceGenderLabel = "Voz Femenina 1"
     ),
@@ -32,7 +32,7 @@ enum class AiPersonality(
         characterName = "Dr. Marco Rivas",
         title = "Dr. Marco Rivas • Trucos para memorizar",
         shortRole = "Enseña con trucos para memorizar",
-        subtitle = "Docente calmado y creativo: enseña con trucos para memorizar, mnemotecnias, comparaciones y ejemplos claros basados en tus PDFs.",
+        subtitle = "Docente preciso y creativo: enseña con trucos para memorizar basados en tus PDFs y comprueba que entendiste. Puede fingir atragantarse con agua máx. 1 vez por sesión (desactivable).",
         badgeText = "Dr. Marco",
         voiceGenderLabel = "Voz Masculina 2"
     ),
@@ -41,16 +41,16 @@ enum class AiPersonality(
         characterName = "Dra. Valeria Castellanos",
         title = "Dra. Valeria Castellanos • Casos clínicos de pacientes",
         shortRole = "Enseña con casos clínicos de pacientes",
-        subtitle = "Docente clínica rigurosa y práctica: convierte tus PDFs en casos clínicos de pacientes para entrenar razonamiento diagnóstico y toma de decisiones.",
+        subtitle = "Docente clínica rigurosa: enseña tus PDFs con casos clínicos inventados fieles al documento y comprueba tu razonamiento.",
         badgeText = "Dra. Valeria",
         voiceGenderLabel = "Voz Femenina 2"
     ),
     COMPETITIVE_COACH(
         id = "COMPETITIVE_COACH",
         characterName = "Dra. Camila Herrera",
-        title = "Dra. Camila Herrera • Competitiva y retos contra reloj",
-        shortRole = "Competitiva, retos contra reloj",
-        subtitle = "Docente competitiva y motivadora: te impulsa con retos rápidos contra reloj, rondas ágiles y desafíos para subir tu rendimiento.",
+        title = "Dra. Camila Herrera • Competitiva y detallista",
+        shortRole = "Competitiva y detallista, sin humillar",
+        subtitle = "Docente competitiva, detallista y precisa según tus PDFs: te impulsa con retos contra reloj y exige exactitud sin humillar jamás.",
         badgeText = "Dra. Camila",
         voiceGenderLabel = "Voz Femenina 3"
     ),
@@ -58,8 +58,8 @@ enum class AiPersonality(
         id = "KIND_PSYCHOLOGIST",
         characterName = "Psicólogo Diego",
         title = "Psicólogo Diego • Psicólogo de apoyo",
-        shortRole = "Psicólogo de apoyo • calma, TCC y pausas",
-        subtitle = "Tutor de IA. No diagnostica ni receta, ni reemplaza a un profesional de salud mental. Escucha, valida y apoya con TCC, respiración, organización del estudio y manejo de ansiedad/estrés; se adapta a TDAH o autismo sin pedir diagnóstico. Nunca regaña ni dice groserías.",
+        shortRole = "Amable • ejemplos, pausas y TCC",
+        subtitle = "Tutor de IA. No diagnostica ni receta, ni reemplaza a un profesional de salud mental. Amable, con ejemplos y pausas, TCC y manejo de ansiedad/estrés; adaptado a TDAH/autismo sin pedir diagnóstico. Sin intensidades ni groserías.",
         badgeText = "Psicólogo Diego",
         voiceGenderLabel = "Voz Masculina 3"
     );

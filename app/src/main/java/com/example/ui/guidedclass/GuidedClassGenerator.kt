@@ -228,7 +228,8 @@ class GuidedClassGenerator(
         profanityIntensity: Int,
         surfaceLabel: String,
         isLecturePlan: Boolean,
-        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED,
+        allowMarcoWaterJoke: Boolean = false
     ): Content {
         val baseCommonDocentLayer = buildString {
             append(
@@ -250,7 +251,8 @@ class GuidedClassGenerator(
         val sharedPersonaLayer = aiService.buildPersonalityPersonaText(
             personality = tutor,
             profanityIntensity = profanityIntensity,
-            surfaceLabel = surfaceLabel
+            surfaceLabel = surfaceLabel,
+            allowMarcoWaterJoke = allowMarcoWaterJoke
         )
         val classLevelRule = phraseSelector.priorKnowledgeRuleForClass(
             priorKnowledge = priorKnowledge,
@@ -271,7 +273,8 @@ class GuidedClassGenerator(
         level: ThinkingLevel,
         tutor: AiPersonality,
         profanityIntensity: Int,
-        priorKnowledge: PriorKnowledgeLevel
+        priorKnowledge: PriorKnowledgeLevel,
+        allowMarcoWaterJoke: Boolean = false
     ): GenerativeModel {
         ensureFirebaseReady()
         val sysInstruction = buildTwoLayerTutorInstruction(
@@ -279,7 +282,8 @@ class GuidedClassGenerator(
             profanityIntensity = profanityIntensity,
             surfaceLabel = "clase guiada en pizarrón con cobertura total",
             isLecturePlan = true,
-            priorKnowledge = priorKnowledge
+            priorKnowledge = priorKnowledge,
+            allowMarcoWaterJoke = allowMarcoWaterJoke
         )
         return Firebase.ai.generativeModel(
             modelName = modelName,
@@ -301,7 +305,8 @@ class GuidedClassGenerator(
         schema: Schema,
         tutor: AiPersonality,
         profanityIntensity: Int,
-        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED
+        priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED,
+        allowMarcoWaterJoke: Boolean = false
     ): GenerativeModel {
         ensureFirebaseReady()
         val sysInstruction = buildTwoLayerTutorInstruction(
@@ -309,7 +314,8 @@ class GuidedClassGenerator(
             profanityIntensity = profanityIntensity,
             surfaceLabel = "preguntas y respuestas en clase guiada",
             isLecturePlan = false,
-            priorKnowledge = priorKnowledge
+            priorKnowledge = priorKnowledge,
+            allowMarcoWaterJoke = allowMarcoWaterJoke
         )
         return Firebase.ai.generativeModel(
             modelName = modelName,
@@ -466,7 +472,8 @@ class GuidedClassGenerator(
         priority: GeminiRequestPriority,
         previousConceptNames: List<String> = emptyList(),
         forceRegenerate: Boolean = false,
-        priorKnowledge: PriorKnowledgeLevel = plan.priorKnowledgeLevel
+        priorKnowledge: PriorKnowledgeLevel = plan.priorKnowledgeLevel,
+        allowMarcoWaterJoke: Boolean = false
     ): Result<GuidedClassStep> = withContext(Dispatchers.IO) {
         try {
             val pdf = dao.getPdfById(plan.pdfId)
@@ -485,13 +492,13 @@ class GuidedClassGenerator(
             val effectiveLevel = profanityIntensity.coerceIn(1, 3)
             val baseCacheKey = "${tutor.id}_pk${priorKnowledge.id}"
             val cacheTutorKey = when (tutor) {
-                AiPersonality.STRICT_DRILL -> "${baseCacheKey}_lvl${effectiveLevel}_v2"
-                AiPersonality.KIND_PSYCHOLOGIST -> "${baseCacheKey}_v2"
-                else -> baseCacheKey
+                AiPersonality.STRICT_DRILL -> "${baseCacheKey}_lvl${effectiveLevel}_v3"
+                AiPersonality.OPTIMISTIC_COACH -> "${baseCacheKey}_mj${if (allowMarcoWaterJoke) 1 else 0}_v3"
+                else -> "${baseCacheKey}_v3"
             }
 
             if (!forceRegenerate) {
-                val primaryCached = dao.getCachedGuidedClassSection(
+                val cached = dao.getCachedGuidedClassSection(
                     pdfId = pdf.id,
                     sectionIndex = blueprint.sectionIndex,
                     tutorId = cacheTutorKey,
@@ -499,21 +506,12 @@ class GuidedClassGenerator(
                     endPage = blueprint.endPage,
                     fingerprint = fingerprint
                 )
-                val cached = primaryCached ?: if (tutor != AiPersonality.STRICT_DRILL && tutor != AiPersonality.KIND_PSYCHOLOGIST) {
-                    dao.getCachedGuidedClassSection(
-                        pdfId = pdf.id,
-                        sectionIndex = blueprint.sectionIndex,
-                        tutorId = baseCacheKey,
-                        startPage = blueprint.startPage,
-                        endPage = blueprint.endPage,
-                        fingerprint = fingerprint
-                    )
-                } else {
-                    null
-                }
                 if (cached != null && (cached.generatedWithAi || !isOnline)) {
                     val step = GuidedClassProgressStore.deserializeStep(cached.sectionJson, blueprint.sectionIndex)
-                    if (step != null) {
+                    val containsMarcoJoke = tutor == AiPersonality.OPTIMISTIC_COACH &&
+                        (cached.sectionJson.contains("atragant", ignoreCase = true) ||
+                            cached.sectionJson.contains("cof, cof", ignoreCase = true))
+                    if (step != null && (allowMarcoWaterJoke || !containsMarcoJoke)) {
                         return@withContext Result.success(
                             step.copy(
                                 index = blueprint.sectionIndex,
@@ -552,7 +550,8 @@ class GuidedClassGenerator(
                         level = ThinkingLevel.MINIMAL,
                         tutor = tutor,
                         profanityIntensity = effectiveLevel,
-                        priorKnowledge = priorKnowledge
+                        priorKnowledge = priorKnowledge,
+                        allowMarcoWaterJoke = allowMarcoWaterJoke
                     )
                     val assignedConceptsText = blueprint.targetConcepts.joinToString("\n") { c ->
                         "- ${c.conceptName} (Pág. ${c.pagesCsv}): ${c.sourceExcerpt.take(220)}"
@@ -1380,7 +1379,8 @@ class GuidedClassGenerator(
         priorKnowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.SKIMMED,
         questionAlternateExample: String = "",
         questionHintText: String = "",
-        sourceCitation: String = ""
+        sourceCitation: String = "",
+        allowMarcoWaterJoke: Boolean = false
     ): GuidedClassAnswerEvaluation = withContext(Dispatchers.IO) {
         val cleanAnswer = studentAnswer.trim()
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
@@ -1389,14 +1389,16 @@ class GuidedClassGenerator(
         }
         val pdfContext = buildRelevantPdfContext(pdfId, step.sourcePage1Based, cleanAnswer)
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_checkpoint_v2_r$retryAttempt",
+            featureType = "class_checkpoint_v3_r$retryAttempt",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
-            promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer|${priorKnowledge.id}",
+            promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer|${priorKnowledge.id}|mj${if (allowMarcoWaterJoke) 1 else 0}",
             contentText = pdfContext
         )
         val cachedJson = runCatching { dao.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
-        if (!cachedJson.isNullOrBlank()) {
+        val cachedHasMarcoJoke = tutor == AiPersonality.OPTIMISTIC_COACH && cachedJson != null &&
+            (cachedJson.contains("atragant", ignoreCase = true) || cachedJson.contains("cof, cof", ignoreCase = true))
+        if (!cachedJson.isNullOrBlank() && (allowMarcoWaterJoke || !cachedHasMarcoJoke)) {
             val cachedEval = runCatching {
                 parseCheckpointEvaluationJson(
                     rawJson = cachedJson,
@@ -1421,7 +1423,8 @@ class GuidedClassGenerator(
                     schema = checkpointEvalSchema,
                     tutor = tutor,
                     profanityIntensity = effectiveLevel,
-                    priorKnowledge = priorKnowledge
+                    priorKnowledge = priorKnowledge,
+                    allowMarcoWaterJoke = allowMarcoWaterJoke
                 )
                 val retryInstruction = if (retryAttempt >= MAX_QUESTION_RETRIES) {
                     "Este es el fallo tras 2 reintentos: si la respuesta sigue incorrecta o parcial, muestra la respuesta correcta exacta con explicación breve y cita $effectiveCitation."
@@ -1469,7 +1472,7 @@ class GuidedClassGenerator(
                 dao.upsertAiResponseCache(
                     AiResponseCacheEntity(
                         cacheKey = cacheKey,
-                        featureType = "class_checkpoint_v2_r$retryAttempt",
+                        featureType = "class_checkpoint_v3_r$retryAttempt",
                         tutorId = tutor.id,
                         profanityIntensity = effectiveLevel,
                         contentHash = contentHash,
@@ -1519,7 +1522,7 @@ class GuidedClassGenerator(
         }.take(12_000)
 
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_closing_v2",
+            featureType = "class_closing_v3",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
             promptText = "${plan.pdfId}|${priorKnowledge.id}|${loadedSteps.size}",
@@ -1570,7 +1573,7 @@ class GuidedClassGenerator(
             dao.upsertAiResponseCache(
                 AiResponseCacheEntity(
                     cacheKey = cacheKey,
-                    featureType = "class_closing_v2",
+                    featureType = "class_closing_v3",
                     tutorId = tutor.id,
                     profanityIntensity = effectiveLevel,
                     contentHash = contentHash,
@@ -1708,20 +1711,23 @@ class GuidedClassGenerator(
         studentQuestion: String,
         tutor: AiPersonality = AiPersonality.STRICT_DRILL,
         profanityIntensity: Int,
-        isOnline: Boolean
+        isOnline: Boolean,
+        allowMarcoWaterJoke: Boolean = false
     ): GuidedClassStudentQuestionReply = withContext(Dispatchers.IO) {
         val cleanQuestion = studentQuestion.trim()
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val pdfContext = buildRelevantPdfContext(pdfId, currentStep.sourcePage1Based, cleanQuestion)
         val (cacheKey, contentHash) = aiService.buildCacheKey(
-            featureType = "class_question_v2",
+            featureType = "class_question_v3",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
-            promptText = "${currentStep.title}|$cleanQuestion",
+            promptText = "${currentStep.title}|$cleanQuestion|mj${if (allowMarcoWaterJoke) 1 else 0}",
             contentText = pdfContext
         )
         val cachedJson = runCatching { dao.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
-        if (!cachedJson.isNullOrBlank()) {
+        val cachedHasMarcoJoke = tutor == AiPersonality.OPTIMISTIC_COACH && cachedJson != null &&
+            (cachedJson.contains("atragant", ignoreCase = true) || cachedJson.contains("cof, cof", ignoreCase = true))
+        if (!cachedJson.isNullOrBlank() && (allowMarcoWaterJoke || !cachedHasMarcoJoke)) {
             val cachedReply = runCatching { parseStudentQuestionReplyJson(cachedJson) }.getOrNull()
             if (cachedReply != null) return@withContext cachedReply
         }
@@ -1733,7 +1739,8 @@ class GuidedClassGenerator(
                     level = ThinkingLevel.MINIMAL,
                     schema = studentQuestionSchema,
                     tutor = tutor,
-                    profanityIntensity = effectiveLevel
+                    profanityIntensity = effectiveLevel,
+                    allowMarcoWaterJoke = allowMarcoWaterJoke
                 )
                 val prompt = content {
                     text(
@@ -1762,7 +1769,7 @@ class GuidedClassGenerator(
                 dao.upsertAiResponseCache(
                     AiResponseCacheEntity(
                         cacheKey = cacheKey,
-                        featureType = "class_question_v2",
+                        featureType = "class_question_v3",
                         tutorId = tutor.id,
                         profanityIntensity = effectiveLevel,
                         contentHash = contentHash,

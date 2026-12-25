@@ -327,6 +327,7 @@ fun PersonalityAndVoiceSheet(
     onSelectPersonality: (AiPersonality) -> Unit,
     onSetProfanityIntensity: (Int) -> Unit,
     onSetSyncVoice: (Boolean) -> Unit,
+    onSetMarcoWaterJokeEnabled: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -427,9 +428,9 @@ fun PersonalityAndVoiceSheet(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val activeLevel = preferences.profanityIntensity.coerceIn(1, 3)
                         val intensityLabel = when (activeLevel) {
-                            3 -> "Nivel 3 (por defecto): Sin filtro — el más duro, groserías directas contra el error y explicación profesional completa"
-                            2 -> "Nivel 2: Duro — exigente y frontal contra el error, sin groserías, con explicación clara"
-                            else -> "Nivel 1: Firme — cortante y tajante contra el error, sin groserías"
+                            3 -> "Nivel 3 (por defecto): Sin filtro y sarcástico — groserías directas contra el error y explicación profesional completa"
+                            2 -> "Nivel 2: Más duro — exigente y frontal contra el error, sin groserías, con explicación clara"
+                            else -> "Nivel 1: Buena onda pero firme — cercano y respetuoso, pero exigente, sin groserías"
                         }
                         Text("Intensidad de Dr. Toshiro Nakamura (Nivel $activeLevel)", style = MaterialTheme.typography.titleMedium)
                         Text(intensityLabel, style = MaterialTheme.typography.bodySmall)
@@ -445,9 +446,37 @@ fun PersonalityAndVoiceSheet(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text("1 • Firme", style = MaterialTheme.typography.labelSmall)
-                            Text("2 • Duro", style = MaterialTheme.typography.labelSmall)
+                            Text("2 • Más duro", style = MaterialTheme.typography.labelSmall)
                             Text("3 • Sin filtro", style = MaterialTheme.typography.labelSmall)
                         }
+                    }
+                }
+            }
+
+            if (preferences.personality == AiPersonality.OPTIMISTIC_COACH) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Broma del agua (Dr. Marco Rivas)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Finge atragantarse con agua como máximo una vez por sesión.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Switch(
+                            checked = preferences.marcoWaterJokeEnabled,
+                            onCheckedChange = onSetMarcoWaterJokeEnabled,
+                            modifier = Modifier.testTag("marco_water_joke_switch")
+                        )
                     }
                 }
             }

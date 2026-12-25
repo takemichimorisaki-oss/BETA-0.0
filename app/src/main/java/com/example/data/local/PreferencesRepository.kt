@@ -48,7 +48,8 @@ data class UserStudyPreferences(
     val completedPlanDays: Set<String> = emptySet(),
     val geminiRpmLimit: Int = GeminiRateLimiterQueue.DEFAULT_RPM,
     val dailyQuotaResetAtMs: Long = 0L,
-    val dailyQuotaResetLabel: String = ""
+    val dailyQuotaResetLabel: String = "",
+    val marcoWaterJokeEnabled: Boolean = true
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -59,6 +60,7 @@ class PreferencesRepository(private val context: Context) {
         val PROFANITY_SCALE_V3 = booleanPreferencesKey("profanity_scale_v3")
         val VOICE_PROFILE = stringPreferencesKey("voice_profile")
         val SYNC_VOICE = booleanPreferencesKey("sync_voice")
+        val MARCO_WATER_JOKE_ENABLED = booleanPreferencesKey("marco_water_joke_enabled")
         val LAST_BACKUP = longPreferencesKey("last_backup")
         val COLOR_PALETTE = stringPreferencesKey("color_palette")
 
@@ -143,7 +145,8 @@ class PreferencesRepository(private val context: Context) {
             geminiRpmLimit = (prefs[Keys.GEMINI_RPM_LIMIT] ?: GeminiRateLimiterQueue.DEFAULT_RPM)
                 .coerceIn(GeminiRateLimiterQueue.MIN_RPM, GeminiRateLimiterQueue.MAX_RPM),
             dailyQuotaResetAtMs = prefs[Keys.DAILY_QUOTA_RESET_AT_MS] ?: 0L,
-            dailyQuotaResetLabel = prefs[Keys.DAILY_QUOTA_RESET_LABEL] ?: ""
+            dailyQuotaResetLabel = prefs[Keys.DAILY_QUOTA_RESET_LABEL] ?: "",
+            marcoWaterJokeEnabled = prefs[Keys.MARCO_WATER_JOKE_ENABLED] ?: true
         )
     }
 
@@ -266,6 +269,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSyncVoiceWithPersonality(sync: Boolean) {
         context.senseiDataStore.edit { it[Keys.SYNC_VOICE] = sync }
+    }
+
+    suspend fun setMarcoWaterJokeEnabled(enabled: Boolean) {
+        context.senseiDataStore.edit { it[Keys.MARCO_WATER_JOKE_ENABLED] = enabled }
     }
 
     suspend fun clearLegacyTtsPreferences() {

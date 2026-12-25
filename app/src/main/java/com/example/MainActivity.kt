@@ -266,6 +266,7 @@ private fun SenseiPinguiApp(
                 onSelectPersonality = viewModel::setPersonality,
                 onSetProfanityIntensity = viewModel::setProfanityIntensity,
                 onSetSyncVoice = viewModel::setSyncVoiceWithPersonality,
+                onSetMarcoWaterJokeEnabled = viewModel::setMarcoWaterJokeEnabled,
                 onDismiss = { showPersonalitySheet = false }
             )
         }

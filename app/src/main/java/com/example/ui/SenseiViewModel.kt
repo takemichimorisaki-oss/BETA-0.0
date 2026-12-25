@@ -236,6 +236,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val _penguinReaction = MutableStateFlow(PenguinTransientReaction())
     private val _wokenUpThisSession = MutableStateFlow(false)
     private var liveOralAttemptId: String = UUID.randomUUID().toString()
+    private var marcoWaterJokeUsedInChat: Boolean = false
     private var lastPenguinPhrase: String? = null
 
     private fun pickNonRepeatingPhrase(candidates: List<String>): String {
@@ -1451,6 +1452,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             }
 
             if (mode == StudyMode.TUTOR_CHAT) {
+                marcoWaterJokeUsedInChat = false
                 val p = preferences.value
                 val retrieved = retrievePdfContextForTopics(chosenIds)
                 val excerpts = retrieved.excerpts
@@ -1643,37 +1645,37 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val text = when (personality) {
             AiPersonality.STRICT_DRILL -> if (hasPdfs) {
                 when (profanityIntensity.coerceIn(1, 3)) {
-                    3 -> "Soy Dr. Toshiro Nakamura (Nivel 3 sin filtro). Ya tengo tus PDFs de $topicLabel frente a mí. Aquí no vengo a perder el tiempo ni a solapar pendejadas: dime qué no entiendes o qué quieres demostrar, y prepárate porque si dices una mierda te lo voy a decir sin filtro antes de explicártelo al detalle."
-                    2 -> "Soy Dr. Toshiro Nakamura (Nivel 2). Tengo tus PDFs de $topicLabel listos. Pregunta en serio; si contestas tonterías te voy a corregir duro y sin rodeos antes de explicártelo bien."
-                    else -> "Soy Dr. Toshiro Nakamura (Nivel 1). Tengo tus PDFs de $topicLabel listos. Pregunta con seriedad o pon a prueba tu respuesta; si fallas, te lo señalaré de inmediato y luego te daré la explicación exacta."
+                    3 -> "Soy Dr. Toshiro Nakamura. Vamos directo al punto: ya tengo tus PDFs de $topicLabel frente a mí. Aquí no solapo excusas ni respuestas mediocres; si sueltas una pendejada te lo diré sin filtro y con sarcasmo antes de explicártelo con precisión. A ver, demuestra qué sabes."
+                    2 -> "Soy Dr. Toshiro Nakamura. Aquí no venimos a pasear: ya tengo tus PDFs de $topicLabel listos. Espero respuestas precisas y fundamentadas; si fallas, seré duro y directo antes de corregirte paso a paso. ¿Qué quieres atacar primero?"
+                    else -> "Soy Dr. Toshiro Nakamura. Ya tengo tus PDFs de $topicLabel listos. Vamos con buena actitud, pero con estándar alto: sin rodeos, dime qué duda tienes o ponte a prueba y yo me aseguro de que lo domines."
                 }
             } else {
-                "Soy Dr. Toshiro Nakamura. No veo PDFs cargados en $topicLabel todavía. Sube tus documentos primero o dime qué duda puntual tienes y te aviso qué falta en tu material."
+                "Soy Dr. Toshiro Nakamura. No veo PDFs cargados en $topicLabel todavía. Sube tus documentos primero para exigirte sobre tu material real; mientras tanto dime qué duda puntual tienes."
             }
             AiPersonality.CALM_MENTOR -> if (hasPdfs) {
-                "¡Hola! Soy la Dra. Sofía Méndez. Ya cargué tus PDFs de $topicLabel. Dime qué tema o duda quieres revisar y lo vamos viendo paso a paso, con ejemplos claros y comprobando que todo quede entendido."
+                "¡Hola! Qué gusto estudiar contigo, soy la Dra. Sofía Méndez. Ya tengo tus PDFs de $topicLabel. Vamos paso a paso y sin prisas: dime qué parte quieres revisar y nos aseguramos juntos de que todo quede clarísimo."
             } else {
-                "¡Hola! Soy la Dra. Sofía Méndez. Aún no veo PDFs cargados en $topicLabel, así que si subes tus documentos podré explicarte paso a paso con ejemplos sacados directo de tus apuntes."
+                "¡Hola! Soy la Dra. Sofía Méndez. Aún no veo PDFs cargados en $topicLabel; cuando los subas, los revisamos paso a paso con calma y ejemplos claros."
             }
             AiPersonality.OPTIMISTIC_COACH -> if (hasPdfs) {
-                "Qué tal, soy el Dr. Marco Rivas. Tengo listos tus PDFs de $topicLabel. Pregúntame lo que necesites y te lo explico con trucos para memorizar, mnemotecnias y comparaciones fáciles."
+                "¡Qué tal! Soy el Dr. Marco Rivas y ya traigo listos tus PDFs de $topicLabel. Dime qué te cuesta fijar y lo volvemos inolvidable con trucos de memoria y comparaciones sencillas."
             } else {
-                "Qué tal, soy el Dr. Marco Rivas. Aún no hay PDFs cargados en $topicLabel, pero cuando los importes armamos trucos para memorizar cada concepto clave."
+                "¡Qué tal! Soy el Dr. Marco Rivas. Aún no hay PDFs cargados en $topicLabel, pero en cuanto los importes armamos trucos para memorizar cada idea clave."
             }
             AiPersonality.CLINICAL_CASES -> if (hasPdfs) {
-                "Hola, soy la Dra. Valeria Castellanos. Ya revisé tus PDFs de $topicLabel. Vamos a dominar el tema con casos clínicos de pacientes y razonamiento aplicado."
+                "Hola, soy la Dra. Valeria Castellanos. Ya revisé tus PDFs de $topicLabel. Pasemos visita: elige un tema y lo aterrizamos con un caso clínico inventado fiel a tu material."
             } else {
-                "Hola, soy la Dra. Valeria Castellanos. Aún no hay PDFs cargados en $topicLabel. Cuando subas tu material, lo trabajamos con casos clínicos de pacientes."
+                "Hola, soy la Dra. Valeria Castellanos. Aún no hay PDFs en $topicLabel; cuando subas tu material, lo entrenamos con casos clínicos inventados."
             }
             AiPersonality.COMPETITIVE_COACH -> if (hasPdfs) {
-                "¡Listo para competir! Soy la Dra. Camila Herrera. Ya tengo tus PDFs de $topicLabel; dime qué quieres repasar y arrancamos con retos contra reloj para subir tu nivel."
+                "¡En sus marcas! Soy la Dra. Camila Herrera. Ya tengo tus PDFs de $topicLabel listos: vamos a buscar precisión en cada detalle y a superar tu marca personal. ¿Por qué tema arrancamos?"
             } else {
-                "¡Hola! Soy la Dra. Camila Herrera. Cuando subas tus PDFs de $topicLabel, los entrenamos con retos rápidos contra reloj."
+                "¡En sus marcas! Soy la Dra. Camila Herrera. Cuando subas tus PDFs de $topicLabel, los entrenamos con retos ágiles y mucho ojo al detalle."
             }
             AiPersonality.KIND_PSYCHOLOGIST -> if (hasPdfs) {
-                "Hola, soy Psicólogo Diego. Estoy aquí para escucharte y acompañarte con tus PDFs de $topicLabel con calma, pasos concretos y técnicas prácticas de estudio.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
+                "Hola, me alegra acompañarte hoy. Soy Psicólogo Diego. Ya tengo tus PDFs de $topicLabel listos para verlos con calma, ejemplos claros y pausas cuando lo necesites.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
             } else {
-                "Hola, soy Psicólogo Diego. Cuando subas tus PDFs de $topicLabel, los vemos con calma, sin presión y paso a paso.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
+                "Hola, soy Psicólogo Diego. Cuando subas tus PDFs de $topicLabel, avanzamos con calma, sin presión y con pequeños pasos.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
             }
         }
         return TutorChatMessage(
@@ -1759,6 +1761,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
                     .ifEmpty { topics.value.map { it.name } }
 
+                val canUseMarcoWaterJoke = p.personality == AiPersonality.OPTIMISTIC_COACH &&
+                    p.marcoWaterJokeEnabled &&
+                    !marcoWaterJokeUsedInChat
                 val reply = ai.chatWithTutor(
                     userMessage = promptText,
                     recentHistory = priorHistory,
@@ -1769,8 +1774,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     isOnline = isOnline.value,
                     localChunks = localChunks,
                     pdfTitlesById = pdfTitlesById,
-                    preferredPage = preferredPage
+                    preferredPage = preferredPage,
+                    allowMarcoWaterJoke = canUseMarcoWaterJoke
                 )
+                if (canUseMarcoWaterJoke &&
+                    (reply.text.contains("atragant", ignoreCase = true) ||
+                        reply.text.contains("cof, cof", ignoreCase = true))
+                ) {
+                    marcoWaterJokeUsedInChat = true
+                }
                 val botEntry = TutorChatMessage(
                     id = "bot_${System.currentTimeMillis()}",
                     isUser = false,
@@ -1814,6 +1826,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun clearTutorChat() {
+        marcoWaterJokeUsedInChat = false
         viewModelScope.launch {
             val st = _studyState.value
             val p = preferences.value
@@ -1889,7 +1902,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 voiceProfile = p.voiceProfile,
                 topicNames = topicNames,
                 sampleQuestions = st.questions,
-                pdfExcerpts = retrieved.excerpts
+                pdfExcerpts = retrieved.excerpts,
+                marcoWaterJokeEnabled = p.marcoWaterJokeEnabled
             )
         }
     }
@@ -3248,6 +3262,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setProfanityIntensity(level: Int) {
         viewModelScope.launch { prefs.setProfanityIntensity(level) }
+    }
+
+    fun setMarcoWaterJokeEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setMarcoWaterJokeEnabled(enabled) }
     }
 
     fun setVoiceProfile(profile: TtsVoiceProfile) {
