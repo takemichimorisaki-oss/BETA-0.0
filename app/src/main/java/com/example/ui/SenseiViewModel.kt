@@ -26,6 +26,7 @@ import com.example.data.local.TopicEntity
 import com.example.data.local.UserStudyPreferences
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.DiagnosticLogEntry
+import com.example.data.util.ErrorMemoryHelper
 import com.example.data.pdf.ConceptMapGenerator
 import com.example.data.pdf.ConceptMapPdfDiagnostics
 import com.example.data.pdf.ConceptMapPdfSectionStats
@@ -132,6 +133,7 @@ data class StudySessionUiState(
     val activePdfContextSummary: String = "",
     val activePdfContextShortSummary: String = "",
     val retryErrorEntryId: Long? = null,
+    val preReviewReminder: String = "",
     // Infinite Exam & NotebookLM Flashcards state
     val isGeneratingBatch: Boolean = false,
     val batchNumber: Int = 1,
@@ -1451,6 +1453,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
 
+            val allErrors = dao.getAllErrorHistoryOnce()
+            val topicUnresolvedErrors = ErrorMemoryHelper.filterUnresolvedForTopics(allErrors, chosenIds)
+
             if (mode == StudyMode.TUTOR_CHAT) {
                 marcoWaterJokeUsedInChat = false
                 val p = preferences.value
@@ -1460,7 +1465,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val topicNames = chosenIds.mapNotNull { topicMap[it]?.name }
                 val summaryLabel = formatRetrievedContextSummary(retrieved, topicNames)
                 val shortSummaryLabel = formatRetrievedContextShortSummary(retrieved)
-                val welcomeMsg = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, excerpts.isNotEmpty())
+                val welcomeMsg = buildTutorWelcomeMessage(
+                    personality = p.personality,
+                    profanityIntensity = p.profanityIntensity,
+                    topicNames = topicNames,
+                    hasPdfs = excerpts.isNotEmpty(),
+                    topicUnresolvedErrors = topicUnresolvedErrors
+                )
                 _studyState.value = StudySessionUiState(
                     isActive = true,
                     attemptId = UUID.randomUUID().toString(),
@@ -1474,10 +1485,17 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
 
+            val p = preferences.value
             val retrievedSession = retrievePdfContextForTopics(chosenIds)
             val topicMap = topics.value.associateBy { it.id }
             val topicNames = chosenIds.mapNotNull { topicMap[it]?.name }
             val sessionContextSummary = formatRetrievedContextSummary(retrievedSession, topicNames)
+            val reminderEntry = sessionQuestions.firstOrNull()?.let { firstQ ->
+                ErrorMemoryHelper.findMatchingUnresolvedErrorsForQuestion(topicUnresolvedErrors, firstQ).firstOrNull()
+            } ?: topicUnresolvedErrors.firstOrNull()
+            val preReminder = if (mode != StudyMode.EXAM_SIMULATION && reminderEntry != null) {
+                ErrorMemoryHelper.buildPreReviewReminder(reminderEntry, p.personality, p.profanityIntensity)
+            } else ""
 
             _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
             _studyState.value = StudySessionUiState(
@@ -1487,7 +1505,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 selectedTopicIds = chosenIds,
                 questions = sessionQuestions,
                 currentIndex = 0,
-                activePdfContextSummary = sessionContextSummary
+                activePdfContextSummary = sessionContextSummary,
+                preReviewReminder = preReminder
             )
         }
     }
@@ -1639,10 +1658,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         personality: AiPersonality,
         profanityIntensity: Int,
         topicNames: List<String>,
-        hasPdfs: Boolean
+        hasPdfs: Boolean,
+        topicUnresolvedErrors: List<ErrorHistoryEntity> = emptyList()
     ): TutorChatMessage {
         val topicLabel = topicNames.joinToString(", ").ifBlank { "tus temas" }
-        val text = when (personality) {
+        val baseText = when (personality) {
             AiPersonality.STRICT_DRILL -> if (hasPdfs) {
                 when (profanityIntensity.coerceIn(1, 3)) {
                     3 -> "Soy Dr. Toshiro Nakamura. Vamos directo al punto: ya tengo tus PDFs de $topicLabel frente a mí. Aquí no solapo excusas ni respuestas mediocres; si sueltas una pendejada te lo diré sin filtro y con sarcasmo antes de explicártelo con precisión. A ver, demuestra qué sabes."
@@ -1678,12 +1698,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 "Hola, soy Psicólogo Diego. Cuando subas tus PDFs de $topicLabel, avanzamos con calma, sin presión y con pequeños pasos.\n${com.example.model.TutorCrisisSafety.DIEGO_AI_DISCLAIMER}."
             }
         }
+        val reminder = topicUnresolvedErrors.firstOrNull()?.let { latest ->
+            "\n\n" + ErrorMemoryHelper.buildPreReviewReminder(latest, personality, profanityIntensity)
+        }.orEmpty()
         return TutorChatMessage(
             id = "welcome_${System.currentTimeMillis()}",
             isUser = false,
             speakerName = personality.characterName,
             personality = personality,
-            text = text,
+            text = baseText + reminder,
             missingMaterialInfo = !hasPdfs
         )
     }
@@ -1761,6 +1784,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
                     .ifEmpty { topics.value.map { it.name } }
 
+                val topicWeakErrorsContext = ErrorMemoryHelper.formatTopicErrorsForAi(
+                    ErrorMemoryHelper.filterUnresolvedForTopics(
+                        dao.getAllErrorHistoryOnce(),
+                        st.selectedTopicIds
+                    )
+                )
                 val canUseMarcoWaterJoke = p.personality == AiPersonality.OPTIMISTIC_COACH &&
                     p.marcoWaterJokeEnabled &&
                     !marcoWaterJokeUsedInChat
@@ -1775,7 +1804,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     localChunks = localChunks,
                     pdfTitlesById = pdfTitlesById,
                     preferredPage = preferredPage,
-                    allowMarcoWaterJoke = canUseMarcoWaterJoke
+                    allowMarcoWaterJoke = canUseMarcoWaterJoke,
+                    topicWeakErrorsContext = topicWeakErrorsContext
                 )
                 if (canUseMarcoWaterJoke &&
                     (reply.text.contains("atragant", ignoreCase = true) ||
@@ -1833,7 +1863,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val retrieved = retrievePdfContextForTopics(st.selectedTopicIds)
             val topicMap = topics.value.associateBy { it.id }
             val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
-            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, retrieved.excerpts.isNotEmpty())
+            val topicErrors = ErrorMemoryHelper.filterUnresolvedForTopics(dao.getAllErrorHistoryOnce(), st.selectedTopicIds)
+            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, retrieved.excerpts.isNotEmpty(), topicErrors)
             _studyState.update {
                 it.copy(
                     chatMessages = listOf(welcome),
@@ -1864,7 +1895,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             )
             val topicMap = topics.value.associateBy { it.id }
             val topicNames = st.selectedTopicIds.mapNotNull { topicMap[it]?.name }
-            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, retrieved.excerpts.isNotEmpty())
+            val topicErrors = ErrorMemoryHelper.filterUnresolvedForTopics(dao.getAllErrorHistoryOnce(), st.selectedTopicIds)
+            val welcome = buildTutorWelcomeMessage(p.personality, p.profanityIntensity, topicNames, retrieved.excerpts.isNotEmpty(), topicErrors)
             _studyState.update {
                 it.copy(
                     mode = StudyMode.TUTOR_CHAT,
@@ -1896,6 +1928,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 maxChars = 18_000,
                 maxChunks = 24
             )
+            val topicWeakErrorsContext = ErrorMemoryHelper.formatTopicErrorsForAi(
+                ErrorMemoryHelper.filterUnresolvedForTopics(
+                    dao.getAllErrorHistoryOnce(),
+                    st.selectedTopicIds
+                )
+            )
             liveOral.startLiveExam(
                 personality = p.personality,
                 profanityIntensity = p.profanityIntensity,
@@ -1903,7 +1941,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 topicNames = topicNames,
                 sampleQuestions = st.questions,
                 pdfExcerpts = retrieved.excerpts,
-                marcoWaterJokeEnabled = p.marcoWaterJokeEnabled
+                marcoWaterJokeEnabled = p.marcoWaterJokeEnabled,
+                topicWeakErrorsContext = topicWeakErrorsContext
             )
         }
     }
@@ -2054,7 +2093,18 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
 
                 val p = preferences.value
                 val isAnchoredMode = st.mode == StudyMode.ACTIVE_STUDY || st.mode == StudyMode.EXAM_SIMULATION
-                val feedback = if (st.mode == StudyMode.INFINITE_EXAM || st.mode == StudyMode.SMART_REVIEW) {
+                val allErrorsForQuestion = dao.getAllErrorHistoryOnce()
+                val matchingUnresolvedErrors = ErrorMemoryHelper.findMatchingUnresolvedErrorsForQuestion(
+                    allErrors = allErrorsForQuestion,
+                    question = question,
+                    explicitErrorId = st.retryErrorEntryId
+                )
+                val topicErrorsForEval = matchingUnresolvedErrors.ifEmpty {
+                    ErrorMemoryHelper.filterUnresolvedForTopics(allErrorsForQuestion, setOf(question.topicId), maxCount = 3)
+                }
+                val topicWeakErrorsContext = ErrorMemoryHelper.formatTopicErrorsForAi(topicErrorsForEval, maxCount = 3)
+
+                val rawFeedback = if (st.mode == StudyMode.INFINITE_EXAM || st.mode == StudyMode.SMART_REVIEW) {
                     // Zero extra Gemini calls: local explanation templates in the tutor's style
                     TutorExplanationTemplates.evaluateExamAnswerLocally(
                         question = question,
@@ -2169,7 +2219,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                         chunkContext = chunkContext,
                         personality = p.personality,
                         profanityIntensity = p.profanityIntensity,
-                        isOnline = isOnline.value
+                        isOnline = isOnline.value,
+                        topicWeakErrorsContext = topicWeakErrorsContext
                     )
                     if (isAnchoredMode && question.sourceExcerpt.isNotBlank() && "Cita del fragmento:" !in rawEval.whyIsWrong) {
                         rawEval.copy(
@@ -2178,6 +2229,21 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     } else {
                         rawEval
                     }
+                }
+                val resolvedErrorOnSuccess = if (rawFeedback.isCorrect) matchingUnresolvedErrors.firstOrNull() else null
+                val feedback = if (resolvedErrorOnSuccess != null) {
+                    val overcomeMsg = ErrorMemoryHelper.buildErrorOvercomeMessage(
+                        entry = resolvedErrorOnSuccess,
+                        personality = p.personality,
+                        profanityIntensity = p.profanityIntensity,
+                        newCorrectAnswer = answer
+                    )
+                    val mergedComment = listOf(overcomeMsg, rawFeedback.senseiComment)
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
+                    rawFeedback.copy(senseiComment = mergedComment)
+                } else {
+                    rawFeedback
                 }
 
                 // Update spaced repetition priority
@@ -2261,8 +2327,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 val updatedFailedTopics = if (feedback.isCorrect) st.failedTopicIdsInSession else st.failedTopicIdsInSession + question.topicId
 
                 val retryErrorId = st.retryErrorEntryId
-                if (feedback.isCorrect && retryErrorId != null) {
-                    dao.markErrorResolved(retryErrorId)
+                if (feedback.isCorrect) {
+                    matchingUnresolvedErrors.forEach { err ->
+                        dao.markErrorResolved(err.id)
+                    }
+                    if (retryErrorId != null && matchingUnresolvedErrors.none { it.id == retryErrorId }) {
+                        dao.markErrorResolved(retryErrorId)
+                    }
                 }
 
                 // Exact Fish Economy: +1 fish per first-time correct answer
@@ -2273,8 +2344,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 if (feedback.isCorrect) {
                     triggerPenguinReaction(
                         mood = PenguinReactionMood.CELEBRATING,
-                        message = if (retryErrorId != null) {
-                            "¡Error corregido y dominado! ¡Toma confeti! 🐟✨"
+                        message = if (retryErrorId != null || matchingUnresolvedErrors.isNotEmpty()) {
+                            "¡Error corregido y superado! ¡Toma confeti! 🐟✨"
                         } else {
                             pickNonRepeatingPhrase(PenguinPhraseBank.correctCelebratePhrases)
                         }
@@ -2540,6 +2611,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 finishSession()
             }
         } else {
+            val nextQ = st.questions.getOrNull(nextIdx)
+            val p = preferences.value
+            val immediateReminder = if (st.mode != StudyMode.EXAM_SIMULATION && nextQ != null) {
+                ErrorMemoryHelper.findMatchingUnresolvedErrorsForQuestion(errorHistory.value, nextQ)
+                    .firstOrNull()
+                    ?.let { ErrorMemoryHelper.buildPreReviewReminder(it, p.personality, p.profanityIntensity) }
+                    .orEmpty()
+            } else ""
             _studyState.update {
                 it.copy(
                     currentIndex = nextIdx,
@@ -2557,7 +2636,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     currentVideoStepIdx = 0,
                     isVideoPlaying = false,
                     checkpointSelectedOption = null,
-                    checkpointBranchFeedback = null
+                    checkpointBranchFeedback = null,
+                    preReviewReminder = immediateReminder
                 )
             }
         }
@@ -3303,6 +3383,12 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 errorCount = 1,
                 lastResult = "WRONG"
             )
+            val p = preferences.value
+            val reminderText = ErrorMemoryHelper.buildPreReviewReminder(
+                entry = entry,
+                personality = p.personality,
+                profanityIntensity = p.profanityIntensity
+            )
             _penguinReaction.update { it.copy(mood = PenguinReactionMood.IDLE, message = null) }
             _studyState.value = StudySessionUiState(
                 isActive = true,
@@ -3311,7 +3397,8 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 selectedTopicIds = setOf(entry.topicId),
                 questions = listOf(targetQuestion),
                 currentIndex = 0,
-                retryErrorEntryId = entry.id
+                retryErrorEntryId = entry.id,
+                preReviewReminder = reminderText
             )
         }
     }

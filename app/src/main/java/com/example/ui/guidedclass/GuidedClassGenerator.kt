@@ -473,7 +473,8 @@ class GuidedClassGenerator(
         previousConceptNames: List<String> = emptyList(),
         forceRegenerate: Boolean = false,
         priorKnowledge: PriorKnowledgeLevel = plan.priorKnowledgeLevel,
-        allowMarcoWaterJoke: Boolean = false
+        allowMarcoWaterJoke: Boolean = false,
+        topicWeakErrorsContext: String = ""
     ): Result<GuidedClassStep> = withContext(Dispatchers.IO) {
         try {
             val pdf = dao.getPdfById(plan.pdfId)
@@ -580,6 +581,7 @@ class GuidedClassGenerator(
                             - En `qs`, incluye $qCountRule SOLO sobre lo recién explicado en este bloque.
                             - Cada pregunta en `qs` debe incluir `cite` (ej. "${plan.pdfTitle} • Pág. ${blueprint.startPage}"), `altEx` (un ejemplo DISTINTO basado en el PDF para re-explicar si falla) y `hint` (pista breve sin regalar la respuesta).
 
+                            ${if (topicWeakErrorsContext.isNotBlank()) "\n$topicWeakErrorsContext\n" else ""}
                             Material EXACTO del PDF:
                             $sourceMaterial
                             """.trimIndent()
@@ -1380,7 +1382,8 @@ class GuidedClassGenerator(
         questionAlternateExample: String = "",
         questionHintText: String = "",
         sourceCitation: String = "",
-        allowMarcoWaterJoke: Boolean = false
+        allowMarcoWaterJoke: Boolean = false,
+        topicWeakErrorsContext: String = ""
     ): GuidedClassAnswerEvaluation = withContext(Dispatchers.IO) {
         val cleanAnswer = studentAnswer.trim()
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
@@ -1392,7 +1395,7 @@ class GuidedClassGenerator(
             featureType = "class_checkpoint_v3_r$retryAttempt",
             tutorId = tutor.id,
             profanityIntensity = effectiveLevel,
-            promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer|${priorKnowledge.id}|mj${if (allowMarcoWaterJoke) 1 else 0}",
+            promptText = "$checkpointQuestion|$expectedAnswerHint|$cleanAnswer|${priorKnowledge.id}|mj${if (allowMarcoWaterJoke) 1 else 0}|err${topicWeakErrorsContext.hashCode()}",
             contentText = pdfContext
         )
         val cachedJson = runCatching { dao.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
@@ -1439,6 +1442,7 @@ class GuidedClassGenerator(
                         Respuesta esperada de referencia: ${expectedAnswerHint.ifBlank { step.expectedAnswerHint }}
                         Respuesta del estudiante: "$cleanAnswer"
                         Instrucción de reintento: $retryInstruction
+                        ${if (topicWeakErrorsContext.isNotBlank()) "\n$topicWeakErrorsContext\n" else ""}
                         Ejemplo original ya usado (NO repetir): ${step.clinicalExampleOrAnalogy.take(220)}
                         Contexto exacto del PDF:
                         ${pdfContext.take(10_000)}

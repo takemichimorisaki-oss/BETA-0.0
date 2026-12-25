@@ -495,6 +495,33 @@ fun StudySessionScreen(
             }
         }
 
+        if (studyState.preReviewReminder.isNotBlank() && studyState.feedback == null) {
+            item {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("pre_review_error_reminder_card"),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.medium
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Recuerdo de error pendiente",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = studyState.preReviewReminder,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+        }
+
         // Question Card (Strict Active Recall: never reveal answer before user attempt)
         item {
             Card(

@@ -1254,14 +1254,15 @@ class SenseiAiService(
         chunkContext: String,
         personality: AiPersonality,
         profanityIntensity: Int,
-        isOnline: Boolean
+        isOnline: Boolean,
+        topicWeakErrorsContext: String = ""
     ): EvaluationFeedback {
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val (cacheKey, contentHash) = buildCacheKey(
             featureType = "eval_answer",
             tutorId = personality.id,
             profanityIntensity = effectiveLevel,
-            promptText = "${question.questionText}|${question.correctAnswer}|$userAnswer",
+            promptText = "${question.questionText}|${question.correctAnswer}|$userAnswer|err${topicWeakErrorsContext.hashCode()}",
             contentText = chunkContext
         )
         val cachedJson = runCatching { cacheDao?.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
@@ -1306,6 +1307,7 @@ class SenseiAiService(
             4. En senseiComment refleja explícitamente la voz y carácter de tu tutor.
             5. Siempre incluye followUpQuestion: una pregunta clara de verificación para comprobar que el estudiante entendió de verdad.
             
+            ${if (topicWeakErrorsContext.isNotBlank()) "\n$topicWeakErrorsContext\n" else ""}
             Pregunta: ${question.questionText}
             Concepto clave esperado: ${question.keyConcept}
             Respuesta de referencia: ${question.correctAnswer}
@@ -1376,14 +1378,15 @@ class SenseiAiService(
         localChunks: List<PdfChunkEntity> = emptyList(),
         pdfTitlesById: Map<Long, String> = emptyMap(),
         preferredPage: Int? = null,
-        allowMarcoWaterJoke: Boolean = false
+        allowMarcoWaterJoke: Boolean = false,
+        topicWeakErrorsContext: String = ""
     ): TutorChatReply {
         val effectiveLevel = profanityIntensity.coerceIn(1, 3)
         val (cacheKey, contentHash) = buildCacheKey(
             featureType = "chat_tutor_v3",
             tutorId = personality.id,
             profanityIntensity = effectiveLevel,
-            promptText = userMessage,
+            promptText = "$userMessage|err${topicWeakErrorsContext.hashCode()}",
             contentText = "${topicNames.joinToString(",")}|$pdfContextText"
         )
         val cachedJson = runCatching { cacheDao?.getCachedAiResponse(cacheKey)?.responseJson }.getOrNull()
@@ -1437,6 +1440,7 @@ class SenseiAiService(
                - Psicólogo Diego: amable, ejemplos cotidianos y pausas; escucha, valida, usa TCC/respiración/organización/manejo de ansiedad y estrés, se adapta a TDAH o autismo sin pedir diagnóstico, una sola pregunta a la vez, no diagnostica ni receta, sin intensidades ni groserías.
             5. Texto plano limpio (sin bloques JSON, sin markdown ni etiquetas técnicas dentro de replyText).
             
+            ${if (topicWeakErrorsContext.isNotBlank()) "\n$topicWeakErrorsContext\n" else ""}
             Historial reciente:
             $historyBlock
             

@@ -15,6 +15,7 @@ import com.example.data.local.PdfDocumentEntity
 import com.example.data.pdf.ConceptMapProgress
 import com.example.data.pdf.PdfContextRetriever
 import com.example.data.pdf.PdfIndexingWorkScheduler
+import com.example.data.util.ErrorMemoryHelper
 import com.example.model.AiPersonality
 import com.example.model.PdfStatus
 import com.example.model.SmartReviewScheduler
@@ -508,6 +509,23 @@ class GuidedClassViewModel(
                     fishRewardNotice = null,
                     activeTutor = effectiveTutor
                 )
+            }
+
+            val topicUnresolvedErrors = ErrorMemoryHelper.filterUnresolvedForTopics(
+                dao.getAllErrorHistoryOnce(),
+                setOf(topic.topicId)
+            )
+            if (topicUnresolvedErrors.isNotEmpty()) {
+                val reminder = ErrorMemoryHelper.buildPreReviewReminder(
+                    entry = topicUnresolvedErrors.first(),
+                    personality = effectiveTutor,
+                    profanityIntensity = preferences.value.profanityIntensity
+                )
+                _uiState.update { curr ->
+                    val baseIntro = curr.openingIntroMessage.trim()
+                    if (baseIntro.contains(reminder)) curr
+                    else curr.copy(openingIntroMessage = listOf(baseIntro, reminder).filter { it.isNotBlank() }.joinToString("\n\n"))
+                }
             }
 
             ensureSectionLoadedAndEnter(initialStep, autoSpeak = true, forceRegenerate = forceRegenerate)
@@ -1118,7 +1136,22 @@ class GuidedClassViewModel(
                     val priorFailCount = st.questionRetryCounts[retryKey] ?: 0
                     val pk = st.priorKnowledgeLevel ?: plan.priorKnowledgeLevel
 
-                    val eval = generator.evaluateClassCheckpointAnswer(
+                    val allErrors = dao.getAllErrorHistoryOnce()
+                    val matchedErrorsForCheckpoint = ErrorMemoryHelper.findMatchingUnresolvedErrors(
+                        allErrors = allErrors,
+                        topicId = plan.topicId,
+                        questionId = null,
+                        questionText = qText,
+                        keyConcept = step.title
+                    )
+                    val topicWeakErrorsContext = ErrorMemoryHelper.formatTopicErrorsForAi(
+                        matchedErrorsForCheckpoint.ifEmpty {
+                            ErrorMemoryHelper.filterUnresolvedForTopics(allErrors, setOf(plan.topicId), maxCount = 3)
+                        },
+                        maxCount = 3
+                    )
+
+                    val rawEval = generator.evaluateClassCheckpointAnswer(
                         pdfId = plan.pdfId,
                         topicName = plan.topicName,
                         pdfTitle = plan.pdfTitle,
@@ -1134,11 +1167,26 @@ class GuidedClassViewModel(
                         questionAlternateExample = qItem?.alternateExample.orEmpty(),
                         questionHintText = qItem?.hintText.orEmpty(),
                         sourceCitation = sourceCitation,
-                        allowMarcoWaterJoke = canUseMarcoWaterJoke(currentTutor)
+                        allowMarcoWaterJoke = canUseMarcoWaterJoke(currentTutor),
+                        topicWeakErrorsContext = topicWeakErrorsContext
                     )
+                    val isCorrect = rawEval.verdict == ClassAnswerVerdict.CORRECT
+                    val eval = if (isCorrect && matchedErrorsForCheckpoint.isNotEmpty()) {
+                        val overcomeMsg = ErrorMemoryHelper.buildErrorOvercomeMessage(
+                            entry = matchedErrorsForCheckpoint.first(),
+                            personality = currentTutor,
+                            profanityIntensity = profanity,
+                            newCorrectAnswer = clean
+                        )
+                        rawEval.copy(
+                            spokenFeedback = listOf(overcomeMsg, rawEval.spokenFeedback)
+                                .filter { it.isNotBlank() }
+                                .joinToString("\n")
+                        )
+                    } else {
+                        rawEval
+                    }
                     markMarcoJokeIfPresent(currentTutor, eval.spokenFeedback, eval.boardCorrectionSummary, eval.alternateExample)
-
-                    val isCorrect = eval.verdict == ClassAnswerVerdict.CORRECT
                     val isQuestionResolved = isCorrect || eval.isMaxRetriesReveal
 
                     // Registrar acierto/fallo en el sistema de repaso espaciado existente
@@ -1192,6 +1240,9 @@ class GuidedClassViewModel(
                                 )
                             )
                         } else {
+                            matchedErrorsForCheckpoint.forEach { err ->
+                                dao.markErrorResolved(err.id)
+                            }
                             dao.recordTopicAttempt(plan.topicId, 0)
                         }
                     }
@@ -1472,6 +1523,10 @@ class GuidedClassViewModel(
                 emptyList()
             }
 
+            val topicWeakErrorsContext = ErrorMemoryHelper.formatTopicErrorsForAi(
+                ErrorMemoryHelper.filterUnresolvedForTopics(dao.getAllErrorHistoryOnce(), setOf(plan.topicId), maxCount = 4),
+                maxCount = 4
+            )
             val result = generator.loadOrGenerateSection(
                 plan = plan,
                 blueprint = bp,
@@ -1482,7 +1537,8 @@ class GuidedClassViewModel(
                 previousConceptNames = prevConcepts,
                 forceRegenerate = forceRegenerate,
                 priorKnowledge = pk,
-                allowMarcoWaterJoke = canUseMarcoWaterJoke(tutor)
+                allowMarcoWaterJoke = canUseMarcoWaterJoke(tutor),
+                topicWeakErrorsContext = topicWeakErrorsContext
             )
 
             if (result.isSuccess) {

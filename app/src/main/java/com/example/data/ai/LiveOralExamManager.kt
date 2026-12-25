@@ -157,7 +157,8 @@ class LiveOralExamManager(
         topicNames: List<String>,
         sampleQuestions: List<StudyQuestionEntity>,
         pdfExcerpts: List<String>,
-        marcoWaterJokeEnabled: Boolean = true
+        marcoWaterJokeEnabled: Boolean = true,
+        topicWeakErrorsContext: String = ""
     ): Content {
         val personaPrompt = when (personality) {
             AiPersonality.STRICT_DRILL -> buildString {
@@ -236,7 +237,8 @@ class LiveOralExamManager(
             - Temas activos seleccionados: ${topicNames.joinToString(", ").ifBlank { "Estudio General" }}.
             ${if (excerptsBank.isNotBlank()) "Fragmentos reales de los PDFs del estudiante (todo el documento y mapa de conceptos):\n$excerptsBank" else "AVISO: No hay fragmentos de PDF cargados todavía en estos temas; advierte esto si preguntan detalles específicos."}
             ${if (studyBank.isNotBlank()) "Preguntas clave del material:\n$studyBank" else "Si no hay preguntas indexadas aún, usa los fragmentos disponibles o pide definiciones y ejemplos concretos sobre los temas activos."}
-            - Comienza de inmediato saludando fiel a tu personalidad y lanzando la primera explicación breve con su pregunta de verificación.
+            ${if (topicWeakErrorsContext.isNotBlank()) "\n$topicWeakErrorsContext\n" else ""}
+            - Comienza de inmediato saludando fiel a tu personalidad${if (topicWeakErrorsContext.isNotBlank()) ", recordando brevemente su error previo en este tema según tu carácter e intensidad (Psicólogo Diego siempre con amabilidad)" else ""} y lanzando la primera explicación breve con su pregunta de verificación.
         """.trimIndent()
 
         return content { text(fullPrompt) }
@@ -249,7 +251,8 @@ class LiveOralExamManager(
         topicNames: List<String>,
         sampleQuestions: List<StudyQuestionEntity>,
         pdfExcerpts: List<String> = emptyList(),
-        marcoWaterJokeEnabled: Boolean = true
+        marcoWaterJokeEnabled: Boolean = true,
+        topicWeakErrorsContext: String = ""
     ) {
         if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -290,7 +293,8 @@ class LiveOralExamManager(
                     topicNames = topicNames,
                     sampleQuestions = sampleQuestions,
                     pdfExcerpts = pdfExcerpts,
-                    marcoWaterJokeEnabled = marcoWaterJokeEnabled
+                    marcoWaterJokeEnabled = marcoWaterJokeEnabled,
+                    topicWeakErrorsContext = topicWeakErrorsContext
                 )
 
                 var connectedSession: LiveSession? = null
