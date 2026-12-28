@@ -1,13 +1,20 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+   Reglas de respaldo para Android 7–11 (API 24–30).
+   Usa lista blanca (<include>) para respaldar solo la base de datos Room,
+   DataStore y las preferencias de progreso/voz, excluyendo automáticamente
+   PDFs, cachés (límite de 25 MB en la nube) y com.google.firebase.appcheck.debug.store.*
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Base de datos Room (incluye archivos WAL) -->
+    <include domain="database" path="sensei_pingui_local.db" />
+    <include domain="database" path="sensei_pingui_local.db-wal" />
+    <include domain="database" path="sensei_pingui_local.db-shm" />
+
+    <!-- DataStore de preferencias y progreso principal -->
+    <include domain="file" path="datastore/sensei_prefs.preferences_pb" />
+
+    <!-- SharedPreferences de progreso y configuración de voces -->
+    <include domain="sharedpref" path="sensei_guided_class_store.xml" />
+    <include domain="sharedpref" path="gemini_tts_service_prefs.xml" />
 </full-backup-content>
