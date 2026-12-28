@@ -22,6 +22,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.PublicPreviewAPI
 import com.google.firebase.ai.type.QuotaExceededException
@@ -29,7 +30,9 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.SpeechConfig
+import com.google.firebase.ai.type.SpeechMetadata
 import com.google.firebase.ai.type.Voice
+import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -115,6 +118,8 @@ class GeminiTtsService private constructor(context: Context) {
 
         private const val PREFS_NAME = "gemini_tts_service_prefs"
         private const val KEY_AUTO_READ = "auto_read_enabled"
+        private const val KEY_CACHE_SCHEMA_VERSION = "cache_schema_version"
+        private const val CACHE_SCHEMA_VERSION = "v2_verbatim"
         private const val CACHE_DIR_NAME = "gemini_tts_cache"
         private const val MAX_NON_INTRO_FILES = 80
         private const val MAX_CACHE_BYTES = 48L * 1024L * 1024L
@@ -271,6 +276,10 @@ class GeminiTtsService private constructor(context: Context) {
     private var androidTtsReady: CompletableDeferred<Boolean>? = null
     private val androidTtsLock = Any()
 
+    init {
+        invalidateLegacyPromptCacheIfNeeded()
+    }
+
     private val _uiState = MutableStateFlow(
         GeminiTtsUiState(
             autoReadEnabled = prefs.getBoolean(KEY_AUTO_READ, true),
@@ -278,6 +287,21 @@ class GeminiTtsService private constructor(context: Context) {
         )
     )
     val uiState: StateFlow<GeminiTtsUiState> = _uiState.asStateFlow()
+
+    /**
+     * Borra todos los audios guardados (incluidos los saludos) que se generaron con
+     * la instrucción anterior en texto plano, sin generar ningún audio nuevo.
+     */
+    private fun invalidateLegacyPromptCacheIfNeeded() {
+        val currentVersion = prefs.getString(KEY_CACHE_SCHEMA_VERSION, null)
+        if (currentVersion == CACHE_SCHEMA_VERSION) return
+        cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                runCatching { file.delete() }
+            }
+        }
+        prefs.edit().putString(KEY_CACHE_SCHEMA_VERSION, CACHE_SCHEMA_VERSION).apply()
+    }
 
     private fun voiceOverrideKey(personality: AiPersonality): String = "voice_override_${personality.id}"
     private fun styleOverrideKey(personality: AiPersonality): String = "style_override_${personality.id}"
@@ -856,7 +880,7 @@ class GeminiTtsService private constructor(context: Context) {
             for (chunkText in chunks) {
                 coroutineContext.ensureActive()
                 if (currentRunId != runId) break
-                val prompt = buildSpeechPrompt(chunkText, spec.stylePrompt)
+                val speechContent = buildSpeechContent(chunkText, spec.stylePrompt)
                 val chunkStartAt = System.currentTimeMillis()
                 val lastAudioAt = AtomicLong(chunkStartAt)
                 val chunkReceivedAudio = AtomicBoolean(false)
@@ -864,7 +888,7 @@ class GeminiTtsService private constructor(context: Context) {
 
                 coroutineScope {
                     val collectJob = launch {
-                        model.generateContentStream(prompt).collect { response ->
+                        model.generateContentStream(speechContent).collect { response ->
                             coroutineContext.ensureActive()
                             if (currentRunId != runId) return@collect
 
@@ -1434,21 +1458,23 @@ class GeminiTtsService private constructor(context: Context) {
         }
     }
 
-    private fun buildSpeechPrompt(chunkText: String, stylePrompt: String): String {
+    private fun buildSpeechContent(chunkText: String, stylePrompt: String): Content {
         val cleanStyle = stylePrompt.trim()
-        return if (cleanStyle.isEmpty()) {
-            "Lee en voz alta exactamente este texto en español, con entonación natural:\n\n$chunkText"
-        } else {
-            "Lee en voz alta exactamente este texto en español siguiendo este estilo de voz (tono, velocidad, emoción): $cleanStyle.\n\n$chunkText"
+        return content("user") {
+            if (cleanStyle.isEmpty()) {
+                text(chunkText)
+            } else {
+                text(chunkText, SpeechMetadata(style = cleanStyle))
+            }
         }
     }
 
     private fun resolveCacheFile(cleanedText: String, spec: GeminiVoiceSpec, isGreeting: Boolean): File {
         val cleanStyle = spec.stylePrompt.trim()
         val keyMaterial = if (cleanStyle.isEmpty()) {
-            "$MODEL_ID|${spec.voiceName}|$cleanedText"
+            "$CACHE_SCHEMA_VERSION|$MODEL_ID|${spec.voiceName}|$cleanedText"
         } else {
-            "$MODEL_ID|${spec.voiceName}|$cleanStyle|$cleanedText"
+            "$CACHE_SCHEMA_VERSION|$MODEL_ID|${spec.voiceName}|$cleanStyle|$cleanedText"
         }
         val hash = sha256Hex(keyMaterial)
         val prefix = if (isGreeting) "intro_${spec.personality.id.lowercase(Locale.ROOT)}_" else "msg_"

@@ -539,6 +539,16 @@ private fun VoiceStudioTutorCard(
                     .testTag("voice_studio_text_${personality.id}")
             )
 
+            if (!draftAudioCached && draftText.isNotBlank()) {
+                Text(
+                    text = "Gasta cuota: este audio no está guardado.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("voice_studio_quota_warning_${personality.id}")
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -586,7 +596,7 @@ private fun VoiceStudioTutorCard(
                     ) {
                         Icon(
                             imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Probar voz",
+                            contentDescription = if (draftAudioCached) "Probar voz guardada" else "Probar voz (gasta cuota)",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(6.dp))
