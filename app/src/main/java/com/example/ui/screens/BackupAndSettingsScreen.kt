@@ -162,15 +162,15 @@ internal fun RestoreBackupConfirmDialog(
                     )
                 }
                 Text(
-                    text = "Se combina / agrega: temas (conserva los existentes y toma el conteo mayor), registros de PDF, fragmentos, preguntas, errores, sesiones y días completados. Si el archivo trae copias PDF, también se copian (hasta 100 PDFs).",
+                    text = "Se combina / agrega: temas, PDFs con SHA-256 coincidente (junto con sus fragmentos), mapas de conceptos, secciones y tarjetas sin duplicar ni retroceder tu progreso. Los PDFs sin SHA-256 comprobable se crean aparte y se te avisa (límite 100 PDFs). Preguntas, errores y sesiones se agregan.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    text = "Se reemplaza (si el archivo lo incluye): plan de estudio (título, fecha y minutos), recordatorios de examen, paleta de colores, ajustes de notificaciones y sonido, y datos de Pingüi (pescados, racha, ropa y estado).",
+                    text = "Se reemplaza (si el archivo lo incluye): solo los ajustes más nuevos o si tu equipo aún no tenía datos (plan de estudio, paleta, sonido y notificaciones). Recordatorios se combinan por id, días completados se suman y Pingüi conserva tus logros y desbloqueos.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    text = "Nota: si restauras el mismo archivo dos veces, pueden duplicarse preguntas, errores, sesiones o registros PDF. No incluye tarjetas ni mapas de conceptos.",
+                    text = "Todavía puede duplicarse si restauras el mismo archivo dos veces: preguntas, errores, sesiones de estudio y registros de PDF que no tengan SHA-256 comprobable. Los archivos antiguos sin tarjetas ni mapas siguen funcionando.",
                     style = MaterialTheme.typography.labelSmall,
                     color = semantics.gold
                 )
@@ -273,7 +273,7 @@ fun BackupAndSettingsScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Incluye temas, lista y texto indexado de PDFs, preguntas, errores, sesiones, plan, recordatorios, paleta, ajustes de sonido/notificaciones y datos de Pingüi. No incluye tarjetas ni mapas de conceptos.",
+                        text = "Incluye temas, lista y texto indexado de PDFs (con su huella SHA-256 cuando está disponible), preguntas, errores, sesiones, tarjetas, mapas de conceptos y secciones, plan, recordatorios, paleta, ajustes y datos de Pingüi.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -500,7 +500,7 @@ fun BackupAndSettingsScreen(
                     }
 
                     Text(
-                        text = "No incluye tarjetas ni mapas de conceptos.",
+                        text = "Incluye tarjetas y mapas de conceptos (con su estado de repaso). Los respaldos antiguos siguen siendo compatibles.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -512,7 +512,7 @@ fun BackupAndSettingsScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "${prev.topicCount} temas • ${prev.pdfCount} PDFs • ${prev.questionCount} preguntas • ${prev.errorCount} errores • ~${PdfVaultManager.formatSize(prev.estimatedBytes)}",
+                                text = "${prev.topicCount} temas • ${prev.pdfCount} PDFs • ${prev.questionCount} preguntas • ${prev.errorCount} errores • ${prev.flashcardCount} tarjetas • ${prev.conceptCount} conceptos • ~${PdfVaultManager.formatSize(prev.estimatedBytes)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )

@@ -4044,7 +4044,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (res.isSuccess) {
                 val summary = res.getOrThrow()
                 val modeTxt = if (summary.includedPdfBinaries) "con archivos PDF" else "sin archivos PDF"
-                val msg = "Respaldo guardado ($modeTxt): ${summary.topicCount} temas, ${summary.pdfCount} PDFs, ${summary.questionCount} preguntas y ${summary.errorCount} errores."
+                val msg = "Respaldo guardado ($modeTxt): ${summary.topicCount} temas, ${summary.pdfCount} PDFs, ${summary.questionCount} preguntas, ${summary.errorCount} errores, ${summary.flashcardCount} tarjetas y ${summary.conceptCount} conceptos."
                 _backupStatus.value = BackupOperationStatus.Success(msg)
                 showBanner(msg)
             } else {
@@ -4058,7 +4058,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun restoreBackup(uri: Uri) {
         viewModelScope.launch {
             _backupBusy.value = true
-            _backupStatus.value = BackupOperationStatus.InProgress("Restaurando respaldo...")
+            _backupStatus.value = BackupOperationStatus.InProgress("Validando y restaurando respaldo...")
             val res = backup.restoreBackupFromUri(uri)
             _backupBusy.value = false
             refreshStorageStats()
@@ -4066,8 +4066,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 scannedOcrSignatureByPdf.clear()
                 refreshAllOcrSnapshotsFromStorage()
                 val s = res.getOrThrow()
-                val limitNote = if (s.skippedDueToLimit > 0) " (${s.skippedDueToLimit} omitidos por límite de 100 PDFs)." else "."
-                val msg = "Respaldo restaurado: ${s.topicsRestored} temas nuevos, ${s.pdfRecordsRestored} registros PDF (${s.pdfFilesRestored} archivos), ${s.questionsRestored} preguntas y ${s.errorsRestored} errores$limitNote"
+                val notes = buildList {
+                    if (s.pdfRecordsReused > 0) add("${s.pdfRecordsReused} PDFs verificados por SHA-256 reutilizados")
+                    if (s.pdfsCreatedUnverified > 0) add("aviso: ${s.pdfsCreatedUnverified} PDFs sin SHA-256 comprobable se crearon aparte")
+                    if (s.flashcardsMerged > 0 || s.conceptsMerged > 0) add("fusionados sin duplicar: ${s.flashcardsMerged} tarjetas y ${s.conceptsMerged} conceptos")
+                    if (s.skippedDueToLimit > 0) add("${s.skippedDueToLimit} omitidos por límite de 100 PDFs")
+                }
+                val suffix = if (notes.isEmpty()) "." else " (${notes.joinToString("; ")})."
+                val msg = "Respaldo restaurado: ${s.topicsRestored} temas nuevos, ${s.pdfRecordsRestored} PDFs nuevos (${s.pdfFilesRestored} archivos), ${s.questionsRestored} preguntas, ${s.errorsRestored} errores, ${s.flashcardsRestored} tarjetas y ${s.conceptsRestored} conceptos$suffix"
                 _backupStatus.value = BackupOperationStatus.Success(msg)
                 showBanner(msg)
             } else {

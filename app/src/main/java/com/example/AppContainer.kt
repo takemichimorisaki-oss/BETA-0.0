@@ -50,7 +50,7 @@ class AppContainer(context: Context) {
     val pageOcrProcessor: PdfPageOcrProcessor by lazy { PdfPageOcrProcessor(appContext, dao, aiService, pdfVault, pageOcrStore) }
     val contextRetriever: PdfContextRetriever by lazy { PdfContextRetriever(dao) }
     val penguinSoundManager: PenguinSoundManager by lazy { PenguinSoundManager(appContext) }
-    val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences) }
+    val backupManager: BackupManager by lazy { BackupManager(appContext, dao, preferences, database) }
 
     companion object {
         @Volatile

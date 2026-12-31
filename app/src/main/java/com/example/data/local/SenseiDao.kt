@@ -279,6 +279,9 @@ interface SenseiDao {
     @Query("SELECT * FROM pdf_concept_sections WHERE pdfId = :pdfId ORDER BY sectionIndex ASC")
     suspend fun getConceptSectionsForPdfOnce(pdfId: Long): List<PdfConceptSectionEntity>
 
+    @Query("SELECT * FROM pdf_concept_sections ORDER BY pdfId ASC, sectionIndex ASC")
+    suspend fun getAllConceptSectionsOnce(): List<PdfConceptSectionEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConceptSections(sections: List<PdfConceptSectionEntity>)
 
