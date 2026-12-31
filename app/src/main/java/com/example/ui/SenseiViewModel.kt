@@ -15,6 +15,7 @@ import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ErrorHistoryEntity
 import com.example.data.local.NotebookFlashcardEntity
+import com.example.data.local.OrphanContentFilter
 import com.example.data.local.PdfChunkEntity
 import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
@@ -203,20 +204,59 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     val notificationSettings: StateFlow<PenguinNotificationSettings> = prefs.notificationSettingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PenguinNotificationSettings())
 
-    val topics: StateFlow<List<TopicEntity>> = dao.observeTopics()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val rawTopicsFlow = dao.observeTopics()
+    private val rawCrossRefsFlow = dao.observeAllCrossRefs()
+    private val rawQuestionsFlow = dao.observeAllQuestions()
+    private val rawNotebookFlashcardsFlow = dao.observeAllNotebookFlashcards()
+    private val rawErrorHistoryFlow = dao.observeErrorHistory()
 
     val pdfsWithTopics: StateFlow<List<PdfWithTopics>> = dao.observePdfsWithTopics()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val errorHistory: StateFlow<List<ErrorHistoryEntity>> = dao.observeErrorHistory()
+    private val existingPdfIdsFlow = pdfsWithTopics.map { list ->
+        list.map { it.pdf.id }.toSet()
+    }
+
+    private val visibleTopicFilterState = combine(
+        combine(rawTopicsFlow, existingPdfIdsFlow, rawCrossRefsFlow) { topicList, pdfIds, crossRefs ->
+            Triple(topicList, pdfIds, crossRefs)
+        },
+        combine(rawQuestionsFlow, rawNotebookFlashcardsFlow, rawErrorHistoryFlow) { qs, cards, errs ->
+            Triple(qs, cards, errs)
+        }
+    ) { (topicList, pdfIds, crossRefs), (qs, cards, errs) ->
+        val visible = OrphanContentFilter.filterVisibleTopics(
+            topics = topicList,
+            existingPdfIds = pdfIds,
+            crossRefs = crossRefs,
+            questions = qs,
+            flashcards = cards,
+            errors = errs
+        )
+        val hiddenIds = topicList.map { it.id }.toSet() - visible.map { it.id }.toSet()
+        visible to hiddenIds
+    }
+
+    val topics: StateFlow<List<TopicEntity>> = visibleTopicFilterState
+        .map { (visible, _) -> visible }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val errorHistory: StateFlow<List<ErrorHistoryEntity>> = combine(
+        rawErrorHistoryFlow,
+        existingPdfIdsFlow
+    ) { errors, existingIds ->
+        OrphanContentFilter.filterErrors(errors, existingIds)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentSessions: StateFlow<List<StudySessionEntity>> = dao.observeRecentSessions()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allQuestions: StateFlow<List<StudyQuestionEntity>> = dao.observeAllQuestions()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allQuestions: StateFlow<List<StudyQuestionEntity>> = combine(
+        rawQuestionsFlow,
+        existingPdfIdsFlow
+    ) { questions, existingIds ->
+        OrphanContentFilter.filterQuestions(questions, existingIds)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val preferences: StateFlow<UserStudyPreferences> = prefs.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, UserStudyPreferences())
@@ -312,10 +352,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     val allConcepts: StateFlow<List<ConceptEntity>> = dao.observeAllConcepts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allNotebookFlashcards: StateFlow<List<NotebookFlashcardEntity>> = dao.observeAllNotebookFlashcards()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allNotebookFlashcards: StateFlow<List<NotebookFlashcardEntity>> = combine(
+        rawNotebookFlashcardsFlow,
+        existingPdfIdsFlow
+    ) { cards, existingIds ->
+        OrphanContentFilter.filterFlashcards(cards, existingIds)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allCrossRefs: StateFlow<List<PdfTopicCrossRef>> = dao.observeAllCrossRefs()
+    val allCrossRefs: StateFlow<List<PdfTopicCrossRef>> = rawCrossRefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val smartReviewReminderSettings: StateFlow<SmartReviewReminderSettings> =
@@ -468,6 +512,14 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         observeWorkManagerBatchSync()
         observeQuotaAutoResume()
         reconcileGhostProcessingAndAutoResume()
+        // Quitar de la selección cualquier tema automático huérfano oculto (sin borrar datos)
+        viewModelScope.launch {
+            visibleTopicFilterState.collect { (_, hiddenIds) ->
+                if (hiddenIds.isNotEmpty()) {
+                    _selectedTopicIds.update { current -> current - hiddenIds }
+                }
+            }
+        }
         // Limpieza 100% determinista de metadatos de portada/ruido ya guardados (sin llamadas a IA)
         viewModelScope.launch {
             runCatching { conceptGenerator.cleanupStoredNoiseConcepts() }
@@ -1447,13 +1499,17 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 startNotebookFlashcardsInternal(chosenIds)
                 return@launch
             }
+            val existingPdfIds = existingPdfIdsSnapshot()
             val isAnchoredMode = mode == StudyMode.EXAM_SIMULATION
             val sessionQuestions = if (isAnchoredMode) {
                 val targetCount = if (mode == StudyMode.EXAM_SIMULATION) 12 else 15
                 prepareAnchoredSessionQuestions(chosenIds, targetCount)
             } else {
                 val prioritized = if (chosenIds.isNotEmpty()) {
-                    dao.getPrioritizedQuestionsForTopics(chosenIds.toList())
+                    OrphanContentFilter.filterQuestions(
+                        dao.getPrioritizedQuestionsForTopics(chosenIds.toList()),
+                        existingPdfIds
+                    )
                 } else {
                     emptyList()
                 }
@@ -1469,7 +1525,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 return@launch
             }
 
-            val allErrors = dao.getAllErrorHistoryOnce()
+            val allErrors = OrphanContentFilter.filterErrors(
+                dao.getAllErrorHistoryOnce(),
+                existingPdfIds
+            )
             val topicUnresolvedErrors = ErrorMemoryHelper.filterUnresolvedForTopics(allErrors, chosenIds)
 
             if (mode == StudyMode.TUTOR_CHAT) {
@@ -1540,7 +1599,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val topicIdList = topicIds.toList()
         if (topicIdList.isEmpty()) return emptyList()
 
-        val savedQuestions = dao.getPrioritizedQuestionsForTopics(topicIdList)
+        val existingPdfIds = existingPdfIdsSnapshot()
+        val savedQuestions = OrphanContentFilter.filterQuestions(
+            dao.getPrioritizedQuestionsForTopics(topicIdList),
+            existingPdfIds
+        )
         val validExisting = savedQuestions.filter { q ->
             !q.isReportedBad && (q.sourceExcerpt.isNotBlank() || q.sourceHint == "Tarjeta propia")
         }.toMutableList()
@@ -1580,7 +1643,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                     if (batch.statusNote.isNotBlank()) {
                         showBanner(batch.statusNote)
                     }
-                    val refreshed = dao.getPrioritizedQuestionsForTopics(topicIdList)
+                    val refreshed = OrphanContentFilter.filterQuestions(
+                        dao.getPrioritizedQuestionsForTopics(topicIdList),
+                        existingPdfIds
+                    )
                     return refreshed.filter { q ->
                         !q.isReportedBad && (q.sourceExcerpt.isNotBlank() || q.sourceHint == "Tarjeta propia")
                     }.take(targetCount)
@@ -1969,9 +2035,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 maxChars = 18_000,
                 maxChunks = 24
             )
+            val existingPdfIds = existingPdfIdsSnapshot()
+            val validOralQuestions = OrphanContentFilter.filterQuestions(st.questions, existingPdfIds)
             val topicWeakErrorsContext = ErrorMemoryHelper.formatTopicErrorsForAi(
                 ErrorMemoryHelper.filterUnresolvedForTopics(
-                    dao.getAllErrorHistoryOnce(),
+                    OrphanContentFilter.filterErrors(dao.getAllErrorHistoryOnce(), existingPdfIds),
                     st.selectedTopicIds
                 )
             )
@@ -1980,7 +2048,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 profanityIntensity = p.profanityIntensity,
                 voiceProfile = p.voiceProfile,
                 topicNames = topicNames,
-                sampleQuestions = st.questions,
+                sampleQuestions = validOralQuestions,
                 pdfExcerpts = retrieved.excerpts,
                 marcoWaterJokeEnabled = p.marcoWaterJokeEnabled,
                 topicWeakErrorsContext = topicWeakErrorsContext
@@ -2688,8 +2756,15 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    private suspend fun existingPdfIdsSnapshot(): Set<Long> =
+        dao.getPdfsWithTopicsOnce().map { it.pdf.id }.toSet()
+
     private suspend fun startInfiniteExamInternal(chosenIds: Set<Long>) {
-        val existing = dao.getInfiniteExamQuestionsForTopics(chosenIds.toList())
+        val existingPdfIds = existingPdfIdsSnapshot()
+        val existing = OrphanContentFilter.filterQuestions(
+            dao.getInfiniteExamQuestionsForTopics(chosenIds.toList()),
+            existingPdfIds
+        )
         _penguinReaction.update { it.copy(mood = PenguinReactionMood.FOCUSED, message = null) }
         _studyState.value = StudySessionUiState(
             isActive = true,
@@ -2730,7 +2805,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val topicMap = topics.value.associateBy { it.id }
             val primaryTopicId = chosenIds.first()
             val topicName = chosenIds.mapNotNull { topicMap[it]?.name }.joinToString(", ").ifBlank { "Tema" }
-            val existingTexts = dao.getQuestionTextsForTopics(chosenIds.toList())
+            val existingPdfIds = existingPdfIdsSnapshot()
+            val existingTexts = OrphanContentFilter.filterQuestions(
+                dao.getInfiniteExamQuestionsForTopics(chosenIds.toList()),
+                existingPdfIds
+            ).map { it.questionText }
 
             val result = ai.generateInfiniteExamBatch(
                 topicId = primaryTopicId,
@@ -2745,7 +2824,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             }
 
             // Re-load from Room so IDs are real and failed questions repeat more often
-            val allBank = dao.getInfiniteExamQuestionsForTopics(chosenIds.toList())
+            val allBank = OrphanContentFilter.filterQuestions(
+                dao.getInfiniteExamQuestionsForTopics(chosenIds.toList()),
+                existingPdfIds
+            )
             val failedPool = allBank.filter { it.lastResult == "WRONG" || it.errorCount > 0 }.take(8)
             val newIds = result.questions.map { it.questionText }.toSet()
             val freshPool = allBank.filter { it.questionText in newIds }
@@ -2787,7 +2869,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private suspend fun startNotebookFlashcardsInternal(chosenIds: Set<Long>) {
-        val existing = dao.getSpacedNotebookFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis())
+        val existingPdfIds = existingPdfIdsSnapshot()
+        val existing = OrphanContentFilter.filterFlashcards(
+            dao.getSpacedNotebookFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis()),
+            existingPdfIds
+        )
         _penguinReaction.update { it.copy(mood = PenguinReactionMood.FOCUSED, message = null) }
         _studyState.value = StudySessionUiState(
             isActive = true,
@@ -2824,7 +2910,11 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             val topicMap = topics.value.associateBy { it.id }
             val primaryTopicId = chosenIds.first()
             val topicName = chosenIds.mapNotNull { topicMap[it]?.name }.joinToString(", ").ifBlank { "Tema" }
-            val existingFronts = dao.getNotebookFlashcardFrontsForTopics(chosenIds.toList())
+            val existingPdfIds = existingPdfIdsSnapshot()
+            val existingFronts = OrphanContentFilter.filterFlashcards(
+                dao.getNotebookFlashcardsForTopicsOnce(chosenIds.toList()),
+                existingPdfIds
+            ).map { it.frontQuestion }
 
             val result = ai.generateNotebookFlashcardsBatch(
                 topicId = primaryTopicId,
@@ -2836,7 +2926,10 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             if (result.cards.isNotEmpty()) {
                 dao.insertNotebookFlashcards(result.cards)
             }
-            val refreshed = dao.getSpacedNotebookFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis())
+            val refreshed = OrphanContentFilter.filterFlashcards(
+                dao.getSpacedNotebookFlashcardsForTopics(chosenIds.toList(), System.currentTimeMillis()),
+                existingPdfIds
+            )
             _studyState.update {
                 it.copy(
                     notebookFlashcards = refreshed,
@@ -3055,14 +3148,18 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             } else {
                 allSummaries
             }
-            val savedQs = dao.getAllQuestionsOnce()
+            val existingPdfIds = existingPdfIdsSnapshot()
+            val savedQs = OrphanContentFilter.filterQuestions(dao.getAllQuestionsOnce(), existingPdfIds)
             val targetIds = if (!topicIds.isNullOrEmpty()) {
                 topicIds
             } else {
                 filteredSummaries.map { it.topicId }.toSet().ifEmpty { topics.value.map { it.id }.toSet() }
             }
             val savedCards = if (targetIds.isNotEmpty()) {
-                dao.getNotebookFlashcardsForTopicsOnce(targetIds.toList())
+                OrphanContentFilter.filterFlashcards(
+                    dao.getNotebookFlashcardsForTopicsOnce(targetIds.toList()),
+                    existingPdfIds
+                )
             } else {
                 emptyList()
             }

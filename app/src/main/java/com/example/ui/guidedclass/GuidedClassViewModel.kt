@@ -155,13 +155,43 @@ class GuidedClassViewModel(
     val isOnline: StateFlow<Boolean> = network.isOnline
 
     val availableTopics: StateFlow<List<GuidedClassTopicItem>> = combine(
-        dao.observeTopics(),
-        dao.observePdfsWithTopics(),
-        dao.observeAllConcepts(),
-        _progressRefreshTick
-    ) { topics, pdfsWithTopics, allConcepts, _ ->
+        combine(
+            dao.observeTopics(),
+            dao.observePdfsWithTopics(),
+            dao.observeAllCrossRefs()
+        ) { topics, pdfsWithTopics, crossRefs ->
+            Triple(topics, pdfsWithTopics, crossRefs)
+        },
+        combine(
+            dao.observeAllConcepts(),
+            dao.observeAllQuestions(),
+            dao.observeAllNotebookFlashcards(),
+            dao.observeErrorHistory(),
+            _progressRefreshTick
+        ) { allConcepts, allQuestions, allFlashcards, allErrors, _ ->
+            arrayOf(allConcepts, allQuestions, allFlashcards, allErrors)
+        }
+    ) { (topics, pdfsWithTopics, crossRefs), extras ->
+        @Suppress("UNCHECKED_CAST")
+        val allConcepts = extras[0] as List<com.example.data.local.ConceptEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allQuestions = extras[1] as List<com.example.data.local.StudyQuestionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allFlashcards = extras[2] as List<com.example.data.local.NotebookFlashcardEntity>
+        @Suppress("UNCHECKED_CAST")
+        val allErrors = extras[3] as List<com.example.data.local.ErrorHistoryEntity>
+
+        val existingPdfIds = pdfsWithTopics.map { it.pdf.id }.toSet()
+        val visibleTopics = com.example.data.local.OrphanContentFilter.filterVisibleTopics(
+            topics = topics,
+            existingPdfIds = existingPdfIds,
+            crossRefs = crossRefs,
+            questions = allQuestions,
+            flashcards = allFlashcards,
+            errors = allErrors
+        )
         val conceptsCountByPdf = allConcepts.groupingBy { it.pdfId }.eachCount()
-        topics.mapNotNull { topic ->
+        visibleTopics.mapNotNull { topic ->
             val matchingPdfs = pdfsWithTopics
                 .filter { pwt -> pwt.topics.any { it.id == topic.id } }
                 .map { pwt ->
