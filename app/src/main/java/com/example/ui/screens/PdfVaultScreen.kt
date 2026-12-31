@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,10 +30,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -52,8 +56,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,6 +87,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -751,57 +759,78 @@ fun PdfVaultScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
             JapaneseDojoBannerStrip(
-                title = "Biblioteca del Dojo",
-                subtitle = "Hasta ${storageStats.maxPdfLimit} PDFs privados organizados por tema"
+                title = "Biblioteca",
+                subtitle = "${storageStats.pdfCount} de ${storageStats.maxPdfLimit} PDFs"
             )
         }
-        // Storage & 100-PDF Capacity Card
+        // Compact Library Capacity & Main Actions Card
         item {
             Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                shape = MaterialTheme.shapes.large,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Bóveda Local de PDFs", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Tus documentos",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${PdfVaultManager.formatSize(storageStats.totalBytesUsed)} usados • ${PdfVaultManager.formatSize(storageStats.availableDeviceBytes)} libres",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             PenguinFishPill()
-                            Text(
-                                "${storageStats.pdfCount} / ${storageStats.maxPdfLimit}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (storageStats.pdfCount >= storageStats.maxPdfLimit) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.primary
-                            )
+                            Surface(
+                                color = if (storageStats.pdfCount >= storageStats.maxPdfLimit) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                                },
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Text(
+                                    text = "${storageStats.pdfCount}/${storageStats.maxPdfLimit}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (storageStats.pdfCount >= storageStats.maxPdfLimit) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                     LinearProgressIndicator(
                         progress = { (storageStats.pdfCount.toFloat() / storageStats.maxPdfLimit).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(8.dp)
-                    )
-                    Text(
-                        "Copia interna privada: ${PdfVaultManager.formatSize(storageStats.totalBytesUsed)} usados • " +
-                            "${PdfVaultManager.formatSize(storageStats.availableDeviceBytes)} libres en el teléfono.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier.fillMaxWidth().height(6.dp)
                     )
                     if (storageStats.isLowSpaceWarning) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(16.dp))
                             Text(
-                                "Espacio disponible bajo (<250 MB). Considera eliminar PDFs antiguos.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                "Poco espacio libre (<250 MB).",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = semantics.gold
                             )
                         }
@@ -815,17 +844,15 @@ fun PdfVaultScreen(
                                 multiPdfLauncher.launch(arrayOf("application/pdf"))
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().testTag("import_pdfs_button")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("import_pdfs_button")
                     ) {
                         Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Importar uno o varios PDFs (8+ a la vez)")
+                        Text("Importar PDFs")
                     }
-                    Text(
-                        "Selecciona varios PDFs juntos (8 o más): se copian de forma privada, se procesan en cola uno por uno y puedes crear un tema por cada archivo.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     OutlinedButton(
                         onClick = {
                             if (isScanningLeftovers) return@OutlinedButton
@@ -868,14 +895,16 @@ fun PdfVaultScreen(
 
         // Tarjeta "Uso API / RPM / Concurrencia" oculta en Biblioteca (GeminiRateLimiterQueue sigue activo en segundo plano)
 
-        // Library-wide Concept Map Coverage & Mastery Meter
+        // Compact Library-wide Concept Map Coverage
         if (pdfsWithTopics.isNotEmpty()) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth().testTag("library_concept_coverage_card")
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -888,38 +917,41 @@ fun PdfVaultScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AccountTree,
-                                    contentDescription = "Mapa de conceptos en Biblioteca",
+                                    contentDescription = "Cobertura del mapa",
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Cobertura del mapa en Biblioteca",
-                                    style = MaterialTheme.typography.titleSmall
+                                    text = "Cobertura del mapa",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                             if (libraryCoverageSummary.total > 0) {
                                 Text(
                                     text = "${(libraryCoverageSummary.masteredRatio * 100f).toInt()}% dominado",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = semantics.success
+                                    color = semantics.success,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
                         if (libraryCoverageSummary.total > 0) {
                             Text(
                                 text = libraryCoverageSummary.formatSummaryLine(),
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.testTag("library_concept_coverage_summary_text")
                             )
                             LinearProgressIndicator(
                                 progress = { libraryCoverageSummary.masteredRatio.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(6.dp)
+                                modifier = Modifier.fillMaxWidth().height(5.dp)
                             )
                         } else {
                             Text(
-                                text = "Usa \"Generar mapa\" en cada PDF que quieras mapear página por página (en cola, de uno en uno).",
+                                text = "Aún sin conceptos mapeados.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -1004,26 +1036,35 @@ fun PdfVaultScreen(
 
         if (pdfsWithTopics.isEmpty()) {
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                    shape = MaterialTheme.shapes.large,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(
-                        modifier = Modifier.padding(18.dp).fillMaxWidth(),
+                        modifier = Modifier.padding(20.dp).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         val countryTheme = LocalCountryTheme.current
                         Image(
                             painter = painterResource(id = countryTheme.libraryPenguinDrawableRes()),
-                            contentDescription = "Pingüino meditando en biblioteca (${countryTheme.countryName})",
+                            contentDescription = "Pingüino en biblioteca (${countryTheme.countryName})",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(160.dp)
+                                .height(150.dp)
                                 .clip(MaterialTheme.shapes.medium)
                         )
-                        Text("Aún no hay PDFs en tu bóveda local", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            "Importa tus apuntes, libros o temarios PDF. Se procesarán por lotes controlados de páginas para cuidar la memoria RAM y batería.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            "Tu biblioteca está vacía",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            "Importa tus apuntes en PDF para estudiar por tema.",
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -1034,485 +1075,956 @@ fun PdfVaultScreen(
                 val pdf = item.pdf
                 val liveProgress = activeProgress[pdf.id]
                 val status = PdfStatus.fromId(pdf.status)
+                val mapProgress = activeConceptMapProgress[pdf.id]
+                val sectionStats = conceptMapSectionStatsByPdf[pdf.id]
+                val pdfSections = conceptSectionsByPdf[pdf.id].orEmpty()
+                val regenStaging = conceptRegenStagingByPdf[pdf.id]
+                val pdfConcepts = conceptsByPdf[pdf.id].orEmpty()
+                val ocrSnapshot = ocrSnapshotsByPdf[pdf.id]
+                val ocrProgress = activeOcrProgress[pdf.id]
+                val failedBatchesCount = failedBatchCountsByPdf[pdf.id] ?: 0
+                val imageOnlyOcrSet = ocrSnapshot?.imageOnlyOcrPages.orEmpty()
+                val gapReport = remember(pdf.id, pdf.rangeStartPage, pdf.rangeEndPage, pdfConcepts, pdfSections, imageOnlyOcrSet) {
+                    if (pdfSections.isNotEmpty()) {
+                        ConceptMapGenerator.computePageCoverageGaps(
+                            startPage = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1)),
+                            endPage = pdf.rangeEndPage.coerceIn(pdf.rangeStartPage.coerceAtLeast(1), pdf.pageCount.coerceAtLeast(1)),
+                            concepts = pdfConcepts,
+                            sections = pdfSections,
+                            imageOnlyPages = imageOnlyOcrSet
+                        )
+                    } else null
+                }
+
+                val cardState = resolvePdfLibraryState(
+                    status = status,
+                    completedBatches = pdf.completedBatches,
+                    totalBatches = pdf.totalBatches,
+                    liveProgress = liveProgress,
+                    mapProgress = mapProgress,
+                    ocrProgress = ocrProgress,
+                    failedBatchesCount = failedBatchesCount,
+                    sectionStats = sectionStats,
+                    regenStaging = regenStaging,
+                    ocrSnapshot = ocrSnapshot,
+                    pdfConceptsCount = pdfConcepts.size,
+                    hasLocalFile = pdf.localFilePath.isNotBlank()
+                )
+
+                var menuExpanded by remember(pdf.id) { mutableStateOf(false) }
+
+                val triggerOcrEstimate: (Boolean) -> Unit = { onlyFailed ->
+                    estimatingOcrPdfId = pdf.id
+                    coroutineScope.launch {
+                        val est = onRequestOcrCostEstimate(pdf, onlyFailed)
+                        estimatingOcrPdfId = null
+                        if (est != null) {
+                            ocrConfirmRequest = OcrConfirmRequest(pdf, est, onlyFailedPages = onlyFailed)
+                        }
+                    }
+                }
+
+                val statusContainerColor = when (cardState.statusKind) {
+                    PdfLibraryStatusKind.REVIEWED -> semantics.success.copy(alpha = 0.16f)
+                    PdfLibraryStatusKind.ERROR -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                    PdfLibraryStatusKind.PROCESSING -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+                    PdfLibraryStatusKind.MISSING_PAGES, PdfLibraryStatusKind.PENDING -> semantics.gold.copy(alpha = 0.16f)
+                    PdfLibraryStatusKind.MISSING_MAP -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                }
+                val statusContentColor = when (cardState.statusKind) {
+                    PdfLibraryStatusKind.REVIEWED -> semantics.success
+                    PdfLibraryStatusKind.ERROR -> MaterialTheme.colorScheme.onErrorContainer
+                    PdfLibraryStatusKind.PROCESSING -> MaterialTheme.colorScheme.onPrimaryContainer
+                    PdfLibraryStatusKind.MISSING_PAGES, PdfLibraryStatusKind.PENDING -> semantics.gold
+                    PdfLibraryStatusKind.MISSING_MAP -> MaterialTheme.colorScheme.onSecondaryContainer
+                }
+
+                val metaLine = buildString {
+                    val isPartialRange = pdf.pageCount > 0 && (pdf.rangeStartPage > 1 || pdf.rangeEndPage < pdf.pageCount)
+                    if (isPartialRange) {
+                        append("Págs. ${pdf.rangeStartPage}–${pdf.rangeEndPage} de ${pdf.pageCount}")
+                    } else {
+                        append("${pdf.pageCount} págs.")
+                    }
+                    append(" • ")
+                    append(PdfVaultManager.formatSize(pdf.fileSizeBytes))
+                }
 
                 Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (cardState.statusKind == PdfLibraryStatusKind.ERROR) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                        }
+                    ),
+                    shape = MaterialTheme.shapes.large,
                     modifier = Modifier.fillMaxWidth().testTag("pdf_card_${pdf.id}")
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Header: Icon + Title (max 2 lines) + Overflow menu (⋮)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.size(40.dp)
                             ) {
-                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
-                                Column {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.PictureAsPdf,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = pdf.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    modifier = Modifier.testTag("pdf_card_menu_${pdf.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "Más acciones para ${pdf.title}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false }
+                                ) {
+                                    // Running process controls
+                                    if (ocrProgress != null && cardState.primaryAction != PdfLibraryPrimaryAction.PAUSE_OCR) {
+                                        DropdownMenuItem(
+                                            text = { Text("Pausar lectura") },
+                                            leadingIcon = { Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onPausePageOcr(pdf.id)
+                                            },
+                                            modifier = Modifier.testTag("pause_ocr_${pdf.id}")
+                                        )
+                                    }
+                                    if (mapProgress != null && cardState.primaryAction != PdfLibraryPrimaryAction.PAUSE_MAP) {
+                                        DropdownMenuItem(
+                                            text = { Text("Pausar mapa") },
+                                            leadingIcon = { Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onPauseConceptMap(pdf.id)
+                                            },
+                                            modifier = Modifier.testTag("pause_concept_map_${pdf.id}")
+                                        )
+                                    }
+
+                                    // View / open actions
+                                    if (pdf.localFilePath.isNotBlank() && cardState.primaryAction != PdfLibraryPrimaryAction.OPEN_LOCAL) {
+                                        DropdownMenuItem(
+                                            text = { Text("Leer local") },
+                                            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onOpenPdfViewer(pdf)
+                                            }
+                                        )
+                                    }
+                                    if ((pdfConcepts.isNotEmpty() || (sectionStats?.hasStarted == true)) && cardState.primaryAction != PdfLibraryPrimaryAction.VIEW_MAP) {
+                                        DropdownMenuItem(
+                                            text = { Text("Ver mapa (${pdfConcepts.size})") },
+                                            leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                viewerConceptsForPdf = pdf
+                                            },
+                                            modifier = Modifier.testTag("view_concept_map_${pdf.id}")
+                                        )
+                                    }
+
+                                    // OCR actions (when not already primary)
+                                    if (ocrProgress == null && ocrSnapshot != null && ocrSnapshot.hasNoTextPages) {
+                                        if (ocrSnapshot.pendingOcrPages.isNotEmpty() && cardState.primaryAction != PdfLibraryPrimaryAction.READ_OCR_PAGES) {
+                                            DropdownMenuItem(
+                                                text = { Text("Leer páginas (${ocrSnapshot.pendingOcrPages.size}) · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = estimatingOcrPdfId != pdf.id,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    triggerOcrEstimate(false)
+                                                },
+                                                modifier = Modifier.testTag("start_ocr_${pdf.id}")
+                                            )
+                                        }
+                                        if (ocrSnapshot.failedOcrPages.isNotEmpty() && cardState.primaryAction != PdfLibraryPrimaryAction.RETRY_FAILED_OCR) {
+                                            DropdownMenuItem(
+                                                text = { Text("Reintentar páginas (${ocrSnapshot.failedOcrPages.size}) · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = estimatingOcrPdfId != pdf.id,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    triggerOcrEstimate(true)
+                                                },
+                                                modifier = Modifier.testTag("retry_failed_ocr_${pdf.id}")
+                                            )
+                                        }
+                                    }
+
+                                    // Concept map & draft actions
+                                    if (mapProgress == null && regenStaging != null) {
+                                        if (regenStaging.pendingSections > 0 && cardState.primaryAction != PdfLibraryPrimaryAction.RESUME_DRAFT) {
+                                            DropdownMenuItem(
+                                                text = { Text("Reanudar borrador (${regenStaging.doneSections}/${regenStaging.totalSections}) · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = isOnline,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onRegenerateConceptMap(pdf, true)
+                                                },
+                                                modifier = Modifier.testTag("resume_regen_concept_map_${pdf.id}")
+                                            )
+                                        }
+                                        if (regenStaging.failedSections > 0 && cardState.primaryAction != PdfLibraryPrimaryAction.RETRY_DRAFT) {
+                                            DropdownMenuItem(
+                                                text = { Text("Reintentar borrador (${regenStaging.failedSections}) · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = isOnline,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onRetryFailedRegenSections(pdf)
+                                                },
+                                                modifier = Modifier.testTag("retry_regen_concept_map_${pdf.id}")
+                                            )
+                                        }
+                                        if (regenStaging.failedSections > 0 && regenStaging.stagedConceptsCount > 0 && cardState.primaryAction != PdfLibraryPrimaryAction.APPLY_PARTIAL_DRAFT) {
+                                            DropdownMenuItem(
+                                                text = { Text("Aplicar parcial (${regenStaging.stagedConceptsCount})") },
+                                                leadingIcon = { Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    applyPartialConfirmPdf = pdf
+                                                },
+                                                modifier = Modifier.testTag("apply_partial_regen_${pdf.id}")
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("Descartar borrador") },
+                                            leadingIcon = { Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                discardDraftConfirmPdf = pdf
+                                            },
+                                            modifier = Modifier.testTag("discard_regen_concept_map_${pdf.id}")
+                                        )
+                                    } else if (mapProgress == null && regenStaging == null) {
+                                        if ((sectionStats == null || !sectionStats.hasStarted) && cardState.primaryAction != PdfLibraryPrimaryAction.GENERATE_MAP) {
+                                            DropdownMenuItem(
+                                                text = { Text("Generar mapa · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = isOnline,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onGenerateConceptMap(pdf)
+                                                },
+                                                modifier = Modifier.testTag("generate_concept_map_${pdf.id}")
+                                            )
+                                        } else if (sectionStats != null && sectionStats.pendingSections > 0 && cardState.primaryAction != PdfLibraryPrimaryAction.CONTINUE_MAP) {
+                                            DropdownMenuItem(
+                                                text = { Text("Continuar mapa · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = isOnline,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onGenerateConceptMap(pdf)
+                                                },
+                                                modifier = Modifier.testTag("generate_concept_map_${pdf.id}")
+                                            )
+                                        }
+                                        if (sectionStats != null && sectionStats.hasStarted) {
+                                            DropdownMenuItem(
+                                                text = { Text("Regenerar mapa · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = isOnline,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    regenerateConfirmPdf = pdf
+                                                },
+                                                modifier = Modifier.testTag("regenerate_concept_map_${pdf.id}")
+                                            )
+                                        }
+                                        if ((sectionStats?.failedSections ?: 0) > 0 && cardState.primaryAction != PdfLibraryPrimaryAction.RETRY_MAP) {
+                                            DropdownMenuItem(
+                                                text = { Text("Reintentar mapa (${sectionStats!!.failedSections}) · Usa IA") },
+                                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                                enabled = isOnline,
+                                                onClick = {
+                                                    menuExpanded = false
+                                                    onRetryFailedConceptSections(pdf)
+                                                },
+                                                modifier = Modifier.testTag("retry_concept_map_${pdf.id}")
+                                            )
+                                        }
+                                    }
+
+                                    // Indexing retries & logs
+                                    if (failedBatchesCount > 0 && cardState.primaryAction != PdfLibraryPrimaryAction.RETRY_FAILED_BATCHES) {
+                                        DropdownMenuItem(
+                                            text = { Text("Reintentar lotes ($failedBatchesCount) · Usa IA") },
+                                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onRetryFailedBatches(pdf)
+                                            },
+                                            modifier = Modifier.testTag("retry_failed_batches_${pdf.id}")
+                                        )
+                                    }
+                                    if ((status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR) &&
+                                        cardState.primaryAction != PdfLibraryPrimaryAction.RETRY_BATCH
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Reintentar lectura · Usa IA") },
+                                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onRetryBatch(pdf, true)
+                                            },
+                                            modifier = Modifier.testTag("retry_batch_${pdf.id}")
+                                        )
+                                    }
+                                    if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR || failedBatchesCount > 0) {
+                                        DropdownMenuItem(
+                                            text = { Text("Ver registros") },
+                                            leadingIcon = { Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                menuExpanded = false
+                                                onOpenDiagnosticLogs()
+                                            },
+                                            modifier = Modifier.testTag("view_logs_${pdf.id}")
+                                        )
+                                    }
+
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Temas") },
+                                        leadingIcon = { Icon(Icons.Default.Topic, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            editTopicsForPdf = item
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Sustituir") },
+                                        leadingIcon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            menuExpanded = false
+                                            replaceTargetPdf = pdf
+                                            replacePdfLauncher.launch(arrayOf("application/pdf"))
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Eliminar", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Eliminar PDF",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = {
+                                            menuExpanded = false
+                                            deleteConfirmPdf = pdf
+                                        },
+                                        modifier = Modifier.testTag("delete_pdf_${pdf.id}")
+                                    )
+                                }
+                            }
+                        }
+
+                        // Single real status badge + compact topic tags
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.testTag("pdf_concept_status_${pdf.id}")
+                        ) {
+                            Surface(
+                                color = statusContainerColor,
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    if (cardState.statusKind == PdfLibraryStatusKind.REVIEWED) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = statusContentColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    } else if (cardState.statusKind == PdfLibraryStatusKind.ERROR) {
+                                        Icon(
+                                            imageVector = Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = statusContentColor,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
                                     Text(
-                                        pdf.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 2,
+                                        text = cardState.statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = statusContentColor,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+                            item.topics.take(3).forEach { t ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
                                     Text(
-                                        "${pdf.pageCount} págs. (rango ${pdf.rangeStartPage}–${pdf.rangeEndPage}) • ${PdfVaultManager.formatSize(pdf.fileSizeBytes)}",
+                                        t.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (item.topics.size > 3) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    shape = MaterialTheme.shapes.extraSmall
+                                ) {
+                                    Text(
+                                        "+${item.topics.size - 3}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Compact live progress / concise status summary
+                        if (ocrProgress != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (ocrProgress.processedPages.toFloat() / ocrProgress.totalTargetPages.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
+                                Text(
+                                    text = ocrProgress.message.ifBlank { "Leyendo páginas ${ocrProgress.processedPages}/${ocrProgress.totalTargetPages}" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ocrProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else if (mapProgress != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (mapProgress.completedSections.toFloat() / mapProgress.totalSections.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
+                                Text(
+                                    text = mapProgress.message.ifBlank { "Creando mapa ${mapProgress.completedSections}/${mapProgress.totalSections}" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (mapProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else if (liveProgress != null) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        (liveProgress.currentBatch.toFloat() / liveProgress.totalBatches.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(6.dp)
+                                )
+                                Text(
+                                    text = liveProgress.message.ifBlank { "Procesando lotes ${liveProgress.currentBatch}/${liveProgress.totalBatches}" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (liveProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else if (cardState.detailLine.isNotBlank()) {
+                            Text(
+                                text = cardState.detailLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (cardState.statusKind == PdfLibraryStatusKind.ERROR) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (regenStaging != null && mapProgress == null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                                shape = MaterialTheme.shapes.extraSmall,
+                                modifier = Modifier.fillMaxWidth().testTag("pdf_concept_regen_staging_${pdf.id}")
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("Borrador: ${regenStaging.doneSections}/${regenStaging.totalSections} secciones • ${regenStaging.stagedConceptsCount} conceptos")
+                                        if (regenStaging.failedSections > 0) append(" • ${regenStaging.failedSections} con error")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        if (sectionStats?.isCompleteWithoutFailures == true &&
+                            gapReport != null &&
+                            gapReport.emptyWithTextPages.isNotEmpty() &&
+                            mapProgress == null &&
+                            ocrProgress == null
+                        ) {
+                            Text(
+                                text = "Págs. con texto sin conceptos: ${gapReport.emptyWithTextPages.take(6).joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = semantics.gold
+                            )
+                        }
+
+                        // Single primary button + optional AI quota cue
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                when (cardState.primaryAction) {
+                                    PdfLibraryPrimaryAction.PAUSE_OCR -> {
+                                        OutlinedButton(
+                                            onClick = { onPausePageOcr(pdf.id) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("pause_ocr_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.PAUSE_MAP -> {
+                                        OutlinedButton(
+                                            onClick = { onPauseConceptMap(pdf.id) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("pause_concept_map_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.READ_OCR_PAGES -> {
+                                        Button(
+                                            onClick = { triggerOcrEstimate(false) },
+                                            enabled = estimatingOcrPdfId != pdf.id,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("start_ocr_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.RETRY_FAILED_OCR -> {
+                                        Button(
+                                            onClick = { triggerOcrEstimate(true) },
+                                            enabled = estimatingOcrPdfId != pdf.id,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_failed_ocr_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.RESUME_DRAFT -> {
+                                        Button(
+                                            onClick = { onRegenerateConceptMap(pdf, true) },
+                                            enabled = isOnline,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("resume_regen_concept_map_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.RETRY_DRAFT -> {
+                                        Button(
+                                            onClick = { onRetryFailedRegenSections(pdf) },
+                                            enabled = isOnline,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_regen_concept_map_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.APPLY_PARTIAL_DRAFT -> {
+                                        FilledTonalButton(
+                                            onClick = { applyPartialConfirmPdf = pdf },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("apply_partial_regen_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.RETRY_FAILED_BATCHES -> {
+                                        Button(
+                                            onClick = { onRetryFailedBatches(pdf) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_failed_batches_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.RETRY_MAP -> {
+                                        Button(
+                                            onClick = { onRetryFailedConceptSections(pdf) },
+                                            enabled = isOnline,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_concept_map_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.RETRY_BATCH -> {
+                                        Button(
+                                            onClick = { onRetryBatch(pdf, true) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("retry_batch_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.GENERATE_MAP,
+                                    PdfLibraryPrimaryAction.CONTINUE_MAP -> {
+                                        Button(
+                                            onClick = { onGenerateConceptMap(pdf) },
+                                            enabled = isOnline,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("generate_concept_map_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.VIEW_MAP -> {
+                                        FilledTonalButton(
+                                            onClick = { viewerConceptsForPdf = pdf },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("view_concept_map_${pdf.id}")
+                                        ) {
+                                            Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.OPEN_LOCAL -> {
+                                        OutlinedButton(
+                                            onClick = { onOpenPdfViewer(pdf) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(cardState.primaryButtonLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                    PdfLibraryPrimaryAction.NONE -> {
+                                        OutlinedButton(
+                                            onClick = { editTopicsForPdf = item },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Default.Topic, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Ver temas", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+
+                                // If both OCR and concept map are active simultaneously, keep the second pause reachable.
+                                if (ocrProgress != null && mapProgress != null) {
+                                    OutlinedButton(
+                                        onClick = { onPauseConceptMap(pdf.id) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("pause_concept_map_${pdf.id}")
+                                    ) {
+                                        Icon(Icons.Default.Pause, contentDescription = "Pausar mapa", modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Mapa")
+                                    }
+                                }
+                            }
+                            if (cardState.primaryUsesAiQuota) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = semantics.gold,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Usa IA · puede consumir cuota",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                            }
-                            Surface(
-                                color = when (status) {
-                                    PdfStatus.INDEXED -> MaterialTheme.colorScheme.primaryContainer
-                                    PdfStatus.PAUSED_RETRY, PdfStatus.ERROR -> MaterialTheme.colorScheme.tertiaryContainer
-                                    else -> MaterialTheme.colorScheme.secondaryContainer
-                                },
-                                shape = MaterialTheme.shapes.extraSmall
-                            ) {
-                                Text(
-                                    status.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-
-                        // Associated topics chips
-                        if (item.topics.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                item.topics.forEach { t ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        shape = MaterialTheme.shapes.extraSmall
-                                    ) {
-                                        Text(
-                                            t.name,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Batch progress or resilient status / error message
-                        if (liveProgress != null) {
-                            LinearProgressIndicator(
-                                progress = {
-                                    (liveProgress.currentBatch.toFloat() / liveProgress.totalBatches.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                liveProgress.message,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (liveProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary
-                            )
-                        } else {
-                            val ratio = if (pdf.totalBatches > 0) pdf.completedBatches.toFloat() / pdf.totalBatches else 1f
-                            LinearProgressIndicator(
-                                progress = { ratio.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.ERROR) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                                    shape = MaterialTheme.shapes.small,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    "Lotes ${pdf.completedBatches}/${pdf.totalBatches} • ${pdf.statusMessage}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (status == PdfStatus.LOCAL_TEXT_ONLY) semantics.gold else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        // Concept map status & progress per PDF
-                        val mapProgress = activeConceptMapProgress[pdf.id]
-                        val sectionStats = conceptMapSectionStatsByPdf[pdf.id]
-                        val pdfSections = conceptSectionsByPdf[pdf.id].orEmpty()
-                        val regenStaging = conceptRegenStagingByPdf[pdf.id]
-                        val pdfDiagnostics = conceptDiagnosticsByPdf[pdf.id]
-                        val pdfCoverage = pdfCoverageSummaries[pdf.id] ?: ConceptCoverageSummary()
-                        val pdfConcepts = conceptsByPdf[pdf.id].orEmpty()
-                        val ocrSnapshot = ocrSnapshotsByPdf[pdf.id]
-                        val ocrProgress = activeOcrProgress[pdf.id]
-                        val imageOnlyOcrSet = ocrSnapshot?.imageOnlyOcrPages.orEmpty()
-                        val gapReport = remember(pdf.id, pdf.rangeStartPage, pdf.rangeEndPage, pdfConcepts, pdfSections, imageOnlyOcrSet) {
-                            if (pdfSections.isNotEmpty()) {
-                                ConceptMapGenerator.computePageCoverageGaps(
-                                    startPage = pdf.rangeStartPage.coerceIn(1, pdf.pageCount.coerceAtLeast(1)),
-                                    endPage = pdf.rangeEndPage.coerceIn(pdf.rangeStartPage.coerceAtLeast(1), pdf.pageCount.coerceAtLeast(1)),
-                                    concepts = pdfConcepts,
-                                    sections = pdfSections,
-                                    imageOnlyPages = imageOnlyOcrSet
-                                )
-                            } else null
-                        }
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth().testTag("pdf_concept_status_${pdf.id}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.AccountTree,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "Mapa de conceptos",
-                                            style = MaterialTheme.typography.labelLarge
-                                        )
-                                    }
-                                    if (sectionStats != null && sectionStats.hasStarted) {
-                                        Text(
-                                            text = "${sectionStats.doneSections}/${sectionStats.totalSections} secciones",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                                if (mapProgress != null) {
-                                    LinearProgressIndicator(
-                                        progress = {
-                                            (mapProgress.completedSections.toFloat() / mapProgress.totalSections.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Text(
-                                        text = mapProgress.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (mapProgress.isRetrying) semantics.gold else MaterialTheme.colorScheme.primary
-                                    )
-                                } else if (sectionStats != null && sectionStats.hasStarted) {
-                                    val detailParts = buildList {
-                                        if (pdfCoverage.total > 0) add(pdfCoverage.formatSummaryLine())
-                                        if (sectionStats.noTextSections > 0) add("${sectionStats.noTextSections} sin texto")
-                                        if (sectionStats.failedSections > 0) add("${sectionStats.failedSections} con error")
-                                        if ((pdfDiagnostics?.filteredNoiseCount ?: 0) > 0) {
-                                            add("${pdfDiagnostics!!.filteredNoiseCount} ruido filtrado")
-                                        }
-                                    }
-                                    Text(
-                                        text = detailParts.joinToString(" • ").ifBlank { "En cola / preparado" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (sectionStats.failedSections > 0) MaterialTheme.colorScheme.error
-                                        else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (sectionStats.isCompleteWithoutFailures &&
-                                        gapReport != null &&
-                                        gapReport.emptyWithTextPages.isNotEmpty()
-                                    ) {
-                                        Text(
-                                            text = "Aviso: págs. con texto sin conceptos: ${gapReport.emptyWithTextPages.take(8).joinToString(", ")}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = semantics.gold
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        text = "Sin mapa generado aún (pulsa \"Generar mapa\" cuando quieras procesarlo).",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                if (regenStaging != null && mapProgress == null) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
-                                        shape = MaterialTheme.shapes.extraSmall,
-                                        modifier = Modifier.fillMaxWidth().testTag("pdf_concept_regen_staging_${pdf.id}")
-                                    ) {
-                                        Text(
-                                            text = buildString {
-                                                append("Borrador de regeneración: ${regenStaging.doneSections}/${regenStaging.totalSections} secciones")
-                                                append(" • ${regenStaging.stagedConceptsCount} conceptos")
-                                                if (regenStaging.failedSections > 0) {
-                                                    append(" • ${regenStaging.failedSections} con error")
-                                                }
-                                                append(" (mapa anterior intacto)")
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            modifier = Modifier.padding(8.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Actions row
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (mapProgress != null) {
-                                OutlinedButton(
-                                    onClick = { onPauseConceptMap(pdf.id) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("pause_concept_map_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Pausar mapa")
-                                }
-                            } else if (regenStaging != null) {
-                                if (regenStaging.pendingSections > 0) {
-                                    FilledTonalButton(
-                                        onClick = { onRegenerateConceptMap(pdf, true) },
-                                        enabled = isOnline,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("resume_regen_concept_map_${pdf.id}")
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Reanudar regeneración (${regenStaging.doneSections}/${regenStaging.totalSections})")
-                                    }
-                                }
-                                if (regenStaging.failedSections > 0) {
-                                    Button(
-                                        onClick = { onRetryFailedRegenSections(pdf) },
-                                        enabled = isOnline,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("retry_regen_concept_map_${pdf.id}")
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Reintentar fallidas (${regenStaging.failedSections})")
-                                    }
-                                    if (regenStaging.stagedConceptsCount > 0) {
-                                        OutlinedButton(
-                                            onClick = { applyPartialConfirmPdf = pdf },
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("apply_partial_regen_${pdf.id}")
-                                        ) {
-                                            Text("Aplicar parcial (${regenStaging.stagedConceptsCount})")
-                                        }
-                                    }
-                                }
-                                TextButton(
-                                    onClick = { discardDraftConfirmPdf = pdf },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("discard_regen_concept_map_${pdf.id}")
-                                ) {
-                                    Text("Descartar borrador")
-                                }
-                            } else {
-                                if (sectionStats == null || !sectionStats.hasStarted || sectionStats.pendingSections > 0) {
-                                    FilledTonalButton(
-                                        onClick = { onGenerateConceptMap(pdf) },
-                                        enabled = isOnline,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("generate_concept_map_${pdf.id}")
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            if (sectionStats == null || !sectionStats.hasStarted) "Generar mapa"
-                                            else "Continuar mapa"
-                                        )
-                                    }
-                                }
-                                if (sectionStats != null && sectionStats.hasStarted) {
-                                    OutlinedButton(
-                                        onClick = { regenerateConfirmPdf = pdf },
-                                        enabled = isOnline,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("regenerate_concept_map_${pdf.id}")
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Regenerar mapa")
-                                    }
-                                }
-                            }
-                            if ((sectionStats?.failedSections ?: 0) > 0 && regenStaging == null && mapProgress == null) {
-                                Button(
-                                    onClick = { onRetryFailedConceptSections(pdf) },
-                                    enabled = isOnline,
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("retry_concept_map_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Reintentar mapa (${sectionStats!!.failedSections})")
-                                }
-                            }
-                            if (ocrProgress != null) {
-                                OutlinedButton(
-                                    onClick = { onPausePageOcr(pdf.id) },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("pause_ocr_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Pausar OCR")
-                                }
-                            } else if (ocrSnapshot != null && ocrSnapshot.hasNoTextPages) {
-                                if (ocrSnapshot.pendingOcrPages.isNotEmpty()) {
-                                    FilledTonalButton(
-                                        onClick = {
-                                            estimatingOcrPdfId = pdf.id
-                                            coroutineScope.launch {
-                                                val est = onRequestOcrCostEstimate(pdf, false)
-                                                estimatingOcrPdfId = null
-                                                if (est != null) {
-                                                    ocrConfirmRequest = OcrConfirmRequest(pdf, est, onlyFailedPages = false)
-                                                }
-                                            }
-                                        },
-                                        enabled = estimatingOcrPdfId != pdf.id,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("start_ocr_${pdf.id}")
-                                    ) {
-                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Leer páginas con imágenes (${ocrSnapshot.pendingOcrPages.size})")
-                                    }
-                                }
-                                if (ocrSnapshot.failedOcrPages.isNotEmpty()) {
-                                    Button(
-                                        onClick = {
-                                            estimatingOcrPdfId = pdf.id
-                                            coroutineScope.launch {
-                                                val est = onRequestOcrCostEstimate(pdf, true)
-                                                estimatingOcrPdfId = null
-                                                if (est != null) {
-                                                    ocrConfirmRequest = OcrConfirmRequest(pdf, est, onlyFailedPages = true)
-                                                }
-                                            }
-                                        },
-                                        enabled = estimatingOcrPdfId != pdf.id,
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("retry_failed_ocr_${pdf.id}")
-                                    ) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Reintentar OCR fallidas (${ocrSnapshot.failedOcrPages.size})")
-                                    }
-                                }
-                            }
-                            if (pdfConcepts.isNotEmpty() || (sectionStats?.hasStarted == true)) {
-                                OutlinedButton(
-                                    onClick = { viewerConceptsForPdf = pdf },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("view_concept_map_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Ver mapa (${pdfConcepts.size})")
-                                }
-                            }
-                            if (pdf.localFilePath.isNotBlank()) {
-                                OutlinedButton(onClick = { onOpenPdfViewer(pdf) }) {
-                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Leer local")
-                                }
-                            }
-                            val failedBatchesCount = failedBatchCountsByPdf[pdf.id] ?: 0
-                            if (failedBatchesCount > 0) {
-                                Button(
-                                    onClick = { onRetryFailedBatches(pdf) },
-                                    modifier = Modifier.testTag("retry_failed_batches_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Reintentar lotes fallidos ($failedBatchesCount)")
-                                }
-                            }
-                            if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR) {
-                                Button(
-                                    onClick = { onRetryBatch(pdf, true) },
-                                    modifier = Modifier.testTag("retry_batch_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Reintentar")
-                                }
-                            }
-                            if (status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR || failedBatchesCount > 0) {
-                                OutlinedButton(
-                                    onClick = onOpenDiagnosticLogs,
-                                    modifier = Modifier.testTag("view_logs_${pdf.id}")
-                                ) {
-                                    Icon(Icons.Default.Warning, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Ver registros")
-                                }
-                            }
-                            OutlinedButton(onClick = { editTopicsForPdf = item }) {
-                                Icon(Icons.Default.Topic, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Temas")
-                            }
-                            OutlinedButton(onClick = {
-                                replaceTargetPdf = pdf
-                                replacePdfLauncher.launch(arrayOf("application/pdf"))
-                            }) {
-                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Sustituir")
-                            }
-                            TextButton(
-                                onClick = { deleteConfirmPdf = pdf },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("delete_pdf_${pdf.id}")
-                            ) {
-                                Icon(Icons.Default.Delete, contentDescription = "Eliminar PDF", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Eliminar", color = MaterialTheme.colorScheme.error)
                             }
                         }
                     }
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        item { Spacer(Modifier.height(12.dp)) }
     }
+}
+
+internal enum class PdfLibraryStatusKind {
+    PROCESSING,
+    ERROR,
+    MISSING_PAGES,
+    MISSING_MAP,
+    PENDING,
+    REVIEWED
+}
+
+internal enum class PdfLibraryPrimaryAction {
+    PAUSE_OCR,
+    PAUSE_MAP,
+    READ_OCR_PAGES,
+    RETRY_FAILED_OCR,
+    RESUME_DRAFT,
+    RETRY_DRAFT,
+    APPLY_PARTIAL_DRAFT,
+    RETRY_FAILED_BATCHES,
+    RETRY_MAP,
+    RETRY_BATCH,
+    GENERATE_MAP,
+    CONTINUE_MAP,
+    VIEW_MAP,
+    OPEN_LOCAL,
+    NONE
+}
+
+internal data class PdfLibraryCardState(
+    val statusKind: PdfLibraryStatusKind,
+    val statusLabel: String,
+    val detailLine: String,
+    val primaryAction: PdfLibraryPrimaryAction,
+    val primaryButtonLabel: String,
+    val primaryUsesAiQuota: Boolean
+)
+
+internal fun resolvePdfLibraryState(
+    status: PdfStatus,
+    completedBatches: Int,
+    totalBatches: Int,
+    liveProgress: PdfBatchProgress?,
+    mapProgress: ConceptMapProgress?,
+    ocrProgress: PdfOcrRunProgress?,
+    failedBatchesCount: Int,
+    sectionStats: ConceptMapPdfSectionStats?,
+    regenStaging: ConceptMapRegenStagingStatus?,
+    ocrSnapshot: PdfOcrPdfStatusSnapshot?,
+    pdfConceptsCount: Int,
+    hasLocalFile: Boolean
+): PdfLibraryCardState {
+    val pendingOcrCount = ocrSnapshot?.pendingOcrPages?.size ?: 0
+    val failedOcrCount = ocrSnapshot?.failedOcrPages?.size ?: 0
+    val failedMapCount = sectionStats?.failedSections ?: 0
+    val failedDraftCount = regenStaging?.failedSections ?: 0
+    val hasPendingBatches = totalBatches > 0 && completedBatches < totalBatches
+
+    val (statusKind, statusLabel, detailLine) = when {
+        ocrProgress != null -> Triple(
+            PdfLibraryStatusKind.PROCESSING,
+            "Procesando",
+            "Leyendo páginas (${ocrProgress.processedPages}/${ocrProgress.totalTargetPages})"
+        )
+        mapProgress != null -> Triple(
+            PdfLibraryStatusKind.PROCESSING,
+            "Procesando",
+            "Creando mapa (${mapProgress.completedSections}/${mapProgress.totalSections})"
+        )
+        liveProgress != null || status == PdfStatus.PROCESSING -> Triple(
+            PdfLibraryStatusKind.PROCESSING,
+            "Procesando",
+            if (liveProgress != null) "Lote ${liveProgress.currentBatch}/${liveProgress.totalBatches}" else "Analizando texto..."
+        )
+        status == PdfStatus.ERROR || failedBatchesCount > 0 || failedOcrCount > 0 || failedMapCount > 0 || failedDraftCount > 0 -> {
+            val detail = when {
+                failedOcrCount > 0 -> "Fallaron $failedOcrCount págs. con imágenes."
+                failedMapCount > 0 -> "Fallaron $failedMapCount secciones del mapa."
+                failedDraftCount > 0 -> "Fallaron $failedDraftCount secciones del borrador."
+                failedBatchesCount > 0 -> "Fallaron $failedBatchesCount lotes de lectura."
+                else -> "Requiere reintento."
+            }
+            Triple(PdfLibraryStatusKind.ERROR, "Con error", detail)
+        }
+        pendingOcrCount > 0 -> Triple(
+            PdfLibraryStatusKind.MISSING_PAGES,
+            "Faltan páginas por leer",
+            "$pendingOcrCount págs. con imágenes sin leer."
+        )
+        status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || hasPendingBatches -> {
+            val detail = if (status == PdfStatus.PAUSED_RETRY) "Lectura pausada." else "Lectura pendiente."
+            Triple(PdfLibraryStatusKind.PENDING, "Pendiente", detail)
+        }
+        sectionStats == null || !sectionStats.hasStarted || sectionStats.pendingSections > 0 || (regenStaging != null && regenStaging.pendingSections > 0) -> {
+            val detail = when {
+                regenStaging != null && regenStaging.pendingSections > 0 ->
+                    "Borrador en curso (${regenStaging.doneSections}/${regenStaging.totalSections})."
+                sectionStats != null && sectionStats.hasStarted && sectionStats.pendingSections > 0 ->
+                    "Mapa en curso (${sectionStats.doneSections}/${sectionStats.totalSections})."
+                else -> "Aún falta el mapa de conceptos."
+            }
+            Triple(PdfLibraryStatusKind.MISSING_MAP, "Falta el mapa", detail)
+        }
+        else -> {
+            val detail = if (pdfConceptsCount > 0) "$pdfConceptsCount conceptos" else "Sin conceptos detectados"
+            Triple(PdfLibraryStatusKind.REVIEWED, "Revisado", detail)
+        }
+    }
+
+    val (primaryAction, primaryButtonLabel, primaryUsesAiQuota) = when {
+        ocrProgress != null -> Triple(PdfLibraryPrimaryAction.PAUSE_OCR, "Pausar lectura", false)
+        mapProgress != null -> Triple(PdfLibraryPrimaryAction.PAUSE_MAP, "Pausar mapa", false)
+        pendingOcrCount > 0 -> Triple(PdfLibraryPrimaryAction.READ_OCR_PAGES, "Leer páginas ($pendingOcrCount)", true)
+        failedOcrCount > 0 -> Triple(PdfLibraryPrimaryAction.RETRY_FAILED_OCR, "Reintentar páginas ($failedOcrCount)", true)
+        regenStaging != null && regenStaging.pendingSections > 0 -> Triple(
+            PdfLibraryPrimaryAction.RESUME_DRAFT,
+            "Reanudar borrador (${regenStaging.doneSections}/${regenStaging.totalSections})",
+            true
+        )
+        regenStaging != null && regenStaging.failedSections > 0 -> Triple(
+            PdfLibraryPrimaryAction.RETRY_DRAFT,
+            "Reintentar borrador (${regenStaging.failedSections})",
+            true
+        )
+        regenStaging != null && regenStaging.stagedConceptsCount > 0 -> Triple(
+            PdfLibraryPrimaryAction.APPLY_PARTIAL_DRAFT,
+            "Aplicar parcial (${regenStaging.stagedConceptsCount})",
+            false
+        )
+        failedBatchesCount > 0 -> Triple(PdfLibraryPrimaryAction.RETRY_FAILED_BATCHES, "Reintentar lotes ($failedBatchesCount)", true)
+        failedMapCount > 0 -> Triple(PdfLibraryPrimaryAction.RETRY_MAP, "Reintentar mapa ($failedMapCount)", true)
+        status == PdfStatus.PAUSED_RETRY || status == PdfStatus.LOCAL_TEXT_ONLY || status == PdfStatus.ERROR -> Triple(
+            PdfLibraryPrimaryAction.RETRY_BATCH,
+            "Reintentar lectura",
+            true
+        )
+        sectionStats == null || !sectionStats.hasStarted -> Triple(PdfLibraryPrimaryAction.GENERATE_MAP, "Generar mapa", true)
+        sectionStats.pendingSections > 0 -> Triple(PdfLibraryPrimaryAction.CONTINUE_MAP, "Continuar mapa", true)
+        pdfConceptsCount > 0 || sectionStats.hasStarted -> Triple(
+            PdfLibraryPrimaryAction.VIEW_MAP,
+            "Ver mapa ($pdfConceptsCount)",
+            false
+        )
+        hasLocalFile -> Triple(PdfLibraryPrimaryAction.OPEN_LOCAL, "Leer local", false)
+        else -> Triple(PdfLibraryPrimaryAction.NONE, "", false)
+    }
+
+    return PdfLibraryCardState(
+        statusKind = statusKind,
+        statusLabel = statusLabel,
+        detailLine = detailLine,
+        primaryAction = primaryAction,
+        primaryButtonLabel = primaryButtonLabel,
+        primaryUsesAiQuota = primaryUsesAiQuota
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
