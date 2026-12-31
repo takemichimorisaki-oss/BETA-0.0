@@ -143,6 +143,21 @@ class GuidedClassProgressStore(context: Context) {
         prefs.edit().remove(planCacheKey(pdfId)).apply()
     }
 
+    fun clearForPdf(pdfId: Long, deletedTopicIds: Collection<Long> = emptyList()) {
+        val editor = prefs.edit()
+            .remove(planCacheKey(pdfId))
+            .remove(progressKey(pdfId))
+        deletedTopicIds.forEach { tid ->
+            editor.remove(lastPdfForTopicKey(tid))
+        }
+        prefs.all.forEach { (key, value) ->
+            if (key.startsWith("last_pdf_topic_") && value == pdfId) {
+                editor.remove(key)
+            }
+        }
+        editor.apply()
+    }
+
     private fun progressKey(pdfId: Long) = "progress_pdf_$pdfId"
     private fun lastPdfForTopicKey(topicId: Long) = "last_pdf_topic_$topicId"
     private fun planCacheKey(pdfId: Long) = "cached_plan_pdf_$pdfId"

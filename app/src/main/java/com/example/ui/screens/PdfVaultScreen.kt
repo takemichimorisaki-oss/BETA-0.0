@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -181,6 +182,8 @@ fun PdfVaultScreen(
     var viewerConceptsForPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var regenerateConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var applyPartialConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var deleteConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var discardDraftConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var ocrConfirmRequest by remember { mutableStateOf<OcrConfirmRequest?>(null) }
     var estimatingOcrPdfId by remember { mutableStateOf<Long?>(null) }
     var showLimitWarningDialog by remember { mutableStateOf(false) }
@@ -332,6 +335,96 @@ fun PdfVaultScreen(
             },
             dismissButton = {
                 TextButton(onClick = { applyPartialConfirmPdf = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    deleteConfirmPdf?.let { targetPdf ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmPdf = null },
+            title = { Text("¿Eliminar PDF?") },
+            text = {
+                Text(
+                    "Se eliminará \"${targetPdf.title}\" de tu biblioteca.\n\n" +
+                        "Se borrarán:\n" +
+                        "• Copia local del archivo, texto/lotes, mapa de conceptos, borrador, diagnósticos y progreso/plan de clase guiada de este PDF.\n" +
+                        "• Preguntas, tarjetas y errores vinculados a este PDF.\n" +
+                        "• Temas creados automáticamente desde este PDF que no use otro PDF y no tengan preguntas, tarjetas ni errores.\n\n" +
+                        "Se conservan: temas manuales, \"General\", temas compartidos con otros PDF, apuntes manuales, pescados y el historial de sesiones.\n\n" +
+                        "Esta acción no se puede deshacer."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val confirmed = targetPdf
+                        deleteConfirmPdf = null
+                        onDeletePdf(confirmed)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_delete_pdf_${targetPdf.id}")
+                ) {
+                    Text("Eliminar PDF")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteConfirmPdf = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_delete_pdf_${targetPdf.id}")
+                ) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    discardDraftConfirmPdf?.let { targetPdf ->
+        val staging = conceptRegenStagingByPdf[targetPdf.id]
+        AlertDialog(
+            onDismissRequest = { discardDraftConfirmPdf = null },
+            title = { Text("¿Descartar borrador?") },
+            text = {
+                Text(
+                    buildString {
+                        append("Se descartará el borrador de regeneración de \"${targetPdf.title}\".\n\n")
+                        if (staging != null) {
+                            append("Se perderán ${staging.doneSections}/${staging.totalSections} secciones ")
+                            append("y ${staging.stagedConceptsCount} conceptos extraídos en este borrador. ")
+                        } else {
+                            append("Se perderá el progreso de regeneración guardado en este borrador. ")
+                        }
+                        append("Tu mapa anterior se conservará intacto.")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val confirmed = targetPdf
+                        discardDraftConfirmPdf = null
+                        onDiscardRegenDraft(confirmed)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_discard_draft_${targetPdf.id}")
+                ) {
+                    Text("Descartar borrador")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { discardDraftConfirmPdf = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_discard_draft_${targetPdf.id}")
+                ) {
                     Text("Cancelar")
                 }
             }
@@ -975,7 +1068,7 @@ fun PdfVaultScreen(
                                     }
                                 }
                                 TextButton(
-                                    onClick = { onDiscardRegenDraft(pdf) },
+                                    onClick = { discardDraftConfirmPdf = pdf },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("discard_regen_concept_map_${pdf.id}")
@@ -1146,7 +1239,12 @@ fun PdfVaultScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text("Sustituir")
                             }
-                            TextButton(onClick = { onDeletePdf(pdf) }) {
+                            TextButton(
+                                onClick = { deleteConfirmPdf = pdf },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("delete_pdf_${pdf.id}")
+                            ) {
                                 Icon(Icons.Default.Delete, contentDescription = "Eliminar PDF", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Eliminar", color = MaterialTheme.colorScheme.error)

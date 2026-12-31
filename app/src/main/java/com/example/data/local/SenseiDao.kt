@@ -25,6 +25,9 @@ interface SenseiDao {
     @Query("SELECT * FROM topics WHERE name = :name LIMIT 1")
     suspend fun getTopicByName(name: String): TopicEntity?
 
+    @Query("SELECT * FROM topics WHERE id = :topicId LIMIT 1")
+    suspend fun getTopicById(topicId: Long): TopicEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTopic(topic: TopicEntity): Long
 
@@ -88,6 +91,9 @@ interface SenseiDao {
 
     @Query("SELECT * FROM pdf_topic_cross_ref")
     fun observeAllCrossRefs(): Flow<List<PdfTopicCrossRef>>
+
+    @Query("SELECT COUNT(*) FROM pdf_topic_cross_ref WHERE topicId = :topicId")
+    suspend fun countPdfsForTopic(topicId: Long): Int
 
     // --- PDF Chunks ---
     @Query("SELECT * FROM pdf_chunks WHERE pdfId = :pdfId ORDER BY batchIndex ASC, startPage ASC")
@@ -172,6 +178,12 @@ interface SenseiDao {
     @Query("DELETE FROM study_questions WHERE chunkId = :chunkId")
     suspend fun deleteQuestionsForChunk(chunkId: Long)
 
+    @Query("DELETE FROM study_questions WHERE pdfId = :pdfId")
+    suspend fun deleteQuestionsForPdf(pdfId: Long)
+
+    @Query("SELECT COUNT(*) FROM study_questions WHERE topicId = :topicId")
+    suspend fun countQuestionsForTopic(topicId: Long): Int
+
     // --- Error History ---
     @Query("SELECT * FROM error_history ORDER BY timestamp DESC")
     fun observeErrorHistory(): Flow<List<ErrorHistoryEntity>>
@@ -190,6 +202,12 @@ interface SenseiDao {
 
     @Query("DELETE FROM error_history")
     suspend fun deleteAllErrors()
+
+    @Query("DELETE FROM error_history WHERE pdfId = :pdfId")
+    suspend fun deleteErrorsForPdf(pdfId: Long)
+
+    @Query("SELECT COUNT(*) FROM error_history WHERE topicId = :topicId")
+    suspend fun countErrorsForTopic(topicId: Long): Int
 
     // --- Sessions ---
     @Query("SELECT * FROM study_sessions ORDER BY completedAt DESC LIMIT 30")
@@ -455,5 +473,38 @@ interface SenseiDao {
 
     @Query("DELETE FROM notebook_flashcards WHERE id = :id")
     suspend fun deleteNotebookFlashcard(id: Long)
+
+    @Query("DELETE FROM notebook_flashcards WHERE pdfId = :pdfId")
+    suspend fun deleteNotebookFlashcardsForPdf(pdfId: Long)
+
+    @Query("SELECT COUNT(*) FROM notebook_flashcards WHERE topicId = :topicId")
+    suspend fun countNotebookFlashcardsForTopic(topicId: Long): Int
+
+    @Transaction
+    suspend fun deletePdfAndOrphans(pdfId: Long): List<Long> {
+        val candidateTopicIds = getTopicIdsForPdf(pdfId).distinct()
+        deleteQuestionsForPdf(pdfId)
+        deleteNotebookFlashcardsForPdf(pdfId)
+        deleteErrorsForPdf(pdfId)
+        deletePdf(pdfId)
+
+        val deletedTopicIds = mutableListOf<Long>()
+        for (topicId in candidateTopicIds) {
+            val topic = getTopicById(topicId) ?: continue
+            if (topic.name.equals("General", ignoreCase = true)) continue
+            if (!topic.description.startsWith(AUTO_TOPIC_DESCRIPTION_PREFIX)) continue
+            if (countPdfsForTopic(topicId) > 0) continue
+            if (countQuestionsForTopic(topicId) > 0) continue
+            if (countNotebookFlashcardsForTopic(topicId) > 0) continue
+            if (countErrorsForTopic(topicId) > 0) continue
+            deleteTopic(topicId)
+            deletedTopicIds.add(topicId)
+        }
+        return deletedTopicIds
+    }
+
+    companion object {
+        const val AUTO_TOPIC_DESCRIPTION_PREFIX = "Tema creado automáticamente desde "
+    }
 }
 

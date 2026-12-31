@@ -227,10 +227,10 @@ class PdfVaultManager(
         }
     }
 
-    suspend fun deletePdf(pdf: PdfDocumentEntity) = withContext(Dispatchers.IO) {
+    suspend fun deletePdf(pdf: PdfDocumentEntity): List<Long> = withContext(Dispatchers.IO) {
         pageOcrStore?.clearPdfRuntimeState(pdf.id)
         runCatching { File(pdf.localFilePath).delete() }
-        dao.deletePdf(pdf.id)
+        dao.deletePdfAndOrphans(pdf.id)
     }
 
     suspend fun firstPendingAiBatchIndex(pdf: PdfDocumentEntity): Int = withContext(Dispatchers.IO) {

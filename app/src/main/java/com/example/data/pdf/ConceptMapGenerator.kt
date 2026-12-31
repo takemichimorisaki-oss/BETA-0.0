@@ -282,6 +282,10 @@ class ConceptMapGenerator(
         regenerationStore.clearPlan(pdfId)
     }
 
+    fun clearDiagnosticsForPdf(pdfId: Long) {
+        diagnosticsStore.clearForPdf(pdfId)
+    }
+
     private fun ensurePdfBox() {
         if (!pdfBoxReady) {
             runCatching {

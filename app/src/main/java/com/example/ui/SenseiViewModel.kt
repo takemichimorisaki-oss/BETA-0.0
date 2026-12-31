@@ -20,9 +20,11 @@ import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfTopicCrossRef
 import com.example.data.local.PdfWithTopics
+import com.example.data.local.SenseiDao
 import com.example.data.local.StudyQuestionEntity
 import com.example.data.local.StudySessionEntity
 import com.example.data.local.TopicEntity
+import com.example.ui.guidedclass.GuidedClassProgressStore
 import com.example.data.local.UserStudyPreferences
 import com.example.data.util.AppDiagnosticLogger
 import com.example.data.util.DiagnosticLogEntry
@@ -762,7 +764,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         val id = existing?.id ?: dao.insertTopic(
             TopicEntity(
                 name = cleanName,
-                description = "Tema creado automáticamente desde $displayName",
+                description = "${SenseiDao.AUTO_TOPIC_DESCRIPTION_PREFIX}$displayName",
                 colorHex = palette[kotlin.math.abs(cleanName.hashCode()) % palette.size]
             )
         )
@@ -1194,12 +1196,22 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
             ocrProcessor.pausePdfOcr(pdf.id)
             conceptGenerator.pausePdfConceptMap(pdf.id)
             conceptGenerator.discardRegenerationDraft(pdf.id)
+            conceptGenerator.clearDiagnosticsForPdf(pdf.id)
             vault.cancelPdfProcessing(pdf.id)
             scannedOcrSignatureByPdf.remove(pdf.id)
             _importQueue.update { list -> list.filterNot { it.pdfId == pdf.id } }
-            vault.deletePdf(pdf)
+            val deletedTopicIds = vault.deletePdf(pdf)
+            GuidedClassProgressStore(container.appContext).clearForPdf(pdf.id, deletedTopicIds)
+            if (deletedTopicIds.isNotEmpty()) {
+                _selectedTopicIds.update { it - deletedTopicIds.toSet() }
+            }
             refreshStorageStats()
-            showBanner("PDF \"${pdf.title}\" eliminado y espacio liberado.")
+            val suffix = if (deletedTopicIds.isNotEmpty()) {
+                " y ${deletedTopicIds.size} tema(s) automático(s) sin uso."
+            } else {
+                "."
+            }
+            showBanner("PDF \"${pdf.title}\" eliminado$suffix")
         }
     }
 
