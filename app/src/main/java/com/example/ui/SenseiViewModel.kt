@@ -501,6 +501,9 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
 
+    private val _backupStatus = MutableStateFlow<BackupOperationStatus>(BackupOperationStatus.Idle)
+    val backupStatus: StateFlow<BackupOperationStatus> = _backupStatus.asStateFlow()
+
     private val _exportPreview = MutableStateFlow<BackupExportSummary?>(null)
     val exportPreview: StateFlow<BackupExportSummary?> = _exportPreview.asStateFlow()
 
@@ -4025,17 +4028,29 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    fun clearBackupStatus() {
+        _backupStatus.value = BackupOperationStatus.Idle
+    }
+
     fun exportBackup(uri: Uri, includePdfFiles: Boolean) {
         viewModelScope.launch {
             _backupBusy.value = true
+            _backupStatus.value = BackupOperationStatus.InProgress(
+                if (includePdfFiles) "Creando respaldo completo (con archivos PDF)..."
+                else "Creando respaldo ligero (sin archivos PDF)..."
+            )
             val res = backup.exportBackupToUri(uri, includePdfFiles)
             _backupBusy.value = false
             if (res.isSuccess) {
                 val summary = res.getOrThrow()
-                val modeTxt = if (summary.includedPdfBinaries) "con PDFs incluidos" else "ligero (sin binarios PDF)"
-                showBanner("Respaldo $modeTxt guardado: ${summary.topicCount} temas, ${summary.pdfCount} PDFs y ${summary.errorCount} errores.")
+                val modeTxt = if (summary.includedPdfBinaries) "con archivos PDF" else "sin archivos PDF"
+                val msg = "Respaldo guardado ($modeTxt): ${summary.topicCount} temas, ${summary.pdfCount} PDFs, ${summary.questionCount} preguntas y ${summary.errorCount} errores."
+                _backupStatus.value = BackupOperationStatus.Success(msg)
+                showBanner(msg)
             } else {
-                showBanner(res.exceptionOrNull()?.message ?: "Error al exportar respaldo.")
+                val errMsg = res.exceptionOrNull()?.message ?: "Error al crear el respaldo."
+                _backupStatus.value = BackupOperationStatus.Error(errMsg)
+                showBanner(errMsg)
             }
         }
     }
@@ -4043,6 +4058,7 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
     fun restoreBackup(uri: Uri) {
         viewModelScope.launch {
             _backupBusy.value = true
+            _backupStatus.value = BackupOperationStatus.InProgress("Restaurando respaldo...")
             val res = backup.restoreBackupFromUri(uri)
             _backupBusy.value = false
             refreshStorageStats()
@@ -4051,11 +4067,13 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
                 refreshAllOcrSnapshotsFromStorage()
                 val s = res.getOrThrow()
                 val limitNote = if (s.skippedDueToLimit > 0) " (${s.skippedDueToLimit} omitidos por límite de 100 PDFs)." else "."
-                showBanner(
-                    "Respaldo restaurado: ${s.topicsRestored} temas nuevos, ${s.pdfRecordsRestored} registros PDF (${s.pdfFilesRestored} archivos), ${s.questionsRestored} preguntas y ${s.errorsRestored} errores$limitNote"
-                )
+                val msg = "Respaldo restaurado: ${s.topicsRestored} temas nuevos, ${s.pdfRecordsRestored} registros PDF (${s.pdfFilesRestored} archivos), ${s.questionsRestored} preguntas y ${s.errorsRestored} errores$limitNote"
+                _backupStatus.value = BackupOperationStatus.Success(msg)
+                showBanner(msg)
             } else {
-                showBanner(res.exceptionOrNull()?.message ?: "No se pudo restaurar el respaldo.")
+                val errMsg = res.exceptionOrNull()?.message ?: "No se pudo restaurar el respaldo."
+                _backupStatus.value = BackupOperationStatus.Error(errMsg)
+                showBanner(errMsg)
             }
         }
     }

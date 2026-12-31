@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -408,81 +409,174 @@ fun StudySessionScreen(
         }
     }
 
+    val semantics = LocalSenseiSemanticColors.current
+    var sessionMenuExpanded by remember { mutableStateOf(false) }
+
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 44.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Top Session Bar
+        // Compact Top Session Header: Back | Topic + Progress | Tutor | Menu (⋮)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    OutlinedButton(onClick = { if (isSmartReviewSession) onReturnToSmartReviewHub() else onExitSession() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Salir", modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (isSmartReviewSession) "Repasos" else "Salir")
+                    IconButton(
+                        onClick = { if (isSmartReviewSession) onReturnToSmartReviewHub() else onExitSession() },
+                        modifier = Modifier.testTag("study_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (isSmartReviewSession) "Volver a Repasos" else "Salir"
+                        )
                     }
-                    ConnectivityStatusPill(isOnline = isOnline, onClick = onOpenConnectivityDialog)
-                    OutlinedButton(onClick = onOpenPersonalitySheet) {
-                        CharacterAvatarBadge(personality = preferences.personality, size = 22.dp)
-                        Spacer(Modifier.width(6.dp))
-                        Text(preferences.personality.characterName)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = topicName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = when (studyState.mode) {
+                                    StudyMode.INFINITE_EXAM -> "Infinito L${studyState.batchNumber} • ${studyState.currentIndex + 1}/${studyState.questions.size}"
+                                    else -> "${studyState.currentIndex + 1} / ${studyState.questions.size}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = preferences.personality.characterName.substringAfter(" ").ifBlank { preferences.personality.characterName },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onOpenPersonalitySheet,
+                        modifier = Modifier.testTag("study_tutor_button")
+                    ) {
+                        CharacterAvatarBadge(personality = preferences.personality, size = 28.dp)
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { sessionMenuExpanded = true },
+                            modifier = Modifier.testTag("study_session_menu_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Más acciones de la sesión",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = sessionMenuExpanded,
+                            onDismissRequest = { sessionMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (studyState.multimediaOpen) "Ocultar esquema / video" else "Esquema / video") },
+                                leadingIcon = { Icon(Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    sessionMenuExpanded = false
+                                    onToggleMultimedia()
+                                },
+                                modifier = Modifier.testTag("toggle_multimedia_button")
+                            )
+                            if (question.sourcePage != null && question.sourcePage > 0) {
+                                DropdownMenuItem(
+                                    text = { Text("Ver en el PDF (Pág. ${question.sourcePage})") },
+                                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        sessionMenuExpanded = false
+                                        onOpenPdfAtPage(question.pdfId, question.sourcePage, question.topicId)
+                                    }
+                                )
+                            }
+                            if (studyState.mode == StudyMode.ACTIVE_STUDY || studyState.mode == StudyMode.EXAM_SIMULATION) {
+                                DropdownMenuItem(
+                                    text = { Text("Reportar pregunta mala") },
+                                    leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        sessionMenuExpanded = false
+                                        onReportBadQuestion()
+                                    },
+                                    modifier = Modifier.testTag("report_bad_question_button")
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Cambiar tutor") },
+                                leadingIcon = { CharacterAvatarBadge(personality = preferences.personality, size = 20.dp) },
+                                onClick = {
+                                    sessionMenuExpanded = false
+                                    onOpenPersonalitySheet()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isOnline) "Conexión: en línea" else "Conexión: sin red") },
+                                leadingIcon = { Icon(Icons.Default.Info, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    sessionMenuExpanded = false
+                                    onOpenConnectivityDialog()
+                                }
+                            )
+                            if (studyState.mode == StudyMode.INFINITE_EXAM) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Terminar examen") },
+                                    leadingIcon = { Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                    onClick = {
+                                        sessionMenuExpanded = false
+                                        onFinishSessionEarly()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = when (studyState.mode) {
-                            StudyMode.INFINITE_EXAM -> "Examen Infinito • Lote ${studyState.batchNumber} • $topicName"
-                            StudyMode.SMART_REVIEW -> "Repaso Inteligente • 100% local • $topicName"
-                            else -> "${studyState.mode.title} • $topicName"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                    LinearProgressIndicator(
+                        progress = { ((studyState.currentIndex + 1).toFloat() / studyState.questions.size.coerceAtLeast(1)) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(5.dp)
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PenguinFishPill()
-                        Text(
-                            "Pregunta ${studyState.currentIndex + 1} / ${studyState.questions.size}",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
+                    PenguinFishPill()
                 }
-                LinearProgressIndicator(
-                    progress = { ((studyState.currentIndex + 1).toFloat() / studyState.questions.size.coerceAtLeast(1)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (studyState.mode == StudyMode.INFINITE_EXAM) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = studyState.batchStatusNotice.ifBlank { "Repite más las preguntas que fallas." },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(onClick = onFinishSessionEarly) {
-                            Text("Terminar", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
+                if (studyState.mode == StudyMode.INFINITE_EXAM && studyState.batchStatusNotice.isNotBlank()) {
+                    Text(
+                        text = studyState.batchStatusNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 if (supportsSessionReader) {
                     GeminiTtsBar(
@@ -512,7 +606,7 @@ fun StudySessionScreen(
             item {
                 Surface(
                     modifier = Modifier.fillMaxWidth().testTag("pre_review_error_reminder_card"),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
                     shape = MaterialTheme.shapes.medium
                 ) {
                     Column(
@@ -520,9 +614,9 @@ fun StudySessionScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Recuerdo de error pendiente",
+                            text = "Error previo pendiente",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                         Text(
@@ -535,51 +629,54 @@ fun StudySessionScreen(
             }
         }
 
-        // Question Card (Strict Active Recall: never reveal answer before user attempt)
+        // Question Card (Hero focus)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth().testTag("question_card"),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = MaterialTheme.shapes.extraSmall
-                            ) {
-                                Text(
-                                    text = TutorExplanationTemplates.questionTypeLabel(question.questionType),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = TutorExplanationTemplates.questionTypeLabel(question.questionType),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        val srcLabel = buildString {
+                            if (question.sourceDocumentTitle.isNotBlank()) {
+                                append(question.sourceDocumentTitle)
+                                if (question.sourcePage != null && question.sourcePage > 0) {
+                                    append(" • Pág. ${question.sourcePage}")
+                                }
+                            } else if (question.sourcePage != null && question.sourcePage > 0) {
+                                append("Pág. ${question.sourcePage}")
+                            } else {
+                                append(question.sourceHint.ifBlank { question.keyConcept })
                             }
+                        }
+                        if (srcLabel.isNotBlank()) {
                             Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = MaterialTheme.shapes.extraSmall,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                shape = MaterialTheme.shapes.small,
                                 modifier = Modifier.weight(1f, fill = false)
                             ) {
-                                val srcLabel = buildString {
-                                    if (question.sourceDocumentTitle.isNotBlank()) {
-                                        append(question.sourceDocumentTitle)
-                                        if (question.sourcePage != null && question.sourcePage > 0) {
-                                            append(" • Pág. ${question.sourcePage}")
-                                        }
-                                    } else if (question.sourcePage != null && question.sourcePage > 0) {
-                                        append("Pág. ${question.sourcePage}")
-                                    } else {
-                                        append(question.sourceHint.ifBlank { question.keyConcept })
-                                    }
-                                }
                                 Text(
                                     text = srcLabel,
                                     style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -588,12 +685,13 @@ fun StudySessionScreen(
                         }
                         if (question.errorCount > 0) {
                             Surface(
-                                color = MaterialTheme.colorScheme.tertiaryContainer,
-                                shape = MaterialTheme.shapes.extraSmall
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Text(
-                                    text = "Prioridad (${question.errorCount} fallos)",
+                                    text = "${question.errorCount} fallos",
                                     style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -602,33 +700,9 @@ fun StudySessionScreen(
 
                     Text(
                         text = question.questionText,
-                        style = MaterialTheme.typography.headlineSmall
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = onToggleMultimedia,
-                            modifier = Modifier.testTag("toggle_multimedia_button")
-                        ) {
-                            Icon(Icons.Default.OndemandVideo, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (studyState.multimediaOpen) "Ocultar visual" else "Esquema / Video")
-                        }
-                        if (studyState.mode == StudyMode.ACTIVE_STUDY || studyState.mode == StudyMode.EXAM_SIMULATION) {
-                            OutlinedButton(
-                                onClick = onReportBadQuestion,
-                                modifier = Modifier.testTag("report_bad_question_button")
-                            ) {
-                                Icon(Icons.Default.Flag, contentDescription = "Reportar pregunta mala", modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Reportar pregunta mala", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -669,12 +743,19 @@ fun StudySessionScreen(
         } else {
             // Active Study OR Exam Simulation
             item {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.large,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         if ((question.questionType == "MULTIPLE_CHOICE" || question.questionType == "CLINICAL_CASE") && options.isNotEmpty()) {
                             Text(
-                                if (question.questionType == "CLINICAL_CASE") "Analiza el caso y elige la opción correcta:" else "Selecciona la respuesta correcta:",
-                                style = MaterialTheme.typography.titleMedium
+                                if (question.questionType == "CLINICAL_CASE") "Elige la opción correcta:" else "Selecciona una opción:",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             options.forEachIndexed { idx, opt ->
                                 val selected = studyState.selectedOptionIndex == idx
@@ -750,7 +831,7 @@ fun StudySessionScreen(
                         } else if (studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN") {
                             if (!studyState.flashcardFlipped) {
                                 Text(
-                                    text = "Recuerda la respuesta mentalmente y luego verifícala (100% local).",
+                                    text = "Recuerda la respuesta mentalmente y luego verifícala.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -758,6 +839,7 @@ fun StudySessionScreen(
                                     onClick = onFlipFlashcard,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
                                         .testTag("smart_review_reveal_answer_button")
                                 ) {
                                     Icon(Icons.Default.Flip, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -832,23 +914,48 @@ fun StudySessionScreen(
                         }
 
                         if (studyState.feedback == null && !(studyState.mode == StudyMode.SMART_REVIEW && question.questionType == "OPEN")) {
-                            Button(
-                                onClick = onEvaluateAnswer,
-                                enabled = !studyState.isEvaluating,
-                                modifier = Modifier.fillMaxWidth().testTag("evaluate_answer_button")
-                            ) {
-                                if (studyState.isEvaluating) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Sensei Pingüi evaluando...")
-                                } else {
-                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Evaluar respuesta")
+                            val evaluateUsesAi = isOnline && (studyState.mode == StudyMode.ACTIVE_STUDY || studyState.mode == StudyMode.EXAM_SIMULATION)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Button(
+                                    onClick = onEvaluateAnswer,
+                                    enabled = !studyState.isEvaluating,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("evaluate_answer_button")
+                                ) {
+                                    if (studyState.isEvaluating) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Evaluando...")
+                                    } else {
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Evaluar respuesta")
+                                    }
+                                }
+                                if (evaluateUsesAi) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = semantics.gold,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = "Usa IA · puede consumir cuota",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -910,7 +1017,7 @@ fun StudySessionScreen(
             }
         }
 
-        item { Spacer(Modifier.height(20.dp)) }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 
@@ -1132,6 +1239,7 @@ private fun StructuredFeedbackCard(
     isLastQuestion: Boolean
 ) {
     val semantics = LocalSenseiSemanticColors.current
+    var feedbackMenuExpanded by remember(questionId) { mutableStateOf(false) }
     val headerColor = when {
         feedback.isCorrect -> semantics.success
         feedback.isPartial -> semantics.gold
@@ -1140,31 +1248,91 @@ private fun StructuredFeedbackCard(
 
     Card(
         modifier = Modifier.fillMaxWidth().testTag("evaluation_feedback_card"),
-        border = BorderStroke(1.5.dp, headerColor)
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.25.dp, headerColor.copy(alpha = 0.6f))
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CharacterAvatarBadge(personality = personality, size = 40.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    CharacterAvatarBadge(personality = personality, size = 38.dp)
                     Column {
                         Text(
                             text = when {
-                                feedback.isCorrect -> "Correcto (${feedback.scorePercent}%)"
-                                feedback.isPartial -> "Incompleto (${feedback.scorePercent}%)"
-                                else -> "Incorrecto (${feedback.scorePercent}%)"
+                                feedback.isCorrect -> "Correcto • ${feedback.scorePercent}%"
+                                feedback.isPartial -> "Incompleto • ${feedback.scorePercent}%"
+                                else -> "Incorrecto • ${feedback.scorePercent}%"
                             },
-                            style = MaterialTheme.typography.titleLarge,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
                             color = headerColor
                         )
                         Text(
-                            text = "${personality.characterName} • ${personality.voiceGenderLabel}",
+                            text = personality.characterName,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { feedbackMenuExpanded = true },
+                        modifier = Modifier.testTag("feedback_more_actions_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Más acciones de la corrección",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = feedbackMenuExpanded,
+                        onDismissRequest = { feedbackMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Preguntar en Chat · Usa IA") },
+                            leadingIcon = { Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            onClick = {
+                                feedbackMenuExpanded = false
+                                onAskInChat()
+                            },
+                            modifier = Modifier.testTag("ask_tutor_in_chat_button")
+                        )
+                        if (onOpenInPdf != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (sourcePage != null && sourcePage > 0) "Ver en PDF (Pág. $sourcePage)" else "Ver en PDF")
+                                },
+                                leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    feedbackMenuExpanded = false
+                                    onOpenInPdf()
+                                },
+                                modifier = Modifier.testTag("feedback_view_pdf_button")
+                            )
+                        }
+                        if (showAnchoredQuote && onReportBadQuestion != null) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Reportar pregunta mala") },
+                                leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    feedbackMenuExpanded = false
+                                    onReportBadQuestion()
+                                },
+                                modifier = Modifier.testTag("feedback_report_bad_question_button")
+                            )
+                        }
                     }
                 }
             }
@@ -1172,21 +1340,22 @@ private fun StructuredFeedbackCard(
             if (feedback.senseiComment.isNotBlank()) {
                 Text(
                     feedback.senseiComment,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium
                 )
             }
 
             if (feedback.missingMaterialInfo) {
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = MaterialTheme.shapes.small
+                    color = semantics.gold.copy(alpha = 0.14f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Warning, contentDescription = null, tint = semantics.gold, modifier = Modifier.size(16.dp))
                         Text(
-                            "Nota de rigor: Los materiales indexados no contienen suficiente detalle para validar un dato adicional; no se inventó información.",
-                            style = MaterialTheme.typography.bodyMedium
+                            "Los materiales no contienen suficiente detalle para validar un dato adicional.",
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
@@ -1194,38 +1363,41 @@ private fun StructuredFeedbackCard(
 
             if (feedback.usedOfflineFallback) {
                 Text(
-                    "Modo local sin conexión: evaluación comparativa por conceptos clave guardados.",
+                    "Evaluación sin conexión.",
                     style = MaterialTheme.typography.labelSmall,
                     color = semantics.gold
                 )
             }
 
-            HorizontalDivider()
-
-            // (a) Qué está mal
-            Text("(a) Qué está mal / diagnóstico:", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.tertiary)
-            Text(feedback.whatIsWrong, style = MaterialTheme.typography.bodyLarge)
-
-            // (b) Por qué está mal
-            Text("(b) Por qué (explicación conceptual):", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
-            Text(feedback.whyIsWrong, style = MaterialTheme.typography.bodyLarge)
-
-            // (c) Cómo corregirlo
-            Text("(c) Formulación correcta:", style = MaterialTheme.typography.labelLarge, color = semantics.success)
-            Text(feedback.howToFix, style = MaterialTheme.typography.bodyLarge)
+            // Clear readable sections for (a), (b), (c)
+            FeedbackExplanationSection(
+                label = "a) Qué falló",
+                body = feedback.whatIsWrong,
+                accentColor = MaterialTheme.colorScheme.tertiary
+            )
+            FeedbackExplanationSection(
+                label = "b) Por qué",
+                body = feedback.whyIsWrong,
+                accentColor = MaterialTheme.colorScheme.secondary
+            )
+            FeedbackExplanationSection(
+                label = "c) Forma correcta",
+                body = feedback.howToFix,
+                accentColor = semantics.success
+            )
 
             if (showAnchoredQuote && sourceExcerpt.isNotBlank()) {
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     shape = MaterialTheme.shapes.small,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         val header = buildString {
-                            append("Cita del fragmento")
+                            append("Cita del PDF")
                             if (sourceDocumentTitle.isNotBlank()) append(" • $sourceDocumentTitle")
                             if (sourcePage != null && sourcePage > 0) append(" • Pág. $sourcePage")
                         }
@@ -1237,79 +1409,81 @@ private fun StructuredFeedbackCard(
                         )
                         Text(
                             text = "«$sourceExcerpt»",
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
 
-            if (onOpenInPdf != null) {
-                OutlinedButton(
-                    onClick = onOpenInPdf,
-                    modifier = Modifier.fillMaxWidth().testTag("feedback_view_pdf_button")
+            // Follow-up verification challenge in a distinct soft box
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (sourcePage != null && sourcePage > 0) "Ver en el PDF (Pág. $sourcePage)" else "Ver en el PDF")
-                }
-            }
-
-            if (showAnchoredQuote && onReportBadQuestion != null) {
-                OutlinedButton(
-                    onClick = onReportBadQuestion,
-                    modifier = Modifier.fillMaxWidth().testTag("feedback_report_bad_question_button")
-                ) {
-                    Icon(Icons.Default.Flag, contentDescription = "Reportar pregunta mala", modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Reportar pregunta mala")
-                }
-            }
-
-            HorizontalDivider()
-
-            // Follow-up verification challenge (skippable in Infinite Exam)
-            Text(if (isInfiniteExam) "Mini-desafío de completar:" else "Mini-reto de verificación:", style = MaterialTheme.typography.titleMedium)
-            Text(feedback.followUpQuestion, style = MaterialTheme.typography.bodyMedium)
-            if (!miniChallengeSkipped) {
-                OutlinedTextField(
-                    value = followUpAnswer,
-                    onValueChange = onUpdateFollowUp,
-                    label = { Text(if (isInfiniteExam) "Palabra o frase que falta" else "Responde al seguimiento") },
-                    singleLine = isInfiniteExam,
-                    minLines = if (isInfiniteExam) 1 else 2,
-                    modifier = Modifier.fillMaxWidth().testTag("mini_challenge_input")
-                )
-            }
-            if (followUpCheckedMessage != null) {
-                Text(
-                    followUpCheckedMessage,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (miniChallengeSkipped) MaterialTheme.colorScheme.onSurfaceVariant else semantics.success
-                )
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!miniChallengeSkipped) {
-                    OutlinedButton(
-                        onClick = onSubmitFollowUp,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (isInfiniteExam) "Comprobar" else "Verificar reto")
+                    Text(
+                        if (isInfiniteExam) "Mini-desafío" else "Mini-reto",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(feedback.followUpQuestion, style = MaterialTheme.typography.bodyMedium)
+                    if (!miniChallengeSkipped) {
+                        OutlinedTextField(
+                            value = followUpAnswer,
+                            onValueChange = onUpdateFollowUp,
+                            label = { Text(if (isInfiniteExam) "Palabra o frase" else "Tu respuesta breve") },
+                            singleLine = isInfiniteExam,
+                            minLines = if (isInfiniteExam) 1 else 2,
+                            modifier = Modifier.fillMaxWidth().testTag("mini_challenge_input")
+                        )
                     }
-                }
-                if (showSkipMiniChallenge && !miniChallengeSkipped) {
-                    OutlinedButton(
-                        onClick = onSkipMiniChallenge,
-                        modifier = Modifier.weight(1f).testTag("skip_mini_challenge_button")
-                    ) {
-                        Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Saltar")
+                    if (followUpCheckedMessage != null) {
+                        Text(
+                            followUpCheckedMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (miniChallengeSkipped) MaterialTheme.colorScheme.onSurfaceVariant else semantics.success
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!miniChallengeSkipped) {
+                            OutlinedButton(
+                                onClick = onSubmitFollowUp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text(if (isInfiniteExam) "Comprobar" else "Verificar")
+                            }
+                        }
+                        if (showSkipMiniChallenge && !miniChallengeSkipped) {
+                            OutlinedButton(
+                                onClick = onSkipMiniChallenge,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("skip_mini_challenge_button")
+                            ) {
+                                Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Saltar")
+                            }
+                        }
                     }
                 }
             }
+
+            // Single prominent primary action after evaluation
             Button(
                 onClick = onNextQuestion,
-                modifier = Modifier.fillMaxWidth().testTag("next_question_button")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("next_question_button")
             ) {
                 Text(
                     when {
@@ -1318,17 +1492,39 @@ private fun StructuredFeedbackCard(
                         else -> "Siguiente"
                     }
                 )
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
-            }
-            OutlinedButton(
-                onClick = onAskInChat,
-                modifier = Modifier.fillMaxWidth().testTag("ask_tutor_in_chat_button")
-            ) {
-                Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(17.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Preguntar duda a ${personality.characterName} en Chat")
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackExplanationSection(
+    label: String,
+    body: String,
+    accentColor: androidx.compose.ui.graphics.Color
+) {
+    Surface(
+        color = accentColor.copy(alpha = 0.09f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.25f)),
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor
+            )
+            Text(
+                text = body,
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
     }
 }
@@ -1345,10 +1541,12 @@ private fun MultimediaStudioPanel(
 
     Card(
         modifier = Modifier.fillMaxWidth().testTag("multimedia_studio_panel"),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Estudio Visual Interactivo (sin salir de la sesión)", style = MaterialTheme.typography.titleMedium)
+            Text("Estudio visual", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -1417,19 +1615,40 @@ private fun DiagramAndSchemaTab(
                     .clip(MaterialTheme.shapes.medium)
             )
         } else {
-            OutlinedButton(
-                onClick = onRequestAiDiagramImage,
-                enabled = !studyState.imageGenLoading,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                if (studyState.imageGenLoading) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Generando ilustración visual...")
-                } else {
-                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Generar ilustración con Gemini")
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(
+                    onClick = onRequestAiDiagramImage,
+                    enabled = !studyState.imageGenLoading,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    if (studyState.imageGenLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Generando ilustración...")
+                    } else {
+                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Generar ilustración")
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = semantics.gold,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "Usa IA · puede consumir cuota",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
             if (studyState.imageGenError != null) {

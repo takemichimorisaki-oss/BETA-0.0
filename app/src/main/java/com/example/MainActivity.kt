@@ -195,6 +195,7 @@ private fun SenseiPinguiApp(
     val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
+    val backupStatus by viewModel.backupStatus.collectAsStateWithLifecycle()
     val exportPreview by viewModel.exportPreview.collectAsStateWithLifecycle()
     val activeTopicsCoverage by viewModel.activeTopicsCoverageSummary.collectAsStateWithLifecycle()
     val topicCoverageSummaries by viewModel.topicCoverageSummaries.collectAsStateWithLifecycle()
@@ -570,6 +571,8 @@ private fun SenseiPinguiApp(
                                 storageStats = storageStats,
                                 preferences = preferences,
                                 backupBusy = backupBusy,
+                                backupStatus = backupStatus,
+                                onDismissBackupStatus = viewModel::clearBackupStatus,
                                 exportPreview = exportPreview,
                                 isOnline = isOnline,
                                 onPrepareExportPreview = viewModel::prepareExportPreview,

@@ -7,9 +7,11 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -445,7 +447,7 @@ fun DojoHomeScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Hero Header Card with Cultural Dojo Penguin Visual
@@ -1124,7 +1126,7 @@ fun DojoHomeScreen(
             }
         }
 
-        // 4 Study Modes (including Live Oral Exam)
+        // Study Modes: Featured Smart Review + Compact 2-column grid
         item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
@@ -1134,89 +1136,202 @@ fun DojoHomeScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        ToriiGateMotifIcon(size = 22.dp)
-                        Text("Elige tu entrenamiento", style = MaterialTheme.typography.headlineSmall)
+                        ToriiGateMotifIcon(size = 20.dp)
+                        Text(
+                            text = "Entrenamiento",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    PaperLanternMotifIcon(size = 20.dp)
+                    PaperLanternMotifIcon(size = 18.dp)
                 }
                 SeigaihaWaveDivider()
             }
         }
 
+        // Featured: Repaso Inteligente
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                StudyModeLaunchCard(
-                    title = StudyMode.SMART_REVIEW.title,
-                    description = StudyMode.SMART_REVIEW.description,
-                    badge = if (smartReviewDueCount > 0) "$smartReviewDueCount pendientes hoy • Local" else "100% local • Sin IA",
-                    badgeColor = MaterialTheme.colorScheme.secondaryContainer,
-                    icon = Icons.Default.Replay,
-                    primary = smartReviewDueCount > 0,
-                    testTag = "launch_smart_review",
-                    onClick = { onStartStudyMode(StudyMode.SMART_REVIEW) }
-                )
-                StudyModeLaunchCard(
-                    title = StudyMode.LIVE_ORAL_EXAM.title,
-                    description = StudyMode.LIVE_ORAL_EXAM.description,
-                    badge = if (isOnline) "En vivo • PCM baja latencia" else "Requiere red",
-                    badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
+            val hasDue = smartReviewDueCount > 0
+            Card(
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(
+                    containerColor = if (hasDue) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(
+                            alpha = if (semantics.isDark) 0.36f else 0.56f
+                        )
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                ),
+                border = BorderStroke(
+                    width = if (hasDue) 1.25.dp else 1.dp,
+                    color = if (hasDue) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.58f)
+                    } else {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                color = if (hasDue) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Replay,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Repaso Inteligente",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2
+                                )
+                                Text(
+                                    text = "Conceptos vencidos según tu examen.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = if (hasDue) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            } else {
+                                semantics.success.copy(alpha = 0.16f)
+                            },
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = if (hasDue) "$smartReviewDueCount pendientes" else "Al día",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasDue) MaterialTheme.colorScheme.primary else semantics.success,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onStartStudyMode(StudyMode.SMART_REVIEW) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("launch_smart_review")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (hasDue) "Repasar ahora" else "Abrir repaso")
+                    }
+                }
+            }
+        }
+
+        // Remaining 6 modes in a compact 2-column grid
+        item {
+            val modeTiles = listOf(
+                DojoModeTile(
+                    title = "Examen Oral en Vivo",
+                    subtitle = "Habla en tiempo real.",
                     icon = Icons.Default.RecordVoiceOver,
-                    primary = smartReviewDueCount == 0,
                     testTag = "launch_live_oral_exam",
+                    aiNote = "Usa IA",
+                    statusNote = if (!isOnline) "Requiere red" else null,
                     onClick = { onStartStudyMode(StudyMode.LIVE_ORAL_EXAM) }
-                )
-                StudyModeLaunchCard(
-                    title = StudyMode.TUTOR_CHAT.title,
-                    description = StudyMode.TUTOR_CHAT.description,
-                    badge = "${preferences.personality.characterName} • PDF + Voz",
-                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
+                DojoModeTile(
+                    title = "Chat con Tutor",
+                    subtitle = "Conversa sobre tus PDFs.",
                     icon = Icons.Default.Forum,
-                    primary = false,
                     testTag = "launch_tutor_chat",
+                    aiNote = "Usa IA",
                     onClick = { onStartStudyMode(StudyMode.TUTOR_CHAT) }
-                )
-                StudyModeLaunchCard(
-                    title = StudyMode.ACTIVE_STUDY.title,
-                    description = StudyMode.ACTIVE_STUDY.description,
-                    badge = if (isOnline) "IA + Local" else "Fallback Local",
-                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
+                DojoModeTile(
+                    title = "Recuerdo Activo",
+                    subtitle = "Explica de memoria.",
                     icon = Icons.Default.AutoAwesome,
-                    primary = false,
                     testTag = "launch_active_study",
+                    aiNote = "Usa IA",
                     onClick = { onStartStudyMode(StudyMode.ACTIVE_STUDY) }
-                )
-                StudyModeLaunchCard(
-                    title = StudyMode.FLASHCARDS.title,
-                    description = StudyMode.FLASHCARDS.description,
-                    badge = "100% Sin conexión",
-                    badgeColor = MaterialTheme.colorScheme.secondaryContainer,
+                ),
+                DojoModeTile(
+                    title = "Tarjetas",
+                    subtitle = "Repaso breve con página.",
                     icon = Icons.Default.Style,
-                    primary = false,
                     testTag = "launch_flashcards",
+                    aiNote = "IA si faltan",
                     onClick = { onStartStudyMode(StudyMode.FLASHCARDS) }
-                )
-                StudyModeLaunchCard(
-                    title = StudyMode.INFINITE_EXAM.title,
-                    description = StudyMode.INFINITE_EXAM.description,
-                    badge = "25+ variadas • Sin repetir",
-                    badgeColor = MaterialTheme.colorScheme.primaryContainer,
+                ),
+                DojoModeTile(
+                    title = "Examen Infinito",
+                    subtitle = "Preguntas sin repetir.",
                     icon = Icons.Default.Quiz,
-                    primary = false,
                     testTag = "launch_infinite_exam",
+                    aiNote = "Usa IA",
                     onClick = { onStartStudyMode(StudyMode.INFINITE_EXAM) }
-                )
-                StudyModeLaunchCard(
-                    title = StudyMode.EXAM_SIMULATION.title,
-                    description = StudyMode.EXAM_SIMULATION.description,
-                    badge = "Nota + temas fallados",
-                    badgeColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    icon = Icons.Default.Quiz,
-                    primary = false,
+                ),
+                DojoModeTile(
+                    title = "Simulacro",
+                    subtitle = "Sin pistas, con nota.",
+                    icon = Icons.Default.BarChart,
                     testTag = "launch_exam_simulation",
+                    aiNote = "Usa IA",
                     onClick = { onStartStudyMode(StudyMode.EXAM_SIMULATION) }
                 )
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                modeTiles.chunked(2).forEach { pair ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { tile ->
+                            DojoCompactModeCard(
+                                tile = tile,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
             }
         }
 
@@ -1224,7 +1339,9 @@ fun DojoHomeScreen(
         if (storageStats.pdfCount == 0) {
             item {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+                    shape = MaterialTheme.shapes.large,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1235,23 +1352,30 @@ fun DojoHomeScreen(
                         val countryTheme = LocalCountryTheme.current
                         Image(
                             painter = painterResource(id = countryTheme.libraryPenguinDrawableRes()),
-                            contentDescription = "Biblioteca local vacía de ${countryTheme.countryName}",
+                            contentDescription = "Biblioteca vacía de ${countryTheme.countryName}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(72.dp)
+                                .size(68.dp)
                                 .clip(MaterialTheme.shapes.medium)
                         )
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Sube hasta ${storageStats.maxPdfLimit} PDFs locales", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Guarda copias privadas por tema y procésalas por lotes sin saturar la RAM.",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Agrega tus primeros PDFs",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Organízalos por tema y empieza a estudiar.",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            OutlinedButton(onClick = onOpenLibraryTab) {
+                            OutlinedButton(
+                                onClick = onOpenLibraryTab,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
                                 Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Ir a Biblioteca PDF")
+                                Text("Ir a Biblioteca")
                             }
                         }
                     }
@@ -1262,39 +1386,53 @@ fun DojoHomeScreen(
         // Recent Exam / Session Scores
         if (recentSessions.isNotEmpty()) {
             item {
-                Text("Últimas sesiones", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Últimas sesiones",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
             items(recentSessions.take(3), key = { "sess_${it.id}" }) { session ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 "${StudyMode.fromId(session.mode).title} • ${session.topicNamesSummary}",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (session.failedTopicsSummary.isNotBlank()) {
                                 Text(
-                                    "Temas fallados: ${session.failedTopicsSummary}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error
+                                    "Repasar: ${session.failedTopicsSummary}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             } else {
                                 Text(
-                                    "Sin temas fallados • ${session.correctCount}/${session.totalQuestions} aciertos",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    "${session.correctCount}/${session.totalQuestions} aciertos",
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = semantics.success
                                 )
                             }
                         }
+                        Spacer(Modifier.width(10.dp))
                         Text(
                             "${session.scorePercent}%",
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
                             color = if (session.scorePercent >= 70) semantics.success else semantics.gold
                         )
                     }
@@ -1302,7 +1440,7 @@ fun DojoHomeScreen(
             }
         }
 
-        // Error History (Offline 100% available)
+        // Error History
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1310,14 +1448,17 @@ fun DojoHomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Historial de errores (${errorHistory.count { !it.resolved }} pendientes)",
+                    text = "Errores (${errorHistory.count { !it.resolved }} pendientes)",
                     style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
                 )
                 if (errorHistory.isNotEmpty()) {
                     TextButton(
                         onClick = { showDeleteAllErrorsConfirm = true },
-                        modifier = Modifier.testTag("delete_all_errors_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("delete_all_errors_button")
                     ) {
                         Icon(
                             Icons.Default.DeleteOutline,
@@ -1328,8 +1469,6 @@ fun DojoHomeScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("Borrar todos", color = MaterialTheme.colorScheme.error)
                     }
-                } else {
-                    Text("Local", style = MaterialTheme.typography.labelSmall, color = semantics.success)
                 }
             }
         }
@@ -1337,8 +1476,8 @@ fun DojoHomeScreen(
         if (errorHistory.isEmpty()) {
             item {
                 Text(
-                    "No tienes errores registrados todavía. Cuando falles una pregunta, aquí quedará guardada su corrección (a/b/c).",
-                    style = MaterialTheme.typography.bodyMedium,
+                    "Aún no tienes errores guardados.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -1353,50 +1492,96 @@ fun DojoHomeScreen(
             }
         }
 
-        item { Spacer(Modifier.height(16.dp)) }
+        item { Spacer(Modifier.height(20.dp)) }
     }
 }
 
+private data class DojoModeTile(
+    val title: String,
+    val subtitle: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val testTag: String,
+    val aiNote: String? = null,
+    val statusNote: String? = null,
+    val onClick: () -> Unit
+)
+
 @Composable
-private fun StudyModeLaunchCard(
-    title: String,
-    description: String,
-    badge: String,
-    badgeColor: Color,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    primary: Boolean,
-    testTag: String,
-    onClick: () -> Unit
+private fun DojoCompactModeCard(
+    tile: DojoModeTile,
+    modifier: Modifier = Modifier
 ) {
+    val semantics = LocalSenseiSemanticColors.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (primary) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-        )
+        onClick = tile.onClick,
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)),
+        modifier = modifier
+            .heightIn(min = 122.dp)
+            .testTag(tile.testTag)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f),
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.size(36.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(icon, contentDescription = null)
-                    Text(title, style = MaterialTheme.typography.titleLarge)
-                }
-                Surface(color = badgeColor, shape = MaterialTheme.shapes.extraSmall) {
-                    Text(badge, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = tile.icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
-            Text(description, style = MaterialTheme.typography.bodyMedium)
-            Button(
-                onClick = onClick,
-                colors = if (primary) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
-                modifier = Modifier.fillMaxWidth().testTag(testTag)
-            ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Comenzar $title")
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = tile.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 3
+                )
+                Text(
+                    text = tile.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3
+                )
+                if (tile.statusNote != null) {
+                    Text(
+                        text = tile.statusNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = semantics.gold,
+                        maxLines = 2
+                    )
+                }
+            }
+            if (tile.aiNote != null) {
+                Spacer(modifier = Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = "Puede consumir cuota de IA",
+                        tint = semantics.gold,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = tile.aiNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
+                }
             }
         }
     }
@@ -1413,8 +1598,10 @@ private fun ErrorHistoryCard(
     val dateStr = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault()).format(Date(entry.timestamp))
     Card(
         modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
         colors = CardDefaults.cardColors(
-            containerColor = if (entry.resolved) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            containerColor = if (entry.resolved) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
             else MaterialTheme.colorScheme.surface
         )
     ) {
@@ -1444,9 +1631,7 @@ private fun ErrorHistoryCard(
                 }
                 IconButton(
                     onClick = onRequestDelete,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("delete_error_${entry.id}")
+                    modifier = Modifier.testTag("delete_error_${entry.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteOutline,
