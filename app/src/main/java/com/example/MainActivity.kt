@@ -454,6 +454,8 @@ private fun SenseiPinguiApp(
                                 onRequestOcrCostEstimate = viewModel::estimatePdfOcrCost,
                                 onStartPageOcr = viewModel::startPdfPageOcr,
                                 onPausePageOcr = viewModel::pausePdfPageOcr,
+                                onScanDeletedPdfLeftovers = viewModel::scanDeletedPdfLeftovers,
+                                onCleanDeletedPdfLeftovers = viewModel::cleanDeletedPdfLeftovers,
                                 modifier = Modifier.fillMaxWidth()
                             )
 

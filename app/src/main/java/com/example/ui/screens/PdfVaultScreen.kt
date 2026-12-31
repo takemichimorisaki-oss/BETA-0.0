@@ -91,6 +91,7 @@ import com.example.data.local.ConceptEntity
 import com.example.data.local.ConceptImportance
 import com.example.data.local.ConceptMasteryState
 import com.example.data.local.ConceptType
+import com.example.data.local.OrphanContentFilter
 import com.example.data.local.PdfConceptSectionEntity
 import com.example.data.local.PdfDocumentEntity
 import com.example.data.local.PdfWithTopics
@@ -171,6 +172,14 @@ fun PdfVaultScreen(
     onRequestOcrCostEstimate: suspend (PdfDocumentEntity, Boolean) -> PdfOcrCostEstimate? = { _, _ -> null },
     onStartPageOcr: (PdfDocumentEntity, Boolean) -> Unit = { _, _ -> },
     onPausePageOcr: (Long) -> Unit = {},
+    onScanDeletedPdfLeftovers: suspend () -> OrphanContentFilter.DeletedPdfLeftoversReport = {
+        OrphanContentFilter.DeletedPdfLeftoversReport(emptyList(), emptySet())
+    },
+    onCleanDeletedPdfLeftovers: (
+        selectedGroups: List<OrphanContentFilter.DeletedPdfTopicLeftoverGroup>,
+        cleanOrphanCaches: Boolean,
+        orphanCachePdfIds: Set<Long>
+    ) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -184,6 +193,12 @@ fun PdfVaultScreen(
     var applyPartialConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var deleteConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
     var discardDraftConfirmPdf by remember { mutableStateOf<PdfDocumentEntity?>(null) }
+    var isScanningLeftovers by remember { mutableStateOf(false) }
+    var leftoversReport by remember { mutableStateOf<OrphanContentFilter.DeletedPdfLeftoversReport?>(null) }
+    var checkedLeftoverTopicIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var cleanOrphanCachesChecked by remember { mutableStateOf(true) }
+    var showNoLeftoversDialog by remember { mutableStateOf(false) }
+    var showConfirmLeftoversCleanDialog by remember { mutableStateOf(false) }
     var ocrConfirmRequest by remember { mutableStateOf<OcrConfirmRequest?>(null) }
     var estimatingOcrPdfId by remember { mutableStateOf<Long?>(null) }
     var showLimitWarningDialog by remember { mutableStateOf(false) }
@@ -431,6 +446,212 @@ fun PdfVaultScreen(
         )
     }
 
+    if (showNoLeftoversDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoLeftoversDialog = false },
+            title = { Text("Sin restos pendientes") },
+            text = {
+                Text("No se encontraron preguntas, tarjetas, errores, temas automáticos vacíos ni cachés de PDFs borrados.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showNoLeftoversDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("no_leftovers_ok_button")
+                ) {
+                    Text("Entendido")
+                }
+            }
+        )
+    }
+
+    leftoversReport?.let { report ->
+        if (!showConfirmLeftoversCleanDialog) {
+            val selectedCount = report.groups.count { it.topicId in checkedLeftoverTopicIds }
+            val canProceed = selectedCount > 0 || (report.orphanCachePdfIds.isNotEmpty() && cleanOrphanCachesChecked)
+            AlertDialog(
+                onDismissRequest = { leftoversReport = null },
+                title = { Text("Restos de PDF borrados") },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Desmarca lo que quieras conservar. Nunca se tocan PDFs actuales, apuntes manuales (pdfId null), temas manuales, \"General\", pescados ni sesiones.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        report.groups.forEach { group ->
+                            val isChecked = group.topicId in checkedLeftoverTopicIds
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { checked ->
+                                            checkedLeftoverTopicIds = if (checked) {
+                                                checkedLeftoverTopicIds + group.topicId
+                                            } else {
+                                                checkedLeftoverTopicIds - group.topicId
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("leftover_checkbox_${group.topicId}")
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = group.topicName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${group.questionCount} preg. • ${group.flashcardCount} tarj. • ${group.errorCount} err.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = if (group.willDeleteAutoTopic) {
+                                                "También se quitará el tema automático vacío"
+                                            } else {
+                                                "El tema se conserva"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (group.willDeleteAutoTopic) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (report.orphanCachePdfIds.isNotEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                shape = MaterialTheme.shapes.small,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = cleanOrphanCachesChecked,
+                                        onCheckedChange = { cleanOrphanCachesChecked = it },
+                                        modifier = Modifier.testTag("leftover_caches_checkbox")
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Cachés de PDFs borrados",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        Text(
+                                            text = "${report.orphanCachePdfIds.size} PDF(s) ya inexistentes (diagnósticos, clase guiada y OCR)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { showConfirmLeftoversCleanDialog = true },
+                        enabled = canProceed,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("continue_clean_leftovers_button")
+                    ) {
+                        Text("Continuar")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { leftoversReport = null },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cancel_clean_leftovers_preview_button")
+                    ) {
+                        Text("Cancelar")
+                    }
+                }
+            )
+        } else {
+            val selectedGroups = report.groups.filter { it.topicId in checkedLeftoverTopicIds }
+            val totalQ = selectedGroups.sumOf { it.questionCount }
+            val totalC = selectedGroups.sumOf { it.flashcardCount }
+            val totalE = selectedGroups.sumOf { it.errorCount }
+            val totalTopics = selectedGroups.count { it.willDeleteAutoTopic }
+            val cleanCaches = report.orphanCachePdfIds.isNotEmpty() && cleanOrphanCachesChecked
+            AlertDialog(
+                onDismissRequest = { showConfirmLeftoversCleanDialog = false },
+                title = { Text("¿Confirmar limpieza?") },
+                text = {
+                    Text(
+                        buildString {
+                            append("Se eliminarán de forma permanente:\n")
+                            append("• $totalQ preguntas\n")
+                            append("• $totalC tarjetas\n")
+                            append("• $totalE errores\n")
+                            append("• $totalTopics tema(s) automático(s) vacío(s)\n")
+                            if (cleanCaches) {
+                                append("• Cachés de ${report.orphanCachePdfIds.size} PDF(s) borrado(s)\n")
+                            }
+                            append("\nSe conservan PDFs actuales, temas manuales, \"General\", apuntes manuales, pescados y sesiones.")
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val cachesToClean = report.orphanCachePdfIds
+                            showConfirmLeftoversCleanDialog = false
+                            leftoversReport = null
+                            onCleanDeletedPdfLeftovers(selectedGroups, cleanCaches, cachesToClean)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_clean_leftovers_button")
+                    ) {
+                        Text("Limpiar ahora")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showConfirmLeftoversCleanDialog = false },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("back_clean_leftovers_button")
+                    ) {
+                        Text("Volver")
+                    }
+                }
+            )
+        }
+    }
+
     if (pendingImportUris.isNotEmpty()) {
         ImportPdfOptionsDialog(
             uriCount = pendingImportUris.size,
@@ -605,6 +826,42 @@ fun PdfVaultScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    OutlinedButton(
+                        onClick = {
+                            if (isScanningLeftovers) return@OutlinedButton
+                            isScanningLeftovers = true
+                            coroutineScope.launch {
+                                val report = onScanDeletedPdfLeftovers()
+                                isScanningLeftovers = false
+                                if (!report.hasLeftovers) {
+                                    showNoLeftoversDialog = true
+                                } else {
+                                    checkedLeftoverTopicIds = report.groups.map { it.topicId }.toSet()
+                                    cleanOrphanCachesChecked = report.orphanCachePdfIds.isNotEmpty()
+                                    showConfirmLeftoversCleanDialog = false
+                                    leftoversReport = report
+                                }
+                            }
+                        },
+                        enabled = !isScanningLeftovers,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("scan_deleted_pdf_leftovers_button")
+                    ) {
+                        if (isScanningLeftovers) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Escaneando restos...")
+                        } else {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Limpiar restos de PDF borrados")
+                        }
+                    }
                 }
             }
         }

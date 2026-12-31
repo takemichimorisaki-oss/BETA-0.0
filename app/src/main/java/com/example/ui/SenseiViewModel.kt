@@ -1267,6 +1267,79 @@ class SenseiViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    suspend fun scanDeletedPdfLeftovers(): OrphanContentFilter.DeletedPdfLeftoversReport =
+        withContext(Dispatchers.IO) {
+            val allTopics = dao.getAllTopicsOnce()
+            val existingPdfIds = dao.getAllPdfIdsOnce().toSet()
+            val allCrossRefs = dao.getAllCrossRefsOnce()
+            val allQuestions = dao.getAllQuestionsOnce()
+            val allFlashcards = dao.getAllNotebookFlashcardsOnce()
+            val allErrors = dao.getAllErrorHistoryOnce()
+            val cachedPdfIds = buildSet {
+                addAll(GuidedClassProgressStore(container.appContext).knownPdfIds())
+                addAll(conceptGenerator.knownDiagnosticsPdfIds())
+                addAll(pageOcrStore.knownRuntimePdfIds())
+            }
+            OrphanContentFilter.buildCleanupPreview(
+                topics = allTopics,
+                existingPdfIds = existingPdfIds,
+                crossRefs = allCrossRefs,
+                questions = allQuestions,
+                flashcards = allFlashcards,
+                errors = allErrors,
+                cachedPdfIds = cachedPdfIds
+            )
+        }
+
+    fun cleanDeletedPdfLeftovers(
+        selectedGroups: List<OrphanContentFilter.DeletedPdfTopicLeftoverGroup>,
+        cleanOrphanCaches: Boolean,
+        orphanCachePdfIds: Set<Long>
+    ) {
+        viewModelScope.launch {
+            val selections = selectedGroups.map { grp ->
+                SenseiDao.OrphanCleanupSelection(
+                    topicId = grp.topicId,
+                    orphanPdfIds = grp.orphanPdfIds.toList(),
+                    allowDeleteEmptyAutoTopic = grp.willDeleteAutoTopic
+                )
+            }
+            val result = dao.cleanSelectedPdfLeftovers(selections)
+            val existingPdfIds = dao.getAllPdfIdsOnce().toSet()
+            val cachePdfIdsToClean = buildSet {
+                addAll(result.cleanedPdfIds)
+                if (cleanOrphanCaches) addAll(orphanCachePdfIds)
+            }.filter { it !in existingPdfIds }.toSet()
+
+            val progressStore = GuidedClassProgressStore(container.appContext)
+            cachePdfIdsToClean.forEach { orphanPdfId ->
+                progressStore.clearForPdf(orphanPdfId, result.deletedTopicIds)
+                conceptGenerator.clearDiagnosticsForPdf(orphanPdfId)
+                conceptGenerator.discardRegenerationDraft(orphanPdfId)
+                pageOcrStore.clearPdfRuntimeState(orphanPdfId)
+            }
+            if (cachePdfIdsToClean.isEmpty() && result.deletedTopicIds.isNotEmpty()) {
+                progressStore.clearForPdf(-1L, result.deletedTopicIds)
+            }
+            if (result.deletedTopicIds.isNotEmpty()) {
+                _selectedTopicIds.update { it - result.deletedTopicIds.toSet() }
+            }
+            val summaryParts = buildList {
+                if (result.deletedQuestions > 0) add("${result.deletedQuestions} preguntas")
+                if (result.deletedFlashcards > 0) add("${result.deletedFlashcards} tarjetas")
+                if (result.deletedErrors > 0) add("${result.deletedErrors} errores")
+                if (result.deletedTopicIds.isNotEmpty()) add("${result.deletedTopicIds.size} tema(s) automático(s)")
+                if (cachePdfIdsToClean.isNotEmpty()) add("cachés de ${cachePdfIdsToClean.size} PDF(s)")
+            }
+            val msg = if (summaryParts.isEmpty()) {
+                "No se eliminó ningún elemento."
+            } else {
+                "Limpieza completada: ${summaryParts.joinToString(", ")}."
+            }
+            showBanner(msg)
+        }
+    }
+
     // --- Manual Per-PDF Concept Map Controls ---
     fun generateConceptMapForPdf(pdf: PdfDocumentEntity) {
         network.refresh()

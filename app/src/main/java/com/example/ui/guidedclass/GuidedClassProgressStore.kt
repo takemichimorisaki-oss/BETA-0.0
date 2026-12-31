@@ -158,6 +158,16 @@ class GuidedClassProgressStore(context: Context) {
         editor.apply()
     }
 
+    fun knownPdfIds(): Set<Long> = buildSet {
+        prefs.all.forEach { (key, value) ->
+            when {
+                key.startsWith("progress_pdf_") -> key.removePrefix("progress_pdf_").toLongOrNull()?.let(::add)
+                key.startsWith("cached_plan_pdf_") -> key.removePrefix("cached_plan_pdf_").toLongOrNull()?.let(::add)
+                key.startsWith("last_pdf_topic_") -> (value as? Long)?.takeIf { it > 0L }?.let(::add)
+            }
+        }
+    }
+
     private fun progressKey(pdfId: Long) = "progress_pdf_$pdfId"
     private fun lastPdfForTopicKey(topicId: Long) = "last_pdf_topic_$topicId"
     private fun planCacheKey(pdfId: Long) = "cached_plan_pdf_$pdfId"

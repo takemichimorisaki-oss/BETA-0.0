@@ -58,6 +58,9 @@ interface SenseiDao {
     @Query("SELECT COUNT(*) FROM pdf_documents")
     suspend fun getPdfCount(): Int
 
+    @Query("SELECT id FROM pdf_documents")
+    suspend fun getAllPdfIdsOnce(): List<Long>
+
     @Query("SELECT COALESCE(SUM(fileSizeBytes), 0) FROM pdf_documents")
     suspend fun getTotalPdfBytes(): Long
 
@@ -184,6 +187,9 @@ interface SenseiDao {
     @Query("SELECT COUNT(*) FROM study_questions WHERE topicId = :topicId")
     suspend fun countQuestionsForTopic(topicId: Long): Int
 
+    @Query("DELETE FROM study_questions WHERE topicId = :topicId AND pdfId IS NOT NULL AND pdfId IN (:orphanPdfIds)")
+    suspend fun deleteOrphanQuestionsForTopic(topicId: Long, orphanPdfIds: List<Long>): Int
+
     // --- Error History ---
     @Query("SELECT * FROM error_history ORDER BY timestamp DESC")
     fun observeErrorHistory(): Flow<List<ErrorHistoryEntity>>
@@ -208,6 +214,9 @@ interface SenseiDao {
 
     @Query("SELECT COUNT(*) FROM error_history WHERE topicId = :topicId")
     suspend fun countErrorsForTopic(topicId: Long): Int
+
+    @Query("DELETE FROM error_history WHERE topicId = :topicId AND pdfId IS NOT NULL AND pdfId IN (:orphanPdfIds)")
+    suspend fun deleteOrphanErrorsForTopic(topicId: Long, orphanPdfIds: List<Long>): Int
 
     // --- Sessions ---
     @Query("SELECT * FROM study_sessions ORDER BY completedAt DESC LIMIT 30")
@@ -477,8 +486,66 @@ interface SenseiDao {
     @Query("DELETE FROM notebook_flashcards WHERE pdfId = :pdfId")
     suspend fun deleteNotebookFlashcardsForPdf(pdfId: Long)
 
+    @Query("SELECT * FROM notebook_flashcards")
+    suspend fun getAllNotebookFlashcardsOnce(): List<NotebookFlashcardEntity>
+
+    @Query("DELETE FROM notebook_flashcards WHERE topicId = :topicId AND pdfId IS NOT NULL AND pdfId IN (:orphanPdfIds)")
+    suspend fun deleteOrphanFlashcardsForTopic(topicId: Long, orphanPdfIds: List<Long>): Int
+
     @Query("SELECT COUNT(*) FROM notebook_flashcards WHERE topicId = :topicId")
     suspend fun countNotebookFlashcardsForTopic(topicId: Long): Int
+
+    data class OrphanCleanupSelection(
+        val topicId: Long,
+        val orphanPdfIds: List<Long>,
+        val allowDeleteEmptyAutoTopic: Boolean
+    )
+
+    data class OrphanCleanupResult(
+        val deletedQuestions: Int,
+        val deletedFlashcards: Int,
+        val deletedErrors: Int,
+        val deletedTopicIds: List<Long>,
+        val cleanedPdfIds: Set<Long>
+    )
+
+    @Transaction
+    suspend fun cleanSelectedPdfLeftovers(selections: List<OrphanCleanupSelection>): OrphanCleanupResult {
+        val existingPdfIds = getAllPdfIdsOnce().toSet()
+        var deletedQ = 0
+        var deletedC = 0
+        var deletedE = 0
+        val deletedTopicIds = mutableListOf<Long>()
+        val cleanedPdfIds = linkedSetOf<Long>()
+
+        for (sel in selections) {
+            val safeOrphanIds = sel.orphanPdfIds.distinct().filter { it !in existingPdfIds }
+            if (safeOrphanIds.isNotEmpty()) {
+                deletedQ += deleteOrphanQuestionsForTopic(sel.topicId, safeOrphanIds)
+                deletedC += deleteOrphanFlashcardsForTopic(sel.topicId, safeOrphanIds)
+                deletedE += deleteOrphanErrorsForTopic(sel.topicId, safeOrphanIds)
+                cleanedPdfIds.addAll(safeOrphanIds)
+            }
+            if (sel.allowDeleteEmptyAutoTopic) {
+                val topic = getTopicById(sel.topicId) ?: continue
+                if (topic.name.equals("General", ignoreCase = true)) continue
+                if (!topic.description.startsWith(AUTO_TOPIC_DESCRIPTION_PREFIX)) continue
+                if (countPdfsForTopic(sel.topicId) > 0) continue
+                if (countQuestionsForTopic(sel.topicId) > 0) continue
+                if (countNotebookFlashcardsForTopic(sel.topicId) > 0) continue
+                if (countErrorsForTopic(sel.topicId) > 0) continue
+                deleteTopic(sel.topicId)
+                deletedTopicIds.add(sel.topicId)
+            }
+        }
+        return OrphanCleanupResult(
+            deletedQuestions = deletedQ,
+            deletedFlashcards = deletedC,
+            deletedErrors = deletedE,
+            deletedTopicIds = deletedTopicIds,
+            cleanedPdfIds = cleanedPdfIds
+        )
+    }
 
     @Transaction
     suspend fun deletePdfAndOrphans(pdfId: Long): List<Long> {

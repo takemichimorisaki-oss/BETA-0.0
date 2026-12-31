@@ -286,6 +286,8 @@ class ConceptMapGenerator(
         diagnosticsStore.clearForPdf(pdfId)
     }
 
+    fun knownDiagnosticsPdfIds(): Set<Long> = diagnosticsStore.diagnosticsByPdf.value.keys
+
     private fun ensurePdfBox() {
         if (!pdfBoxReady) {
             runCatching {

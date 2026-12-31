@@ -471,6 +471,15 @@ class PdfPageOcrStore(context: Context) {
         }
     }
 
+    fun knownRuntimePdfIds(): Set<Long> = synchronized(lock) {
+        buildSet {
+            addAll(failedPagesByPdf.keys)
+            addAll(noTextScanByPdf.keys)
+            addAll(chunkOcrPagesByPdf.keys)
+            addAll(_statusSnapshotsByPdf.value.keys)
+        }
+    }
+
     fun getSnapshot(pdfId: Long): PdfOcrPdfStatusSnapshot? = synchronized(lock) {
         _statusSnapshotsByPdf.value[pdfId]
     }
