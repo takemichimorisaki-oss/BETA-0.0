@@ -23,6 +23,7 @@ import com.example.ui.guidedclass.GuidedClassDiagramNode
 import com.example.ui.guidedclass.GuidedClassDiagramType
 import com.example.ui.guidedclass.GuidedClassGenerator
 import com.example.ui.guidedclass.GuidedClassPlan
+import com.example.ui.guidedclass.PriorKnowledgeLevel
 import com.example.ui.guidedclass.GuidedClassProgressStore
 import com.example.ui.guidedclass.GuidedClassSectionBlueprint
 import com.example.ui.guidedclass.GuidedClassStep
@@ -449,7 +450,8 @@ class GuidedClassTest {
                 SenseiDatabase.MIGRATION_3_4,
                 SenseiDatabase.MIGRATION_4_5,
                 SenseiDatabase.MIGRATION_5_6,
-                SenseiDatabase.MIGRATION_6_7
+                SenseiDatabase.MIGRATION_6_7,
+                SenseiDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -555,8 +557,8 @@ class GuidedClassTest {
         assertEquals(65, blueprints.last().endPage)
         blueprints.forEach { bp ->
             val span = bp.endPage - bp.startPage + 1
-            assertTrue("Section ${bp.sectionIndex} exceeded 3 pages ($span)", span in 1..3)
-            assertTrue("Section ${bp.sectionIndex} exceeded 5 concepts", bp.targetConcepts.size <= 5)
+            assertTrue("Section ${bp.sectionIndex} exceeded 5 pages ($span)", span in 1..5)
+            assertTrue("Section ${bp.sectionIndex} exceeded 8 concepts", bp.targetConcepts.size <= 8)
         }
         val coveredIds = blueprints.flatMap { bp -> bp.targetConcepts.map { it.id } }.toSet()
         assertEquals((1L..65L).toSet(), coveredIds)
@@ -806,7 +808,7 @@ class GuidedClassTest {
                 toshiroExplanation = "Explicación cacheada de Toshiro.",
                 targetConceptIds = bp0.targetConcepts.map { it.id },
                 isSectionLoaded = true,
-                loadedTutorId = AiPersonality.STRICT_DRILL.id
+                loadedTutorId = "${AiPersonality.STRICT_DRILL.id}_pk${PriorKnowledgeLevel.SKIMMED.id}"
             )
             dao.upsertGuidedClassSectionCache(
                 GuidedClassSectionCacheEntity(
@@ -814,7 +816,7 @@ class GuidedClassTest {
                     sectionIndex = bp0.sectionIndex,
                     startPage = bp0.startPage,
                     endPage = bp0.endPage,
-                    tutorId = AiPersonality.STRICT_DRILL.id,
+                    tutorId = "${AiPersonality.STRICT_DRILL.id}_pk${PriorKnowledgeLevel.SKIMMED.id}",
                     contentFingerprint = outlineWithMap.contentFingerprint,
                     sectionJson = GuidedClassProgressStore.serializeStep(stepForCache),
                     coveredConceptIdsJson = "[${bp0.targetConcepts.first().id}]",

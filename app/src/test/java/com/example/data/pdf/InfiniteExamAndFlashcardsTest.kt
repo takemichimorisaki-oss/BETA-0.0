@@ -122,7 +122,7 @@ class InfiniteExamAndFlashcardsTest {
             profanityIntensity = 1
         )
         assertTrue(fbCorrect.isCorrect)
-        assertTrue(fbCorrect.senseiComment.contains("Sofi"))
+        assertTrue(fbCorrect.senseiComment.contains("Sofía"))
 
         val (ok, _) = TutorExplanationTemplates.checkMiniChallengeAnswer("3", "3")
         assertTrue(ok)
@@ -144,7 +144,8 @@ class InfiniteExamAndFlashcardsTest {
                 SenseiDatabase.MIGRATION_3_4,
                 SenseiDatabase.MIGRATION_4_5,
                 SenseiDatabase.MIGRATION_5_6,
-                SenseiDatabase.MIGRATION_6_7
+                SenseiDatabase.MIGRATION_6_7,
+                SenseiDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()
@@ -196,7 +197,8 @@ class InfiniteExamAndFlashcardsTest {
                 SenseiDatabase.MIGRATION_3_4,
                 SenseiDatabase.MIGRATION_4_5,
                 SenseiDatabase.MIGRATION_5_6,
-                SenseiDatabase.MIGRATION_6_7
+                SenseiDatabase.MIGRATION_6_7,
+                SenseiDatabase.MIGRATION_7_8
             )
             .allowMainThreadQueries()
             .build()

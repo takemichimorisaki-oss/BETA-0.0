@@ -141,7 +141,9 @@ class PdfIndexingAndCacheTest {
                 stream.beginText()
                 stream.setFont(PDType1Font.HELVETICA, 12f)
                 stream.newLineAtOffset(50f, 700f)
-                stream.showText("La sinapsis quimica transmite senales neuronales mediante neurotransmisores en el espacio sinaptico.")
+                stream.showText("La sinapsis quimica libera neurotransmisores en el espacio sinaptico.")
+                stream.newLineAtOffset(0f, -18f)
+                stream.showText("El boton presinaptico permite la comunicacion neuronal mediante vesiculas quimicas.")
                 stream.endText()
             }
             doc.save(pdfFile)
